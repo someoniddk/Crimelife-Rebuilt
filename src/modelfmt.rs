@@ -1,0 +1,167 @@
+use bevy::prelude::*;
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug)]
+pub struct ModelData {
+    pub verts: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+}
+
+#[derive(Resource, Default)]
+pub struct ModelCache {
+    pub models: HashMap<String, ModelData>,
+}
+
+pub fn asset_root() -> PathBuf {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    if p.exists() {
+        p
+    } else {
+        PathBuf::from("assets")
+    }
+}
+
+fn parse_model(text: &str) -> Option<ModelData> {
+    let mut verts = Vec::new();
+    let mut uvs = Vec::new();
+    for line in text.lines().skip(3) {
+        let mut it = line.split_whitespace();
+        let Some(kind) = it.next() else { continue };
+        if kind != "8" && kind != "4" {
+            continue;
+        }
+        let nums: Vec<f32> = it.filter_map(|s| s.parse::<f32>().ok()).collect();
+        if nums.len() < 8 {
+            continue;
+        }
+        verts.push([nums[0], nums[1], nums[2]]);
+        uvs.push([nums[6], nums[7]]);
+    }
+    if verts.is_empty() {
+        return None;
+    }
+    Some(ModelData { verts, uvs })
+}
+
+pub fn load_model_cache() -> ModelCache {
+    let mut cache = ModelCache::default();
+    let dir = asset_root().join("models");
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("mod") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if let Some(model) = parse_model(&text) {
+                cache.models.insert(stem.to_string(), model);
+            }
+        }
+    }
+    info!("loaded {} models", cache.models.len());
+    cache
+}
+
+/// Transform a model-local GameMaker coordinate into Bevy world space.
+/// GameMaker local axes: +x forward, +y right, +z up.
+/// GameMaker world axes: +x east, +y south, +z up.
+/// Bevy: +x east, +y up, +z south.
+pub fn gm_to_bevy(p: [f32; 3]) -> Vec3 {
+    Vec3::new(p[0], p[2], p[1])
+}
+
+pub struct Part<'a> {
+    pub model: &'a str,
+    pub scale: [f32; 3],
+    pub translation: [f32; 3],
+    /// Rotation around the model's local y axis (limb swing), degrees.
+    pub rot_y: f32,
+}
+
+/// Append a model into an existing vertex/uv/index buffer with a local transform.
+/// The local transform is applied in GameMaker model space, then converted to Bevy.
+pub fn append_part(
+    cache: &ModelCache,
+    part: &Part,
+    positions: &mut Vec<[f32; 3]>,
+    uvs: &mut Vec<[f32; 2]>,
+    indices: &mut Vec<u32>,
+) -> bool {
+    let Some(model) = cache.models.get(part.model) else {
+        warn!("missing model {}", part.model);
+        return false;
+    };
+    let base = positions.len() as u32;
+    let (sy, cy) = part.rot_y.to_radians().sin_cos();
+    for (v, uv) in model.verts.iter().zip(model.uvs.iter()) {
+        let x = v[0] * part.scale[0];
+        let y = v[1] * part.scale[1];
+        let z = v[2] * part.scale[2];
+        // rotation around local y (right axis): swings forward/back
+        let rx = x * cy + z * sy;
+        let rz = -x * sy + z * cy;
+        let p = [
+            rx + part.translation[0],
+            y + part.translation[1],
+            rz + part.translation[2],
+        ];
+        positions.push(gm_to_bevy(p).to_array());
+        uvs.push(*uv);
+    }
+    let count = model.verts.len() as u32;
+    let mut i = 0;
+    while i + 2 < count {
+        indices.push(base + i);
+        indices.push(base + i + 1);
+        indices.push(base + i + 2);
+        i += 3;
+    }
+    true
+}
+
+pub fn build_mesh(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32>) -> Mesh {
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+
+    let mut normals = Vec::with_capacity(positions.len());
+    normals.resize(positions.len(), [0.0, 1.0, 0.0]);
+    for tri in indices.chunks_exact(3) {
+        let a = Vec3::from(positions[tri[0] as usize]);
+        let b = Vec3::from(positions[tri[1] as usize]);
+        let c = Vec3::from(positions[tri[2] as usize]);
+        let n = (b - a).cross(c - a).normalize_or_zero().to_array();
+        for &idx in tri {
+            normals[idx as usize] = n;
+        }
+    }
+
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Build a mesh from several parts that share one texture.
+pub fn build_parts_mesh(cache: &ModelCache, parts: &[Part]) -> Option<Mesh> {
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    let mut indices = Vec::new();
+    for part in parts {
+        append_part(cache, part, &mut positions, &mut uvs, &mut indices);
+    }
+    if indices.is_empty() {
+        return None;
+    }
+    Some(build_mesh(positions, uvs, indices))
+}

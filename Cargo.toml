@@ -1,0 +1,31 @@
+[package]
+name = "crimelife3"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+bevy = { version = "0.19.1", default-features = false, features = [
+    "std", "async_executor", "multi_threaded",
+    "bevy_asset", "bevy_log", "bevy_state",
+    "bevy_winit", "x11", "default_font", "custom_cursor",
+    "bevy_audio", "wav",
+    "bevy_window", "bevy_camera", "bevy_color", "bevy_image",
+    "bevy_mesh", "bevy_shader", "bevy_material", "bevy_light",
+    "bevy_render", "bevy_core_pipeline", "bevy_pbr",
+    "bevy_sprite", "bevy_sprite_render",
+    "bevy_ui", "bevy_ui_render", "bevy_text",
+    "png",
+] }
+rand = "0.8.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
