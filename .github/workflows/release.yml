@@ -1,0 +1,104 @@
+# Builds the game for Linux and Windows and starts each build once.
+# A tag such as v1.0.0-test.1 also puts the files on the releases page.
+name: Builds
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # An older Ubuntu, so that the game also starts on older systems.
+          - { system: linux, runner: ubuntu-22.04 }
+          - { system: windows, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: crimelife3-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-${{ matrix.system }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux libraries
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev \
+            xvfb mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      # Windows then needs no extra runtime to be installed.
+      - name: Build without the Visual C++ runtime
+        if: matrix.system == 'windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Unit tests
+        run: cargo test --release --locked
+
+      - name: Pack
+        run: |
+          mkdir -p "out/$NAME"
+          cp -r assets packaging/README.txt "out/$NAME/"
+          if [ "${{ matrix.system }}" = windows ]; then
+            cp target/release/crimelife3.exe "out/$NAME/"
+            (cd out && 7z a -bso0 "$NAME.zip" "$NAME")
+          else
+            cp target/release/crimelife3 "out/$NAME/"
+            tar -C out -czf "out/$NAME.tar.gz" "$NAME"
+          fi
+          # Nothing may be found by accident in the folder it was built in.
+          mv assets assets-away
+
+      - name: Start it once
+        run: scripts/smoke_test.sh "out/$NAME" "${{ matrix.system }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-${{ matrix.system }}
+          path: smoke/
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            out/*.zip
+            out/*.tar.gz
+          compression-level: 0
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: crimelife3-*
+          path: files
+          merge-multiple: true
+      - name: Put them on the releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd files && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" files/* --prerelease \
+            --title "Crimelife 3 $GITHUB_REF_NAME" --notes-file packaging/RELEASE_NOTES.md

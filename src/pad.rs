@@ -32,6 +32,8 @@ const TRIGGER_UP: f32 = 0.35;
 const FIRST_REPEAT: f32 = 0.4;
 const REPEAT: f32 = 0.11;
 
+/// Whether the library passes on the button numbers of the Linux kernel.
+const KERNEL_CODES: bool = cfg!(target_os = "linux");
 const SONY: u16 = 0x054c;
 const NINTENDO: u16 = 0x057e;
 const LEFT_JOYCON: u16 = 0x2006;
@@ -398,9 +400,10 @@ fn listen(pads: &mut Pads, pad: &mut Pad) -> One {
         library.update(&event);
         let gamepad = library.gamepad(event.id);
         let (vendor, product) = (gamepad.vendor_id(), gamepad.product_id().unwrap_or(0));
-        let half = vendor == Some(NINTENDO) && [LEFT_JOYCON, RIGHT_JOYCON].contains(&product);
+        let half = KERNEL_CODES
+            && vendor == Some(NINTENDO) && [LEFT_JOYCON, RIGHT_JOYCON].contains(&product);
         // The library's list lacks some firmware. Those have the kernel's names.
-        let unlisted = gamepad.mapping_source() == MappingSource::Driver;
+        let unlisted = KERNEL_CODES && gamepad.mapping_source() == MappingSource::Driver;
         // Drivers for Microsoft's controllers and their copies swap X and Y.
         let crossed = unlisted && ![Some(SONY), Some(NINTENDO)].contains(&vendor);
         let has_rx = gamepad.axis_code(gilrs::Axis::RightStickX).is_some();

@@ -162,7 +162,7 @@ fn file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("CL3_SAVE") {
         return Some(path.into());
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
+    let data = std::env::var_os(if cfg!(windows) { "APPDATA" } else { "XDG_DATA_HOME" })
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;

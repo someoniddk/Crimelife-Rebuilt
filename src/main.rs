@@ -1,3 +1,6 @@
+// No black text window behind the game.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod achievements;
 mod actors;
 mod ambience;
@@ -44,8 +47,24 @@ use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::WindowResolution;
+use std::io::Write;
+
+/// Leaves what went wrong in `crash.txt` beside the saves, because a game that
+/// was started with a click has nowhere else to say it.
+fn report_crashes() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |crash| {
+        if let Some(path) = progress::data_file("crash.txt") {
+            let _ = path.parent().map(std::fs::create_dir_all);
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+            let _ = file.and_then(|mut file| writeln!(file, "{crash}"));
+        }
+        usual(crash);
+    }));
+}
 
 fn main() {
+    report_crashes();
     let models = modelfmt::load_model_cache();
     let settings = settings::load_settings();
     let [width, height] = settings::SIZES[settings.size];
@@ -58,7 +77,7 @@ fn main() {
             DefaultPlugins
                 .set(ImagePlugin::default_nearest())
                 .set(AssetPlugin {
-                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").to_string(),
+                    file_path: modelfmt::asset_root().to_string_lossy().into_owned(),
                     ..default()
                 })
                 .set(WindowPlugin {

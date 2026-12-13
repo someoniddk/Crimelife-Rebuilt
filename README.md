@@ -50,7 +50,16 @@ original game's own code. Where the two disagree, the original wins.
 
 ## Running it
 
-The game is developed and tested on **Linux**. You need:
+### Test builds
+
+Ready-made builds for **Linux** and **Windows** (64-bit) are on the
+[releases page](https://github.com/someoniddk/Crimelife3-Rust/releases).
+Extract the whole folder and start `crimelife3` in it. These are early test
+builds, and the game is developed on Linux, so expect more rough edges on Windows.
+
+### From source
+
+On **Linux** you need:
 
 - [Rust](https://rustup.rs), version 1.95 or newer, and a C compiler such as `gcc`
 - The ALSA library (`libasound.so.2`) and the udev library (`libudev.so.1`)
@@ -112,13 +121,15 @@ controller you are using, and **Settings > Controller** lists them all.
 | Town map | `View` | `Create` | `Minus` |
 | Pause menu | `Menu` | `Options` | `Plus` |
 
-A left and a right Joy-Con work together as one controller. Nintendo's Pro
+A left and a right Joy-Con work together as one controller, on Linux only for
+now. Nintendo's Pro
 Controller has the same buttons. Controllers were tested with simulated devices,
 not with real ones yet, so reports are welcome.
 
 ## Saves
 
-Saves and settings are in `~/.local/share/crimelife3/`. The game saves by itself
+Saves and settings are in `~/.local/share/crimelife3/`, or in
+`%APPDATA%\crimelife3` on Windows. The game saves by itself
 after each mission. To save into a slot, use the marker in one of your homes.
 
 ## For developers
@@ -135,6 +146,10 @@ cargo test --offline
 | `assets/` | Map, models, textures and sounds |
 | `tools/` | Scripts that prepared some of the assets |
 | `scripts/` | `run_game.sh`, which builds and starts the game |
+| `packaging/` | Texts that go with the test builds |
+
+Pushing a tag such as `v1.0.0-test.2` makes GitHub build the game for both
+systems, start each build once and put them on the releases page.
 
 ## Credits
 

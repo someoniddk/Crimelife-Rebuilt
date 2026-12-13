@@ -15,13 +15,17 @@ pub struct ModelCache {
     pub models: HashMap<String, ModelData>,
 }
 
+/// Beside the program in a finished build, in the project while developing.
 pub fn asset_root() -> PathBuf {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
-    if p.exists() {
-        p
-    } else {
-        PathBuf::from("assets")
-    }
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.join("assets")));
+    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    beside
+        .into_iter()
+        .chain([project])
+        .find(|folder| folder.is_dir())
+        .unwrap_or_else(|| PathBuf::from("assets"))
 }
 
 fn parse_model(text: &str) -> Option<ModelData> {
