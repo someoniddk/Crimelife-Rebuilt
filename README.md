@@ -1,0 +1,118 @@
+<div align="center">
+
+![Crimelife III](assets/textures/s_sprite011_0.png)
+
+**A faithful revival of a forgotten GameMaker game, rebuilt in Rust.**
+
+</div>
+
+Crimelife 3 is an open-world crime game by **Sakis25 Games**, made in GameMaker
+between 2008 and 2013. Its engine is outdated now, and on modern Linux machines
+the sound glitches badly. This project rebuilds the game with Rust and
+[Bevy](https://bevyengine.org), for education and preservation.
+
+It is a port, not a remake: the town, missions, driving and weapons follow the
+original game's own code. Where the two disagree, the original wins.
+
+![The town](docs/town.png)
+
+| Main menu | Riding the street bike |
+| --- | --- |
+| ![Main menu](docs/menu.png) | ![Street bike](docs/bike.png) |
+
+## What's in the game
+
+- **The original town**, with traffic, pedestrians and buildings you can enter:
+  Burgers World, Weapon-Nation, @NLINEspot and your homes
+- **Driving** with the original's car physics and body tilt, plus bikes that wheelie
+- **Ten weapons**, including the grappling gun
+- **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you shoot
+- **Eight story missions**, all optional, plus races, taxi rides and other side jobs
+- **Achievements** with the original pop-up and sound
+- **Day, night and weather**, a minimap and a full town map
+- **Five save slots**, plus an autosave
+
+### New in this version
+
+- A taxi cutscene at the start and a darker "wasted" scene
+- Settings for controls, graphics and sound
+- A main menu theme, "Livin' the Crime Life"
+- New ambience and shop voices, and a small park across from your house
+
+## Running it
+
+The game is developed and tested on **Linux**. You need:
+
+- [Rust](https://rustup.rs), version 1.95 or newer, and a C compiler such as `gcc`
+- The ALSA library (`libasound.so.2`)
+- A graphics card with working Vulkan drivers
+- X11, or Wayland with XWayland
+
+```bash
+git clone https://github.com/someoniddk/Crimelife3-Rust.git
+cd Crimelife3-Rust
+cargo fetch               # only once: downloads the libraries
+./scripts/run_game.sh
+```
+
+The first build takes a while. Later starts are quick.
+
+## Controls
+
+Every key can be changed under **Settings > Controls**.
+
+| On foot | | In a vehicle | |
+| --- | --- | --- | --- |
+| Walk | `W` `A` `S` `D` | Drive and steer | `W` `A` `S` `D` or arrows |
+| Run | `Shift` | Handbrake | `Space` |
+| Jump | `Space` | Wheelie (bikes) | `Down` |
+| Shoot / aim | Left / right mouse | Horn | `H` |
+
+| Everywhere | |
+| --- | --- |
+| Get in or out | `E` |
+| Buy or pay | `F` |
+| Answer the phone | `Up` |
+| Start or stop a side job | `Q` |
+| Town map | `M` |
+| Pause menu | `Esc` |
+| Screenshot | `F12` |
+
+Weapons: `1` pistol, `2` MK23, `3` shotgun, `4` Uzi, `5` grenade,
+`6` grappling gun, `7` Molotov, `8` AK-47, `9` RPG, `-` sniper rifle,
+`0` put away.
+
+## Saves
+
+Saves and settings are in `~/.local/share/crimelife3/`. The game saves by itself
+after each mission. To save into a slot, use the marker in one of your homes.
+
+## For developers
+
+```bash
+export PKG_CONFIG_PATH=/tmp/cl3-alsa/pkgconfig   # made by run_game.sh
+cargo test --offline
+```
+
+| Folder | Contents |
+| --- | --- |
+| `src/` | The game. Most files start with a short note on what they do |
+| `assets/` | Map, models, textures and sounds |
+| `tools/` | Scripts that prepared some of the assets |
+| `scripts/` | `run_game.sh`, which builds and starts the game |
+
+## Credits
+
+- **Original game:** Sakis25 Games, with credits to Justin Jorgensen,
+  programmmer5 and monkey dude
+- **Menu theme:** "Livin' the Crime Life" by igogogo, made with Suno
+- **Shop voices:** Aerisita, Pablo Marshal and Starchild Yeezo
+- **Built with:** Rust, Bevy, and OpenGMK for reading the original game's files
+- **Menu font:** Liberation Sans (SIL Open Font License)
+
+## Legal
+
+This is an unofficial fan project, not made or endorsed by Sakis25 Games.
+Crimelife 3 and its textures, models and sounds belong to Sakis25 Games, all
+rights reserved. They are here for preservation and study only; please do not
+redistribute them.
