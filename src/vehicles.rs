@@ -19,6 +19,7 @@ use crate::player::{blocked_at, CameraRig, Player, PlayerState, HATS, SPAWN_X, S
 use crate::progress::Progress;
 use crate::roads::Lane;
 use crate::steps::{Presses, Stepped};
+use crate::tanks::{crushes, Gun};
 use crate::world::{room_objects, CollisionWorld};
 
 /// How far from the side of a vehicle the player can still get in.
@@ -453,6 +454,8 @@ pub struct Vehicle {
     pub wheelie: f32,
     /// Kept on the spot until a race starts.
     pub held: bool,
+    /// Of a tank that drives itself.
+    pub gun: Gun,
     bump_pause: u32,
 }
 
@@ -722,6 +725,7 @@ pub fn spawn_vehicle(
         locked: false,
         wheelie: 0.0,
         held: false,
+        gun: Gun::default(),
         bump_pause: 0,
     };
     let root = vehicle.root();
@@ -985,6 +989,7 @@ pub fn move_vehicles(
     (doing, pad): (Res<Doing>, Res<Pad>),
     collision: Res<CollisionWorld>,
     audio: Res<GameAudio>,
+    mut crime: ResMut<Crime>,
     mut driving: ResMut<DrivingState>,
     mut player: ResMut<PlayerState>,
     mut effects: MessageWriter<Effect>,
@@ -1052,6 +1057,25 @@ pub fn move_vehicles(
     while let Some([(_, mut a, _), (_, mut b, _)]) = pairs.fetch_next() {
         if let Some(impact) = bump(&mut a, &mut b, &collision) {
             let by_player = a.driven_by_player() || b.driven_by_player();
+            let wanted = crime.wanted;
+            let crushed = if crushes(&a, &b, wanted) {
+                Some(&mut b)
+            } else if crushes(&b, &a, wanted) {
+                Some(&mut a)
+            } else {
+                None
+            };
+            if let Some(vehicle) = crushed {
+                // `damage = 0`; it blows up in this very step.
+                vehicle.health = 0.0;
+                vehicle.hit_by_player |= by_player;
+                let manned = matches!(vehicle.driver, Driver::Autopilot(_));
+                if by_player && manned && vehicle.spec.crew.is_some() {
+                    crime.police_shot();
+                }
+                audio.play_at(Sfx::CarHit, vehicle.position.distance(player.position()));
+                continue;
+            }
             let listener = player.position();
             for vehicle in [&mut *a, &mut *b] {
                 vehicle.hit_by_player |= by_player;
@@ -1170,6 +1194,7 @@ pub fn burn_and_explode(
         effects.write(Effect::Explosion {
             at: vehicle.position,
             by_player: vehicle.hit_by_player,
+            power: 1.0,
         });
         effects.write(Effect::Wreck {
             at: vehicle.position,
@@ -1181,10 +1206,12 @@ pub fn burn_and_explode(
 }
 
 /// The gun of the player's tank points where the camera looks, at once, as in
-/// the original. Any other one points ahead.
+/// the original. The army has its own aim, and any other gun points ahead.
 pub(crate) fn aim_turrets(
     rig: Res<CameraRig>,
+    time: Res<Time<Fixed>>,
     driving: Res<DrivingState>,
+    vehicles: Query<&Vehicle>,
     bodies: Query<&Transform, Without<Turret>>,
     parents: Query<&ChildOf>,
     mut turrets: Query<(Entity, &Turret, &mut Transform)>,
@@ -1195,6 +1222,9 @@ pub(crate) fn aim_turrets(
             let below = parents.iter_ancestors(entity).filter_map(|body| bodies.get(body).ok());
             let body = below.fold(Quat::IDENTITY, |turn, body| body.rotation * turn);
             turn = body.inverse() * Quat::from_rotation_y(rig.yaw.to_radians());
+        } else if let Ok(vehicle) = vehicles.get(turret.0) {
+            let aim = vehicle.gun.between(time.overstep_fraction());
+            turn = Quat::from_rotation_y(aim.to_radians());
         }
         transform.set_if_neq(Transform::from_rotation(turn));
     }
@@ -1304,8 +1334,31 @@ mod tests {
             locked: false,
             wheelie: 0.0,
             held: false,
+            gun: Gun::default(),
             bump_pause: 0,
         }
+    }
+
+    #[test]
+    fn tanks_crush_what_they_should() {
+        let drive = |spec, driver| Vehicle { spec, driver, ..test_car(Vec2::ZERO, Vec2::ZERO) };
+        let lane = Lane::nearest(Vec2::new(5000.0, 5000.0), 0.0);
+        let auto = Driver::Autopilot(Autopilot { lane, speed: 5.0, wait: 0, patience: 0 });
+        let mine = drive(&TANK, Driver::Player);
+        let (army, empty) = (drive(&TANK, auto), drive(&TANK, Driver::Nobody));
+        let car = drive(&MUSTANG, auto);
+        let police = drive(&POLICE_CAR, auto);
+        for wanted in 0..=5 {
+            assert!(crushes(&mine, &car, wanted) && crushes(&mine, &police, wanted));
+            assert!(!crushes(&mine, &army, wanted) && !crushes(&army, &mine, wanted));
+            assert!(!crushes(&empty, &car, wanted) && !crushes(&car, &police, wanted));
+            assert_eq!(crushes(&army, &car, wanted), wanted == 5);
+            assert!(!crushes(&army, &police, wanted));
+            assert!(!crushes(&army, &drive(&MUSTANG, Driver::Player), wanted));
+            assert!(!crushes(&army, &Vehicle { locked: true, ..drive(&GOLF, auto) }, wanted));
+        }
+        // Nothing is crushed twice.
+        assert!(!crushes(&mine, &Vehicle { health: 0.0, ..car }, 0));
     }
 
     /// The original's draw code for `lDirection = 0` puts a wheel at

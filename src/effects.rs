@@ -10,7 +10,8 @@ use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{Cause, Harm, Ped};
 use crate::player::{FollowCamera, PlayerState};
 use crate::steps::Stepped;
-use crate::vehicles::{DrivingState, Vehicle};
+use crate::tanks::Wreck;
+use crate::vehicles::{Driver, DrivingState, Vehicle};
 use crate::weapons::{spawn_pickup, WeaponKind};
 
 /// Things that happen in a place, in room coordinates.
@@ -22,7 +23,8 @@ pub enum Effect {
     Pool { at: Vec2 },
     Money { at: Vec2 },
     Muzzle { at: Vec2, z: f32 },
-    Explosion { at: Vec2, by_player: bool },
+    /// With a power of 1 it destroys a car.
+    Explosion { at: Vec2, by_player: bool, power: f32 },
     Wreck { at: Vec2, direction: f32, by_player: bool },
     Flame { at: Vec2, size: f32 },
     /// A gun that its owner no longer needs.
@@ -114,7 +116,7 @@ pub fn show_effects(
     mut crime: ResMut<Crime>,
     player: Res<PlayerState>,
     peds: Query<(Entity, &Ped)>,
-    mut vehicles: Query<(Entity, &mut Vehicle)>,
+    mut vehicles: Query<&mut Vehicle>,
 ) {
     let mut rng = rand::thread_rng();
     for effect in effects.read() {
@@ -211,6 +213,7 @@ pub fn show_effects(
                 let start = Transform::from_translation(gm_to_bevy([at.x, at.y, 5.0]))
                     .with_rotation(Quat::from_rotation_y(direction.to_radians()));
                 commands.spawn((
+                    Wreck::new(),
                     Remains {
                         steps_left: WRECK_STEPS,
                         grow_to: 1.0,
@@ -222,7 +225,7 @@ pub fn show_effects(
                     start,
                 ));
             }
-            Effect::Explosion { at, by_player } => {
+            Effect::Explosion { at, by_player, power } => {
                 audio.play_at(Sfx::Explosion, at.distance(player.position()) * 0.5);
                 for (z, size) in [(25.0, 70.0), (45.0, 110.0), (70.0, 150.0)] {
                     let puff = Puff {
@@ -275,20 +278,20 @@ pub fn show_effects(
                         });
                     }
                 }
-                for (entity, mut vehicle) in &mut vehicles {
-                    // As in the original, explosions do not harm the player's tank.
-                    if driving.active == Some(entity) && vehicle.spec.has_cannon() {
+                for mut vehicle in &mut vehicles {
+                    // As in the original, explosions do not harm tanks on the move.
+                    if vehicle.spec.has_cannon() && vehicle.driver != Driver::Nobody {
                         continue;
                     }
                     let distance = vehicle.position.distance(at);
                     if distance < BLAST_RADIUS + 20.0 && vehicle.health >= 1.0 {
-                        vehicle.health -= 130.0 * (1.0 - distance / 200.0);
+                        vehicle.health -= power * 130.0 * (1.0 - distance / 200.0);
                         vehicle.hit_by_player |= by_player;
                     }
                 }
                 let distance = player.position().distance(at);
                 if distance < BLAST_RADIUS && driving.active.is_none() {
-                    crime.hurt(45.0 * (1.0 - distance / BLAST_RADIUS) + 5.0);
+                    crime.hurt(power * (45.0 * (1.0 - distance / BLAST_RADIUS) + 5.0));
                 }
             }
         }

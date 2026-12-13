@@ -158,6 +158,7 @@ pub fn fly_thrown(
             effects.write(Effect::Explosion {
                 at: flat,
                 by_player: true,
+                power: 1.0,
             });
             commands.entity(entity).despawn();
             continue;

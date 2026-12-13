@@ -45,6 +45,8 @@ original game's own code. Where the two disagree, the original wins.
 - A taxi cutscene at the start and a darker "wasted" scene
 - Controller support: DualSense, Xbox and Joy-Con
 - Settings for controls, graphics and sound
+- A car radio you can tune, with your own music if you like
+- Tanks crush cars, and the army's tanks shoot at you at five stars
 - A main menu theme, "Livin' the Crime Life"
 - New ambience and shop voices, and a small park across from your house
 
@@ -85,6 +87,8 @@ Every key can be changed under **Settings > Controls**.
 | Run | `Shift` | Handbrake | `Space` |
 | Jump | `Space` | Wheelie (bikes) | `Down` |
 | Shoot / aim | Left / right mouse | Horn | `H` |
+| | | Next / previous song | `R` / `T` |
+| | | Radio on or off | `G` |
 
 | Everywhere | |
 | --- | --- |
@@ -117,6 +121,8 @@ controller you are using, and **Settings > Controller** lists them all.
 | Change weapon | `LB` `RB` | `L1` `R1` | `L` `R` |
 | Wheelie / tank cannon | `LB` / `RB` | `L1` / `R1` | `L` / `R` |
 | Horn | Click left stick | Click left stick | Click left stick |
+| Next song | `X` | `Square` | `Y` |
+| Previous song, radio on / off | D-pad left, down | D-pad left, down | Arrows left, down |
 | Phone, side job, put away | D-pad up, right, down | D-pad up, right, down | Arrows up, right, down |
 | Town map | `View` | `Create` | `Minus` |
 | Pause menu | `Menu` | `Options` | `Plus` |
@@ -125,6 +131,18 @@ A left and a right Joy-Con work together as one controller, on Linux only for
 now. Nintendo's Pro
 Controller has the same buttons. Controllers were tested with simulated devices,
 not with real ones yet, so reports are welcome.
+
+## Your own music
+
+Under **Settings > Audio**, press **IMPORT FOLDER** and choose a folder with
+music. **Car radio plays** then switches between the music of Crimelife 3, your
+own, and both mixed.
+
+- It plays `m4a`, `mp3`, `ogg`, `flac` and `wav`, also from folders inside the one you chose.
+- The files stay where they are. Nothing is copied or changed, so if you move the
+  folder, import it again.
+- Opus sound in an `ogg` file and copy-protected files are not supported; the
+  radio skips them.
 
 ## Saves
 

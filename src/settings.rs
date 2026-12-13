@@ -12,6 +12,7 @@ use crate::mixer::{Bus, BUSES};
 use crate::pad::{self, Brand};
 use crate::player::FollowCamera;
 use crate::progress::{bare_run, data_file, replace_file};
+use crate::radio::Source;
 
 /// Sizes of the window, if it does not fill the screen.
 pub const SIZES: [[u32; 2]; 7] = [
@@ -67,6 +68,10 @@ pub struct Settings {
     pub master: i32,
     /// Percent, in the order of `Bus`.
     pub volumes: [i32; BUSES],
+    /// What the car radio plays.
+    pub radio: Source,
+    /// The folder with the player's own music.
+    pub music: Option<String>,
 }
 
 impl Default for Settings {
@@ -86,6 +91,8 @@ impl Default for Settings {
             show_fps: false,
             master: 100,
             volumes: [100; BUSES],
+            radio: Source::default(),
+            music: None,
         }
     }
 }
@@ -168,6 +175,9 @@ impl Settings {
                 .replace("{phone}", &format!("'{}'", name(Action::Phone, false)))
                 // Only the fire engine tells how to use it.
                 .replace("{fire}", name(Action::Fire, true))
+                .replace("{next_song}", name(Action::NextSong, true))
+                .replace("{last_song}", name(Action::LastSong, true))
+                .replace("{radio}", name(Action::RadioSwitch, true))
                 .replace("{yes}", yes)
                 .replace("{ok}", yes)
                 .replace("{no}", no)
@@ -187,6 +197,9 @@ impl Settings {
             .replace("{pay}", self.key_label(Action::Pay))
             .replace("{job}", self.key_label(Action::Job))
             .replace("{map}", self.key_label(Action::Map))
+            .replace("{next_song}", self.key_label(Action::NextSong))
+            .replace("{last_song}", self.key_label(Action::LastSong))
+            .replace("{radio}", self.key_label(Action::RadioSwitch))
             .replace("{phone}", &phone)
             .replace("{fire}", &fire)
             .replace("{yes}", "Y / ENTER")
@@ -213,6 +226,11 @@ impl Settings {
         row("master", self.master.to_string());
         for bus in Bus::ALL {
             row(&format!("volume.{bus:?}"), self.volumes[bus as usize].to_string());
+        }
+        row("radio", format!("{:?}", self.radio));
+        if let Some(folder) = &self.music {
+            // Names may begin or end with a space.
+            row("music", format!("\"{folder}\""));
         }
         for action in Action::ALL {
             let names = self.keys(action).into_iter().flatten().map(Input::name);
@@ -266,6 +284,15 @@ impl Settings {
                 settings.size = number;
             }
         }
+        if let Some(radio) = rows.get("radio") {
+            let chosen = |source: &Source| format!("{source:?}") == radio.trim();
+            settings.radio = Source::ALL.into_iter().find(chosen).unwrap_or_default();
+        }
+        settings.music = rows
+            .get("music")
+            .and_then(|folder| folder.trim().strip_prefix('"')?.strip_suffix('"'))
+            .filter(|folder| !folder.is_empty())
+            .map(String::from);
         for action in Action::ALL {
             let Some(names) = rows.get(format!("key.{action:?}").as_str()) else { continue };
             if names.trim() == NO_KEY {
@@ -276,6 +303,20 @@ impl Settings {
             if let Some(first) = buttons.next() {
                 settings.keys.insert(action, [Some(first), buttons.next()]);
             }
+        }
+        // Actions that are newer than the file leave the player's keys alone.
+        let chosen = |action: &Action| rows.contains_key(format!("key.{action:?}").as_str());
+        for new in Action::ALL.into_iter().filter(|action| !chosen(action)) {
+            let taken = |button: &Input| {
+                Action::ALL.into_iter().filter(chosen).any(|other| {
+                    !new.may_share(other) && settings.keys(other).contains(&Some(*button))
+                })
+            };
+            let mut pair = settings.keys(new).map(|button| button.filter(|button| !taken(button)));
+            if pair[0].is_none() {
+                pair.swap(0, 1);
+            }
+            settings.keys.insert(new, pair);
         }
         settings
     }
@@ -377,7 +418,7 @@ pub fn apply_settings(
 mod tests {
     use super::*;
 
-    const T: Input = Input::Key(KeyCode::KeyT);
+    const J: Input = Input::Key(KeyCode::KeyJ);
     const W: Input = Input::Key(KeyCode::KeyW);
     const E: Input = Input::Key(KeyCode::KeyE);
 
@@ -396,10 +437,12 @@ mod tests {
             show_fps: true,
             master: 35,
             volumes: [0, 20, 45, 100],
+            radio: Source::Mixed,
+            music: Some(" /home/me/My \"best\" music # 1 ".into()),
             ..default()
         };
         settings.bind(Action::Horn, 0, Input::Mouse(MouseButton::Middle));
-        settings.bind(Action::Run, 1, T);
+        settings.bind(Action::Run, 1, J);
         settings.unbind(Action::Pistol);
         // This takes W away from walking and has nothing to give back.
         assert_eq!(settings.bind(Action::Map, 1, W), Some(Action::Accelerate));
@@ -415,10 +458,23 @@ mod tests {
     }
 
     #[test]
+    fn new_actions_do_not_take_keys_the_player_has_chosen() {
+        // A file from before the radio could be tuned.
+        let old = "key.Horn KeyR\nkey.Pay KeyF KeyG\nkey.Run KeyT\n";
+        let settings = Settings::read(old);
+        assert_eq!(settings.keys(Action::Horn)[0], Some(Input::Key(KeyCode::KeyR)));
+        assert_eq!(settings.keys(Action::NextSong), [None, None]);
+        assert_eq!(settings.keys(Action::RadioSwitch), [None, None]);
+        // Nobody runs at the wheel.
+        assert_eq!(settings.keys(Action::LastSong), Action::LastSong.first_keys());
+        assert_eq!((settings.radio, settings.music), (Source::Classic, None));
+    }
+
+    #[test]
     fn a_taken_key_is_swapped() {
         let mut settings = Settings::default();
-        assert_eq!(settings.bind(Action::Jump, 0, T), None);
-        assert_eq!(settings.keys(Action::Jump)[0], Some(T));
+        assert_eq!(settings.bind(Action::Jump, 0, J), None);
+        assert_eq!(settings.keys(Action::Jump)[0], Some(J));
         // Walking and driving never happen at once, so both may use W.
         assert!(settings.bind(Action::Enter, 0, W).is_some());
         assert_eq!(settings.keys(Action::Enter)[0], Some(W));
@@ -456,7 +512,7 @@ mod tests {
         let mut settings = Settings::default();
         assert_eq!(settings.fill("{pay}  UZI, $400"), "F  UZI, $400");
         assert_eq!(settings.fill("Press {phone} to"), "Press the 'UP' arrowkey to");
-        settings.bind(Action::Phone, 0, T);
-        assert_eq!(settings.fill("Press {phone} to"), "Press 'T' to");
+        settings.bind(Action::Phone, 0, J);
+        assert_eq!(settings.fill("Press {phone} to"), "Press 'J' to");
     }
 }

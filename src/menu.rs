@@ -18,6 +18,7 @@ use crate::mixer::Bus;
 use crate::modelfmt::asset_root;
 use crate::pad::{layout, Pad};
 use crate::progress::{bare_run, Begin, Beginning, Found, Place, Shelf, SLOTS};
+use crate::radio::{folder_name, Radio, Shelf as Music, Source};
 use crate::settings::{Settings, DISTANCES, MOUSE_RANGE, SIZES, SMOOTHING, STEP};
 
 /// "Livin' the Crime Life"
@@ -68,8 +69,8 @@ const TABS: [(&str, Page); 4] = [
     ("AUDIO", Page::Audio),
 ];
 /// Where the page about the controller lists its buttons.
-const LAYOUT_TOP: f32 = 234.0;
-const LAYOUT_LINE: f32 = 17.5;
+const LAYOUT_TOP: f32 = 232.0;
+const LAYOUT_LINE: f32 = 17.0;
 
 /// Where the page of keys shows its lines.
 const LIST_TOP: f32 = 132.0;
@@ -119,6 +120,8 @@ enum Deed {
     Open(Page),
     Back,
     Resume,
+    /// Choose the folder with the player's music.
+    Import,
     Ask(Ask),
     Yes,
     No,
@@ -135,6 +138,7 @@ enum Choice {
     Fps,
     UpsideDown,
     StickUpsideDown,
+    Radio,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +242,8 @@ pub struct MainMenu {
     route: Route,
     theme: Track,
     loud: f32,
+    /// The player wants to choose a folder.
+    import: bool,
 }
 
 impl Default for MainMenu {
@@ -261,6 +267,7 @@ impl Default for MainMenu {
             route: Route::new(&SPOT_ROUTE),
             theme: Track::Off,
             loud: 0.0,
+            import: false,
         }
     }
 }
@@ -298,6 +305,11 @@ impl MainMenu {
     /// The slot that was chosen, once.
     pub fn chosen_slot(&mut self) -> Option<usize> {
         self.slot.take_if(|_| self.page.is_none())
+    }
+
+    /// Whether the player wants to choose a folder, once.
+    pub fn take_import(&mut self) -> bool {
+        std::mem::take(&mut self.import)
     }
 
     fn open(&mut self, page: Page) {
@@ -443,6 +455,8 @@ impl MainMenu {
                 for (number, slide) in slides.enumerate() {
                     items.push(item(row(number), What::Slide(slide)));
                 }
+                items.push(item(row(5), What::Choice(Choice::Radio)));
+                items.push(button(145.0, 376.0, 170.0, "IMPORT FOLDER", Deed::Import));
                 items.push(leave("RETURN"));
             }
             Page::Credits => items.push(leave("RETURN")),
@@ -520,6 +534,9 @@ fn turn(choice: Choice, way: i32, settings: &mut Settings) {
         Choice::Fps => settings.show_fps ^= true,
         Choice::UpsideDown => settings.upside_down ^= true,
         Choice::StickUpsideDown => settings.stick_upside_down ^= true,
+        Choice::Radio => {
+            settings.radio = Source::ALL[round(settings.radio as usize, Source::ALL.len())];
+        }
     }
 }
 
@@ -539,6 +556,7 @@ impl Choice {
             Self::Smoothing => ("Smooth edges", SMOOTHING[settings.smoothing].0.into()),
             Self::Vsync => ("Vertical sync", on(settings.vsync)),
             Self::Fps => ("Show FPS", on(settings.show_fps)),
+            Self::Radio => ("Car radio plays", settings.radio.label().into()),
             Self::UpsideDown => ("Turn the mouse upside down", on(settings.upside_down)),
             Self::StickUpsideDown => ("Turn the stick upside down", on(settings.stick_upside_down)),
         }
@@ -875,6 +893,7 @@ fn perform(
         }
         Deed::Back => menu.back(),
         Deed::Resume => menu.close(),
+        Deed::Import => menu.import = true,
         Deed::Ask(ask) => {
             // A key that was pressed once too often changes nothing.
             let safe = matches!(ask, Ask::Load(_) | Ask::Overwrite(_));
@@ -1016,7 +1035,32 @@ fn words(area: [f32; 4], side: Side, size: f32, colour: [u8; 4], text: impl Into
     Shape::Words { area, side, size, bold: false, colour, text: text.into() }
 }
 
-fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad) -> Vec<Shape> {
+/// The folder with the player's music, and what is to be said about it.
+fn music(settings: &Settings, radio: &Radio) -> (String, String, [u8; 4]) {
+    let Some(folder) = &settings.music else {
+        let shade = if settings.radio == Source::Classic { FAINT } else { RED };
+        let kinds = "Choose a folder with m4a, mp3, ogg, flac or wav files";
+        return if radio.choosing() {
+            ("No folder yet".into(), "Choose it in the other window".into(), ORANGE)
+        } else if !radio.trouble.is_empty() {
+            ("No folder yet".into(), radio.trouble.into(), RED)
+        } else {
+            ("No folder yet".into(), kinds.into(), shade)
+        };
+    };
+    let (found, shade) = match &radio.shelf {
+        _ if radio.choosing() => ("Choose a folder in the other window".into(), ORANGE),
+        _ if !radio.trouble.is_empty() => (radio.trouble.into(), RED),
+        Music::NoFolder | Music::Looking => ("Looking for songs...".into(), FAINT),
+        Music::Missing => ("This folder cannot be opened".into(), RED),
+        Music::Songs(0) => ("No m4a, mp3, ogg, flac or wav files in it".into(), RED),
+        Music::Songs(1) => ("1 song".into(), ORANGE),
+        Music::Songs(count) => (format!("{count} songs"), ORANGE),
+    };
+    (folder_name(folder, 48), found, shade)
+}
+
+fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<Shape> {
     let Some(page) = menu.page else { return Vec::new() };
     if matches!(page, Page::Splash | Page::Spotlight) {
         return Vec::new();
@@ -1073,6 +1117,15 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad) -> Vec<Shape> {
         };
         let colour = if menu.waiting.is_some() || !menu.note.is_empty() { ORANGE } else { FAINT };
         shapes.push(words([20.0, 420.0, 600.0, 20.0], Side::Middle, 10.5, colour, hint));
+    }
+
+    if page == Page::Audio {
+        let (folder, found, shade) = music(settings, radio);
+        shapes.push(words([242.0, 361.0, 338.0, 16.0], Side::Left, 12.0, GREY, folder));
+        shapes.push(words([242.0, 377.0, 338.0, 14.0], Side::Left, 10.5, shade, found));
+        let keys = "In a vehicle:  {next_song}  next song,  {last_song}  previous song,  {radio}  radio on / off";
+        let area = [20.0, 404.0, 600.0, 20.0];
+        shapes.push(words(area, Side::Middle, 10.5, FAINT, settings.fill(keys)));
     }
 
     if page == Page::Controller {
@@ -1445,12 +1498,13 @@ pub(crate) fn show_menu(
     menu: Res<MainMenu>,
     settings: Res<Settings>,
     pad: Res<Pad>,
+    radio: Res<Radio>,
     fonts: Res<MenuFonts>,
     assets: Res<AssetServer>,
     parts: Query<(Entity, &MenuPart)>,
     mut shown: Local<Vec<Shape>>,
 ) {
-    let shapes = draw(&menu, &settings, &pad);
+    let shapes = draw(&menu, &settings, &pad, &radio);
     if shapes == *shown {
         return;
     }

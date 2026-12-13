@@ -10,8 +10,9 @@
 //! sound card. `audio.rs` decides what to play.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 pub const RATE: u32 = 48_000;
 
@@ -87,12 +88,79 @@ impl Clip {
         let b = self.frame(index, looping);
         let c = self.frame(index + 1, looping);
         let d = self.frame(index + 2, looping);
-        std::array::from_fn(|i| {
-            let c1 = 0.5 * (c[i] - a[i]);
-            let c2 = a[i] - 2.5 * b[i] + 2.0 * c[i] - 0.5 * d[i];
-            let c3 = 0.5 * (d[i] - a[i]) + 1.5 * (b[i] - c[i]);
-            ((c3 * t + c2) * t + c1) * t + b[i]
-        })
+        hermite([a, b, c, d], t)
+    }
+
+    /// Short pieces of the recording, one after the other, without those that
+    /// are nearly silent. Each begins and ends softly.
+    pub fn pieces(&self, seconds: f32) -> Vec<Self> {
+        let length = (self.rate as f32 * seconds) as usize;
+        let fade = length as f32 * 0.12;
+        let loudness = |frames: &[[i16; 2]]| {
+            let sum: f32 = frames.iter().flatten().map(|value| (*value as f32).powi(2)).sum();
+            (sum / (frames.len().max(1) * 2) as f32).sqrt()
+        };
+        let usual = loudness(&self.frames);
+        self.frames
+            .chunks_exact(length.max(1))
+            .filter(|piece| loudness(piece) > usual * 0.5)
+            .map(|piece| {
+                let soft = |(number, frame): (usize, &[i16; 2])| {
+                    let edge = number.min(length - 1 - number) as f32;
+                    frame.map(|value| (value as f32 * (edge / fade).min(1.0)) as i16)
+                };
+                Self { frames: piece.iter().enumerate().map(soft).collect(), rate: self.rate }
+            })
+            .collect()
+    }
+}
+
+/// The value between the second and the third of four frames.
+fn hermite([a, b, c, d]: [[f32; 2]; 4], t: f32) -> [f32; 2] {
+    std::array::from_fn(|i| {
+        let c1 = 0.5 * (c[i] - a[i]);
+        let c2 = a[i] - 2.5 * b[i] + 2.0 * c[i] - 0.5 * d[i];
+        let c3 = 0.5 * (d[i] - a[i]) + 1.5 * (b[i] - c[i]);
+        ((c3 * t + c2) * t + c1) * t + b[i]
+    })
+}
+
+/// Turns a stream of any rate into one of `RATE`, a little at a time.
+#[derive(Default)]
+pub struct Resampler {
+    last: [[f32; 2]; 4],
+    /// How far behind the second of them the next value lies.
+    at: f64,
+}
+
+impl Resampler {
+    pub fn push(&mut self, frame: [f32; 2], rate: u32, out: &mut Vec<[f32; 2]>) {
+        self.last.rotate_left(1);
+        self.last[3] = frame;
+        while self.at < 1.0 {
+            out.push(hermite(self.last, self.at as f32));
+            self.at += rate as f64 / RATE as f64;
+        }
+        self.at -= 1.0;
+    }
+}
+
+/// A recording of any length that is decoded while it plays, on a thread of its
+/// own: see `radio.rs`.
+pub struct Song {
+    /// Frames at `RATE`. Only the mixer takes them.
+    parts: Mutex<Receiver<Vec<[f32; 2]>>>,
+    over: AtomicBool,
+}
+
+impl Song {
+    pub fn new(parts: Receiver<Vec<[f32; 2]>>) -> Self {
+        Self { parts: Mutex::new(parts), over: AtomicBool::new(false) }
+    }
+
+    /// All of it has been played.
+    pub fn is_over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
     }
 }
 
@@ -116,7 +184,6 @@ impl Bus {
 pub enum Slot {
     Engine,
     Skid,
-    Radio,
     Rain,
     Phone,
     /// The music of the intro.
@@ -134,7 +201,7 @@ pub enum Slot {
 impl Slot {
     fn bus(self) -> Bus {
         match self {
-            Self::Radio | Self::Music | Self::Theme | Self::Shop => Bus::Music,
+            Self::Music | Self::Theme | Self::Shop => Bus::Music,
             Self::Engine | Self::Skid | Self::Phone | Self::Taxi => Bus::Effects,
             Self::Rain | Self::Ambience(_) => Bus::Ambience,
         }
@@ -147,6 +214,8 @@ pub enum Kind {
     Effect,
     /// Only one person speaks at a time.
     Speech,
+    /// Between two stations of the radio. The next one ends it.
+    Tuning,
     /// Stays clear while everything else is muffled.
     Clear,
 }
@@ -160,8 +229,8 @@ enum Command {
     },
     /// How loud each group is, in the order of `Bus`.
     Volumes([f32; BUSES]),
-    /// Fade out all clear sounds.
-    Hush,
+    /// Fade out all sounds of a kind.
+    Hush(Kind),
     /// 0 for normal hearing, 1 for hardly any.
     Muffle(f32),
     /// The complete wanted state of a slot. It is resent every frame, so a
@@ -172,6 +241,8 @@ enum Command {
         gain: f32,
         pitch: f32,
     },
+    /// The same for what is on the radio.
+    Radio { song: Option<Arc<Song>>, gain: f32 },
 }
 
 /// Game-side handle. Never blocks.
@@ -194,8 +265,13 @@ impl MixerHandle {
         let _ = self.commands.try_send(Command::Volumes(volumes));
     }
 
-    pub fn hush(&self) {
-        let _ = self.commands.try_send(Command::Hush);
+    pub fn hush(&self, kind: Kind) {
+        let _ = self.commands.try_send(Command::Hush(kind));
+    }
+
+    /// Call every frame. A song that comes back goes on where it stopped.
+    pub fn radio(&self, song: Option<&Arc<Song>>, gain: f32) {
+        let _ = self.commands.try_send(Command::Radio { song: song.cloned(), gain });
     }
 
     /// Call every frame.
@@ -273,6 +349,60 @@ impl Voice {
     }
 }
 
+/// A song that is being played.
+struct Broadcast {
+    song: Arc<Song>,
+    part: std::vec::IntoIter<[f32; 2]>,
+    last: [f32; 2],
+    gain: f32,
+    target_gain: f32,
+    releasing: bool,
+}
+
+impl Broadcast {
+    fn new(song: Arc<Song>, gain: f32) -> Self {
+        Self {
+            song,
+            part: Vec::new().into_iter(),
+            last: [0.0; 2],
+            gain: 0.0,
+            target_gain: gain,
+            releasing: false,
+        }
+    }
+
+    /// The next frame, if it is there in time.
+    fn frame(&mut self) -> Option<[f32; 2]> {
+        if let Some(frame) = self.part.next() {
+            return Some(frame);
+        }
+        // Nobody else ever holds this lock.
+        let part = self.song.parts.try_lock().ok()?.try_recv();
+        match part {
+            Ok(part) => self.part = part.into_iter(),
+            Err(TryRecvError::Disconnected) => self.song.over.store(true, Ordering::Relaxed),
+            Err(TryRecvError::Empty) => {}
+        }
+        self.part.next()
+    }
+
+    /// Returns `None` once it has faded out.
+    fn next(&mut self) -> Option<[f32; 2]> {
+        if self.releasing {
+            self.gain -= self.target_gain.max(0.05) / (RELEASE_SECONDS * RATE as f32);
+            if self.gain <= 0.0 {
+                return None;
+            }
+        } else {
+            self.gain += (self.target_gain - self.gain) * 0.002;
+        }
+        // A gap, or the end, sinks to silence instead of breaking off.
+        self.last = self.frame().unwrap_or(self.last.map(|value| value * 0.995));
+        let gain = self.gain;
+        Some(self.last.map(|value| value * gain))
+    }
+}
+
 /// Audio-thread side: an endless iterator of interleaved stereo samples.
 pub struct Mixer {
     commands: Receiver<Command>,
@@ -280,6 +410,8 @@ pub struct Mixer {
     loops: HashMap<Slot, Voice>,
     /// Loops that were stopped or replaced and are fading out.
     fading: Vec<Voice>,
+    /// What is on the radio comes last; the others are fading out.
+    radio: Vec<Broadcast>,
     envelope: f32,
     muffled: f32,
     muffled_goal: f32,
@@ -298,6 +430,7 @@ pub fn mixer() -> (MixerHandle, Mixer) {
         one_shots: Vec::with_capacity(MAX_ONE_SHOTS * 2),
         loops: HashMap::new(),
         fading: Vec::new(),
+        radio: Vec::new(),
         envelope: 0.0,
         muffled: 0.0,
         muffled_goal: 0.0,
@@ -318,7 +451,8 @@ impl Mixer {
                     self.start_one_shot(clip, gain, kind, bus);
                 }
                 Command::Volumes(volumes) => self.volumes_goal = volumes,
-                Command::Hush => self.release(Kind::Clear),
+                Command::Hush(kind) => self.release(kind),
+                Command::Radio { song, gain } => self.tune(song, gain),
                 Command::Muffle(amount) => self.muffled_goal = amount.clamp(0.0, 1.0),
                 Command::Loop {
                     slot,
@@ -340,7 +474,7 @@ impl Mixer {
         if clip.frames.is_empty() {
             return;
         }
-        if kind == Kind::Speech {
+        if matches!(kind, Kind::Speech | Kind::Tuning) {
             self.release(kind);
         }
         let live = |voice: &&mut Voice| !voice.releasing;
@@ -395,6 +529,19 @@ impl Mixer {
         }
     }
 
+    fn tune(&mut self, song: Option<Arc<Song>>, gain: f32) {
+        if let Some(on) = self.radio.last_mut().filter(|on| !on.releasing) {
+            if song.as_ref().is_some_and(|song| Arc::ptr_eq(song, &on.song)) {
+                on.target_gain = gain;
+                return;
+            }
+            on.releasing = true;
+        }
+        if let Some(song) = song {
+            self.radio.push(Broadcast::new(song, gain));
+        }
+    }
+
     fn next_frame(&mut self) -> [f32; 2] {
         // Roughly every 1.3 ms; far finer than the game's frame rate.
         if self.frames_until_poll == 0 {
@@ -425,6 +572,15 @@ impl Mixer {
         for voice in self.loops.values_mut() {
             mix(voice);
         }
+        let volume = volumes[Bus::Music as usize];
+        self.radio.retain_mut(|song| match song.next() {
+            Some([left, right]) => {
+                world[0] += left * volume;
+                world[1] += right * volume;
+                true
+            }
+            None => false,
+        });
         let world = self.muffle(world);
         let sum = [world[0] + clear[0], world[1] + clear[1]];
 
@@ -578,9 +734,9 @@ mod tests {
         let (handle, mut mixer) = mixer();
         let a = Arc::new(sine(100.0, 1.0, 48_000, 0.5).into_loop());
         let b = Arc::new(sine(300.0, 1.0, 48_000, 0.5).into_loop());
-        handle.set_loop(Slot::Radio, Some(&a), 0.5, 1.0);
+        handle.set_loop(Slot::Shop, Some(&a), 0.5, 1.0);
         render(&mut mixer, 0.2);
-        handle.set_loop(Slot::Radio, Some(&b), 0.5, 1.0);
+        handle.set_loop(Slot::Shop, Some(&b), 0.5, 1.0);
         render(&mut mixer, 0.2);
         assert!((frequency(&render(&mut mixer, 0.5)) - 300.0).abs() < 4.0);
         assert_eq!(mixer.loops.len(), 1);
@@ -591,7 +747,7 @@ mod tests {
         let (handle, mut mixer) = mixer();
         handle.play(&Arc::new(Clip::new(&[], 1, 44_100)), 1.0, Kind::Effect, Bus::Effects);
         handle.set_loop(
-            Slot::Radio,
+            Slot::Shop,
             Some(&Arc::new(Clip::new(&[], 2, 44_100).into_loop())),
             1.0,
             1.0,
@@ -631,9 +787,87 @@ mod tests {
         render(&mut mixer, 0.1);
         assert_eq!(mixer.one_shots.len(), 2, "the first line has stopped");
         handle.play(&line(50.0), 1.0, Kind::Clear, Bus::Effects);
-        handle.hush();
+        handle.hush(Kind::Clear);
         render(&mut mixer, 0.1);
         assert_eq!(mixer.one_shots.len(), 2, "the clear sound has stopped");
+    }
+
+    /// A song of one tone, in parts as the decoder sends them.
+    fn song(hz: f32, seconds: f32) -> Arc<Song> {
+        let (sender, parts) = sync_channel(10_000);
+        let mut resampler = Resampler::default();
+        for part in 0..(seconds * 10.0) as usize {
+            let mut out = Vec::new();
+            for frame in part * 4_410..(part + 1) * 4_410 {
+                let value = (frame as f32 * hz * TAU / 44_100.0).sin() * 0.5;
+                resampler.push([value; 2], 44_100, &mut out);
+            }
+            sender.send(out).unwrap();
+        }
+        Arc::new(Song::new(parts))
+    }
+
+    #[test]
+    fn a_song_keeps_its_pitch_and_its_length() {
+        let (handle, mut mixer) = mixer();
+        let song = song(440.0, 2.0);
+        handle.radio(Some(&song), 1.0);
+        render(&mut mixer, 0.5);
+        let out = render(&mut mixer, 1.0);
+        assert!((frequency(&out) - 440.0).abs() < 2.0);
+        assert!(largest_step(&out) < 0.5 * 440.0 * TAU / RATE as f32 * 1.1);
+        assert!(!song.is_over());
+        render(&mut mixer, 0.49);
+        assert!(!song.is_over());
+        let end = render(&mut mixer, 0.2);
+        assert!(song.is_over() && largest_step(&end) < 0.04);
+        assert!(end.last().unwrap().abs() < 0.001);
+    }
+
+    #[test]
+    fn changing_the_station_does_not_click_and_leaves_nothing_behind() {
+        let (handle, mut mixer) = mixer();
+        let [a, b] = [song(100.0, 3.0), song(300.0, 3.0)];
+        handle.radio(Some(&a), 0.8);
+        render(&mut mixer, 0.5025);
+        handle.radio(Some(&b), 0.8);
+        assert!(largest_step(&render(&mut mixer, 0.2)) < 0.04);
+        assert!((frequency(&render(&mut mixer, 0.5)) - 300.0).abs() < 4.0);
+        assert_eq!(mixer.radio.len(), 1);
+        handle.radio(None, 0.0);
+        render(&mut mixer, 0.1);
+        assert!(mixer.radio.is_empty());
+        // The decoder notices that nobody listens any more.
+        assert_eq!(Arc::strong_count(&b), 1);
+    }
+
+    #[test]
+    fn a_song_that_comes_late_is_silent_but_not_over() {
+        let (handle, mut mixer) = mixer();
+        let (sender, parts) = sync_channel(4);
+        let song = Arc::new(Song::new(parts));
+        handle.radio(Some(&song), 1.0);
+        assert!(render(&mut mixer, 0.2).iter().all(|value| *value == 0.0));
+        assert!(!song.is_over());
+        sender.send(vec![[0.4; 2]; 4_800]).unwrap();
+        assert!(render(&mut mixer, 0.05).last().unwrap() > &0.35);
+        drop(sender);
+        render(&mut mixer, 0.1);
+        assert!(song.is_over());
+    }
+
+    #[test]
+    fn the_sound_of_tuning_is_cut_into_pieces() {
+        let mut samples = vec![8_000i16; 48_000];
+        samples.extend([0; 48_000]);
+        samples.extend([8_000; 60_000]);
+        let pieces = Clip::new(&samples, 1, 48_000).pieces(1.0);
+        assert_eq!(pieces.len(), 2, "silence is left out, and so is the rest");
+        for piece in pieces {
+            assert_eq!(piece.frames.len(), 48_000);
+            assert_eq!((piece.frames[0], piece.frames[47_999]), ([0; 2], [0; 2]));
+            assert_eq!(piece.frames[24_000], [8_000; 2]);
+        }
     }
 
     #[test]

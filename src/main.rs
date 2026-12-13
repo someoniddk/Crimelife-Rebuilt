@@ -28,11 +28,13 @@ mod pad;
 mod physics;
 mod player;
 mod progress;
+mod radio;
 mod rig;
 mod roads;
 mod scene;
 mod settings;
 mod steps;
+mod tanks;
 mod textures;
 mod thrown;
 mod townmap;
@@ -120,6 +122,7 @@ fn main() {
         .init_resource::<pad::Pad>()
         .init_resource::<progress::Beginning>()
         .init_resource::<progress::Progress>()
+        .init_resource::<radio::Radio>()
         .init_resource::<textures::Tiles>()
         .init_resource::<townmap::MapView>()
         .init_resource::<wasted::Film>()
@@ -142,6 +145,7 @@ fn main() {
                 (
                     clock::setup_clock,
                     hud::setup_hud,
+                    radio::setup_label,
                     dialog::setup_dialogs,
                     townmap::setup_map,
                     wasted::setup_film,
@@ -201,6 +205,7 @@ fn main() {
                     traffic::renew_traffic,
                     traffic::steer_traffic,
                     vehicles::move_vehicles,
+                    tanks::fire_at_player,
                     balls::roll_balls,
                     crime::visit_paint_shop,
                     weapons::use_weapon.run_if(intro::is_over),
@@ -226,6 +231,7 @@ fn main() {
                     vehicles::burn_and_explode,
                     effects::show_effects,
                     effects::move_effects,
+                    tanks::press_wrecks,
                     effects::collect_money,
                 )
                     .chain()
@@ -268,7 +274,7 @@ fn main() {
                     interiors::wear_clothes,
                     vehicles::dress_riders,
                     ring_phone,
-                    audio::update_vehicle_audio,
+                    (audio::update_vehicle_audio, radio::import_folder, radio::play_radio).chain(),
                     ambience::surround_player.run_if(menu::not_at_title),
                     (player::look_around, vehicles::aim_turrets).chain(),
                     player::camera_follow,
@@ -285,7 +291,7 @@ fn main() {
                     clock::show_sky,
                     clock::switch_headlights,
                     hud::scale_hud,
-                    hud::update_hud,
+                    (hud::update_hud, radio::show_label).chain(),
                     dialog::show_dialogs,
                     townmap::show_map,
                     wasted::show_film,

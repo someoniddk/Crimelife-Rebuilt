@@ -30,8 +30,13 @@ const PICKUP_REACH: f32 = 22.0;
 const CANNON_STEPS: u32 = 30;
 /// `shot_tank` flies level at this height, at 28 and the speed of the tank.
 const SHELL_HEIGHT: f32 = 23.0;
-const SHELL_SPEED: f32 = 28.0;
 const SHELL_RANGE: f32 = 999.0;
+/// From the middle of a tank to the end of its barrel.
+const BARREL: f32 = 95.0;
+/// Shells of the army, compared to the player's. A car survives the first.
+const ARMY_POWER: f32 = 0.6;
+/// Another tank takes this much from a direct hit, and nothing from the blast.
+const ARMY_DENT: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeaponKind {
@@ -352,13 +357,15 @@ enum Load {
     Bullet,
     Shell,
     Rocket,
-    /// From the tank.
+    /// From a tank.
     Cannonball,
     /// From the police or a gang; takes this much health.
     Law(f32),
 }
 
 impl Shot {
+    pub const SHELL_SPEED: f32 = 28.0;
+
     pub fn by_player(&self) -> bool {
         self.shooter.is_none()
     }
@@ -368,10 +375,24 @@ impl Shot {
         Self {
             from: position.extend(SHELL_HEIGHT),
             way: direction_vector(direction).extend(0.0),
-            speed: SHELL_SPEED + speed,
+            speed: Self::SHELL_SPEED + speed,
             range: SHELL_RANGE,
             load: Load::Cannonball,
             shooter: None,
+        }
+    }
+
+    /// What the army fires at the ground where the player is, at height `z`.
+    pub fn by_army(tank: Entity, position: Vec2, target: Vec2, z: f32, distance: f32) -> Self {
+        let way = (target - position).normalize_or(Vec2::X);
+        let from = (position + way * BARREL.min(distance * 0.8)).extend(SHELL_HEIGHT);
+        Self {
+            from,
+            way: (target.extend(z + 4.0) - from).normalize_or(Vec3::X),
+            speed: Self::SHELL_SPEED,
+            range: SHELL_RANGE,
+            load: Load::Cannonball,
+            shooter: Some(tank),
         }
     }
 
@@ -404,6 +425,7 @@ impl Shot {
 
     fn sound(&self) -> Sfx {
         match self.load {
+            Load::Cannonball => Sfx::RpgFire,
             Load::Law(damage) if damage < 10.0 => Sfx::PistolFire,
             Load::Law(_) if self.shooter.is_some() => Sfx::ShotgunFire,
             _ => Sfx::Ak47Fire,
@@ -825,13 +847,20 @@ pub(crate) fn fly_bullets(
             let struck = vehicles
                 .iter_mut()
                 // The shell starts inside of the player's own tank.
-                .filter(|(other, _)| !by_player || driving.active != Some(*other))
+                .filter(|(other, _)| {
+                    shot.shooter != Some(*other) && (!by_player || driving.active != Some(*other))
+                })
                 .find(|(_, vehicle)| z < 30.0 && vehicle.covers(flat, 0.0));
             if let Some((_, mut vehicle)) = struck.filter(|_| !spent) {
                 spent = true;
                 vehicle.hit_by_player |= by_player;
-                wrecked = shot.load == Load::Cannonball;
+                wrecked = by_player && shot.load == Load::Cannonball;
                 vehicle.health -= match shot.load {
+                    // The blast does the rest.
+                    Load::Cannonball if !by_player => {
+                        let tank = vehicle.driven_by_player() && vehicle.spec.has_cannon();
+                        if tank { ARMY_DENT } else { 0.0 }
+                    }
                     Load::Rocket | Load::Cannonball => vehicle.health,
                     Load::Shell => 10.0,
                     // Officers do not shoot their own cars to pieces.
@@ -867,6 +896,7 @@ pub(crate) fn fly_bullets(
             effects.write(Effect::Explosion {
                 at: bullet.at.truncate(),
                 by_player,
+                power: if by_player { 1.0 } else { ARMY_POWER },
             });
         }
         if spent || bullet.flown > shot.range {
@@ -981,6 +1011,20 @@ mod tests {
         assert!(shot.by_player() && shot.explodes());
         assert_eq!((shot.from.z, shot.speed, shot.range), (23.0, 33.0, 999.0));
         assert!(shot.way.z == 0.0 && shot.way.truncate().dot(direction_vector(90.0)) > 0.999);
+    }
+
+    #[test]
+    fn the_army_hits_the_ground_where_the_player_stands() {
+        let (tank, target) = (Vec2::new(100.0, 100.0), Vec2::new(100.0, 600.0));
+        let shot = Shot::by_army(Entity::PLACEHOLDER, tank, target, 0.0, 500.0);
+        assert!(!shot.by_player() && shot.explodes());
+        assert!(shot.from.truncate().distance(tank) < 100.0);
+        let steps = -shot.from.z / shot.way.z;
+        let lands = (shot.from + shot.way * steps).truncate();
+        assert!((0.0..110.0).contains(&lands.distance(target)), "{lands}");
+        // Beside the barrel it still flies away from the tank.
+        let close = Shot::by_army(Entity::PLACEHOLDER, tank, Vec2::new(200.0, 100.0), 0.0, 100.0);
+        assert!(close.way.x > 0.0);
     }
 
     #[test]

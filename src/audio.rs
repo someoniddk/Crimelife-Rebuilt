@@ -1,8 +1,7 @@
 //! Decides what the game sounds like; `mixer.rs` produces the samples.
 //!
 //! Sound choices follow the decompiled original. Engines there are pitched by a
-//! doppler trick in `SoundUpdateDistanceOnly`, radio stations are picked at
-//! random on entering a vehicle, and walking turns the radio off.
+//! doppler trick in `SoundUpdateDistanceOnly`. The radio is in `radio.rs`.
 
 use bevy::audio::{AddAudioSource, ChannelCount, Decodable, SampleRate, Source};
 use bevy::prelude::*;
@@ -17,20 +16,21 @@ use std::time::Duration;
 
 use crate::controls::{Action, Doing};
 use crate::dialog::Dialogs;
-use crate::mixer::{mixer, Bus, Clip, Kind, Mixer, MixerHandle, Slot, BUSES, RATE};
+use crate::mixer::{mixer, Bus, Clip, Kind, Mixer, MixerHandle, Slot, Song, BUSES, RATE};
 use crate::modelfmt::asset_root;
+use crate::radio::TUNING_SECONDS;
 use crate::vehicles::DrivingState;
 
-const RADIO_STATIONS: usize = 10;
 const ENGINE_GAIN: f32 = 0.35;
 const SKID_GAIN: f32 = 0.45;
-const RADIO_GAIN: f32 = 0.5;
+const TUNING_GAIN: f32 = 0.5;
 const RAIN_GAIN: f32 = 0.4;
 const PHONE_GAIN: f32 = 0.6;
 const MUSIC_GAIN: f32 = 0.3;
 const THEME_GAIN: f32 = 0.7;
 const SPEECH_GAIN: f32 = 0.85;
 const HEARING: f32 = 1000.0;
+const DIAL: &str = "audio/radio/tuning.ogg";
 
 #[derive(Clone, Copy)]
 pub enum Sfx {
@@ -82,6 +82,8 @@ pub enum Sfx {
     Rumble,
     Ringing,
     Heartbeat,
+    /// A wreck under the tracks of a tank.
+    Crush,
 }
 
 impl Sfx {
@@ -108,7 +110,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 47] = [
+    const TABLE: [(&'static str, f32); 48] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -156,6 +158,7 @@ impl Sfx {
         ("wasted/rumble", 0.6),
         ("wasted/ringing", 0.35),
         ("wasted/heartbeat", 0.95),
+        ("0671_sndCarsmsh", 0.9),
     ];
 }
 
@@ -267,6 +270,8 @@ pub struct GameAudio {
     /// Every way to say each line, and how often it was said already, so that
     /// they take turns.
     lines: Vec<(Vec<Arc<Clip>>, AtomicUsize)>,
+    /// The way along the dial of the radio, and how far it was turned already.
+    dial: (Vec<Arc<Clip>>, AtomicUsize),
 }
 
 impl GameAudio {
@@ -288,7 +293,25 @@ impl GameAudio {
 
     /// Ends all that `play_clear` has started.
     pub fn hush(&self) {
-        self.mixer.hush();
+        self.mixer.hush(Kind::Clear);
+    }
+
+    /// The noise between two stations of the radio.
+    pub fn tune(&self) {
+        let (pieces, turned) = &self.dial;
+        let turn = turned.fetch_add(1, Ordering::Relaxed);
+        if let Some(piece) = pieces.get(turn % pieces.len().max(1)) {
+            self.mixer.play(piece, TUNING_GAIN, Kind::Tuning, Bus::Music);
+        }
+    }
+
+    pub fn end_tuning(&self) {
+        self.mixer.hush(Kind::Tuning);
+    }
+
+    /// Call every frame with what is on the radio.
+    pub fn radio(&self, song: Option<&Arc<Song>>, gain: f32) {
+        self.mixer.radio(song, gain);
     }
 
     /// Call every frame with how little the player hears of the world, 0 to 1.
@@ -407,7 +430,6 @@ impl Track {
 #[derive(Resource, Default)]
 pub(crate) struct VehicleAudioState {
     vehicle: Option<Entity>,
-    radio: Track,
 }
 
 /// Hands the mixer to Bevy's audio output, which takes it exactly once.
@@ -481,8 +503,15 @@ fn load_voice(name: &str) -> Clip {
     })
 }
 
-fn radio_path(station: usize) -> PathBuf {
-    asset_root().join(format!("audio/radio/track{station:02}.ogg"))
+fn load_dial() -> Vec<Arc<Clip>> {
+    match read_ogg(&asset_root().join(DIAL)) {
+        // A little longer than the silence it fills.
+        Ok(clip) => clip.pieces(TUNING_SECONDS + 0.15).into_iter().map(Arc::new).collect(),
+        Err(error) => {
+            warn!("cannot load the sound of tuning: {error}");
+            Vec::new()
+        }
+    }
 }
 
 pub(crate) fn read_ogg(path: &Path) -> Result<Clip, Box<dyn std::error::Error>> {
@@ -494,13 +523,6 @@ pub(crate) fn read_ogg(path: &Path) -> Result<Clip, Box<dyn std::error::Error>> 
         samples.extend(packet);
     }
     Ok(Clip::new(&samples, channels, rate))
-}
-
-fn tune_radio(station: usize) -> Track {
-    if station == 0 {
-        return Track::Off;
-    }
-    Track::load(radio_path(station), 0.0)
 }
 
 pub fn setup_audio(mut commands: Commands, mut sources: ResMut<Assets<MixerSource>>) {
@@ -525,6 +547,7 @@ pub fn setup_audio(mut commands: Commands, mut sources: ResMut<Assets<MixerSourc
                 (clips, AtomicUsize::new(rand::thread_rng().gen_range(0..ways.len())))
             })
             .collect(),
+        dial: (load_dial(), AtomicUsize::new(0)),
     });
     commands.spawn(AudioPlayer(
         sources.add(MixerSource(Mutex::new(Some(mixer)))),
@@ -538,7 +561,6 @@ pub(crate) fn update_vehicle_audio(
     audio: Res<GameAudio>,
     mut state: ResMut<VehicleAudioState>,
 ) {
-    let state = &mut *state;
     let engine = driving
         .active
         .and(driving.active_name)
@@ -546,21 +568,10 @@ pub(crate) fn update_vehicle_audio(
 
     if state.vehicle != driving.active {
         state.vehicle = driving.active;
-        state.radio = match engine {
-            Some(engine) => {
-                if !engine.is_two_wheeler() {
-                    audio.play(Sfx::CarDoor);
-                }
-                // `floor(random(11))`: station 0 means the radio is off.
-                tune_radio(rand::thread_rng().gen_range(0..=RADIO_STATIONS))
-            }
-            None => Track::Off,
-        };
+        if engine.is_some_and(|engine| !engine.is_two_wheeler()) {
+            audio.play(Sfx::CarDoor);
+        }
     }
-
-    audio
-        .mixer
-        .set_loop(Slot::Radio, state.radio.clip(), RADIO_GAIN, 1.0);
 
     // Engines rest behind the menu. The radio plays on.
     let Some(engine) = engine.filter(|_| !dialogs.menu_open()) else {
@@ -614,7 +625,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::Heartbeat as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::Crush as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Tank as usize + 1, Engine::FILES.len());
     }
 
@@ -627,10 +638,8 @@ mod tests {
     }
 
     #[test]
-    fn every_radio_station_decodes() {
-        for station in 1..=RADIO_STATIONS {
-            assert!(read_ogg(&radio_path(station)).is_ok(), "station {station}");
-        }
+    fn the_dial_of_the_radio_is_long_enough_to_turn() {
+        assert!(load_dial().len() > 10);
     }
 
     #[test]

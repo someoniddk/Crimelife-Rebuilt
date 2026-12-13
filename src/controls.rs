@@ -28,6 +28,9 @@ pub enum Action {
     Handbrake,
     Wheelie,
     Horn,
+    NextSong,
+    LastSong,
+    RadioSwitch,
     Enter,
     Pay,
     Phone,
@@ -63,7 +66,7 @@ pub type Pair = [Option<Input>; 2];
 
 impl Action {
     /// In the order of the settings page.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 34] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -77,6 +80,9 @@ impl Action {
         Self::Handbrake,
         Self::Wheelie,
         Self::Horn,
+        Self::NextSong,
+        Self::LastSong,
+        Self::RadioSwitch,
         Self::Enter,
         Self::Pay,
         Self::Phone,
@@ -112,6 +118,9 @@ impl Action {
             Self::Handbrake => "Handbrake",
             Self::Wheelie => "Wheelie (bikes)",
             Self::Horn => "Horn",
+            Self::NextSong => "Radio: next song",
+            Self::LastSong => "Radio: previous song",
+            Self::RadioSwitch => "Radio on / off",
             Self::Enter => "Get in / get out",
             Self::Pay => "Buy / pay",
             Self::Phone => "Answer the phone",
@@ -152,6 +161,9 @@ impl Action {
             Self::SteerRight => two(KeyD, ArrowRight),
             Self::Wheelie => one(Key(ArrowDown)),
             Self::Horn => one(Key(KeyH)),
+            Self::NextSong => one(Key(KeyR)),
+            Self::LastSong => one(Key(KeyT)),
+            Self::RadioSwitch => one(Key(KeyG)),
             Self::Enter => one(Key(KeyE)),
             Self::Pay => one(Key(KeyF)),
             Self::Phone => one(Key(ArrowUp)),
@@ -183,7 +195,16 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Accelerate | Reverse | SteerLeft | SteerRight | Handbrake | Wheelie | Horn
+            Accelerate
+                | Reverse
+                | SteerLeft
+                | SteerRight
+                | Handbrake
+                | Wheelie
+                | Horn
+                | NextSong
+                | LastSong
+                | RadioSwitch
         )
     }
 

@@ -17,6 +17,11 @@ CONTROLS
   See Settings > Controls and Settings > Controller in the game. On Windows
   separate Joy-Cons do not work as a pair yet.
 
+YOUR OWN MUSIC
+  Settings > Audio > IMPORT FOLDER takes a folder with m4a, mp3, ogg, flac or
+  wav files for the car radio. In a vehicle, R and T change the song and G
+  turns the radio on or off.
+
 SAVES
   Windows   %APPDATA%\crimelife3
   Linux     ~/.local/share/crimelife3

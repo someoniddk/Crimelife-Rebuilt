@@ -12,6 +12,7 @@ use crate::npcs::{free_heading, NewPed, Ped};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, CameraRig, PlayerState};
 use crate::roads::Lane;
+use crate::tanks::{STANDOFF, WAR};
 use crate::vehicles::{
     spawn_vehicle, way_out, Autopilot, Driver, DrivingState, Vehicle, VehicleSpec, FBI_TRUCK,
     POLICE_CAR, TANK, TRAFFIC_ROSTER,
@@ -31,6 +32,8 @@ const TURN: f32 = 10.0;
 const ARREST_DISTANCE: f32 = 90.0;
 /// Closer than this the police leave the street and come straight on.
 const DIRECT_DISTANCE: f32 = 420.0;
+/// Tanks in town at once.
+const MOST_TANKS: usize = 2;
 
 fn roll_spec(wanted: u8, rng: &mut impl Rng) -> &'static VehicleSpec {
     let civilian = TRAFFIC_ROSTER[rng.gen_range(0..TRAFFIC_ROSTER.len())];
@@ -44,6 +47,11 @@ fn roll_spec(wanted: u8, rng: &mut impl Rng) -> &'static VehicleSpec {
         (0, 0) => &POLICE_CAR,
         _ => civilian,
     }
+}
+
+/// Whether somebody who drives this is after the player.
+pub fn chasing(spec: &VehicleSpec, crime: &Crime) -> bool {
+    spec.crew.is_some() && crime.wanted > 0 && crime.alive()
 }
 
 /// New cars turn up out of sight; those far away leave.
@@ -61,10 +69,11 @@ pub fn renew_traffic(
     vehicles: Query<(Entity, &Vehicle)>,
 ) {
     let here = player.position();
-    let mut moving = 0;
+    let (mut moving, mut tanks) = (0, 0);
     for (entity, vehicle) in &vehicles {
         if matches!(vehicle.driver, Driver::Autopilot(_)) {
             moving += 1;
+            tanks += vehicle.spec.has_cannon() as usize;
         }
         let far = vehicle.position.distance(here) > VANISH_DISTANCE;
         if vehicle.passing && far && driving.active != Some(entity) {
@@ -89,7 +98,10 @@ pub fn renew_traffic(
         if !(nearest..1500.0).contains(&distance) || taken || intro.needs(spot) {
             continue;
         }
-        let spec = roll_spec(crime.wanted, &mut rng);
+        let spec = match roll_spec(crime.wanted, &mut rng) {
+            spec if spec.has_cannon() && tanks >= MOST_TANKS => &FBI_TRUCK,
+            spec => spec,
+        };
         let paint = rng.gen_range(0..spec.paints());
         let entity = spawn_vehicle(
             &mut commands,
@@ -163,8 +175,10 @@ pub fn steer_traffic(
             continue;
         }
         let distance = vehicle.position.distance(here);
-        let chasing = vehicle.spec.crew.is_some() && crime.wanted > 0 && crime.alive();
-        if chasing && distance < ARREST_DISTANCE && driving.speed < 4.0 {
+        let chasing = chasing(vehicle.spec, &crime);
+        // The army stays in its tank and shoots.
+        let shelling = chasing && vehicle.spec.has_cannon() && crime.wanted >= WAR;
+        if chasing && !shelling && distance < ARREST_DISTANCE && driving.speed < 4.0 {
             let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
             crew.write(NewPed::driver_of(vehicle.spec, spot));
             vehicle.driver = Driver::Nobody;
@@ -193,12 +207,17 @@ pub fn steer_traffic(
             let along = pilot.lane.progress(vehicle.position).max(0.0) + 50.0;
             vector_direction(pilot.lane.point(along) - vehicle.position)
         };
-        let turn = turn_between(heading, wanted).clamp(-TURN, TURN);
+        let sharpest = if shelling && pilot.speed < 1.0 { TURN * 0.3 } else { TURN };
+        let turn = turn_between(heading, wanted).clamp(-sharpest, sharpest);
         let heading = heading + turn;
 
         let limit = vehicle.spec.top_speed().min(CHASE_SPEED);
         let mut top = if chasing { limit } else { TOWN_SPEED.min(limit) };
-        if direct && driving.speed < 4.0 {
+        let mut least = 2.0;
+        if direct && shelling {
+            top = top.min((distance - STANDOFF).max(0.0).sqrt());
+            least = 0.0;
+        } else if direct && driving.speed < 4.0 {
             // Pull up beside somebody on foot instead of running into them.
             top = top.min((distance - ARREST_DISTANCE * 0.8).max(0.0).sqrt());
         }
@@ -222,7 +241,7 @@ pub fn steer_traffic(
                 audio.play_at(Sfx::Horn, distance);
             }
         } else {
-            pilot.speed = (pilot.speed + ACCELERATION).min(top.max(2.0));
+            pilot.speed = (pilot.speed + ACCELERATION).min(top.max(least));
             // After a long wait push through for a while, then be polite again.
             pilot.patience = match pilot.patience {
                 240..300 => pilot.patience + 1,
