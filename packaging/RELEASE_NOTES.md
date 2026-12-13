@@ -11,8 +11,8 @@ signed: choose **More info**, then **Run anyway**.
 
 **Good to know**
 
-- Both builds were started automatically on machines without a graphics card.
-  The Windows build has not been played on a real Windows PC yet.
+- Both builds were started once automatically and drew the town. Nobody has
+  played the Windows build on a real Windows PC yet.
 - Controllers were tested with simulated devices on Linux only.
 - On Windows, separate Joy-Cons do not work as a pair yet.
 - If the game closes by itself, please send `crash.txt` from the save folder:

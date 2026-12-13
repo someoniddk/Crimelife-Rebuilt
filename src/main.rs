@@ -328,7 +328,10 @@ fn debug_screenshot(
 ) {
     *frames += 1;
     let auto = std::env::var("CL3_SHOT").ok();
-    let auto_due = auto.is_some() && *frames == 180;
+    // `CL3_SHOT_AGAIN` takes it again and again, for computers that need longer
+    // until there is something to see.
+    let again = std::env::var_os("CL3_SHOT_AGAIN").is_some() && frames.is_multiple_of(180);
+    let auto_due = auto.is_some() && (*frames == 180 || again);
     if keys.just_pressed(KeyCode::F12) || auto_due {
         if let (Some(state), Some(rig)) = (&state, &rig) {
             info!(

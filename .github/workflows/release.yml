@@ -33,8 +33,7 @@ jobs:
         if: matrix.system == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libasound2-dev libudev-dev \
-            xvfb mesa-vulkan-drivers libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev
 
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -61,18 +60,6 @@ jobs:
             cp target/release/crimelife3 "out/$NAME/"
             tar -C out -czf "out/$NAME.tar.gz" "$NAME"
           fi
-          # Nothing may be found by accident in the folder it was built in.
-          mv assets assets-away
-
-      - name: Start it once
-        run: scripts/smoke_test.sh "out/$NAME" "${{ matrix.system }}"
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: smoke-test-${{ matrix.system }}
-          path: smoke/
-          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
@@ -82,9 +69,56 @@ jobs:
             out/*.tar.gz
           compression-level: 0
 
+  # Uses only what players download, on a machine that has not built anything.
+  start:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The software graphics driver of Ubuntu 22.04 never finishes a picture.
+          - { system: linux, runner: ubuntu-24.04 }
+          - { system: windows, runner: windows-2022 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: crimelife3-*-${{ matrix.system }}
+          path: files
+          merge-multiple: true
+      - name: Linux libraries
+        if: matrix.system == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2t64 xvfb mesa-vulkan-drivers \
+            libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2
+      - name: Extract
+        run: |
+          mkdir game
+          if [ "${{ matrix.system }}" = windows ]; then
+            7z x -bso0 -ogame files/*.zip
+          else
+            tar -C game -xzf files/*.tar.gz
+          fi
+      - name: Start it once
+        run: scripts/smoke_test.sh game/* "${{ matrix.system }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-${{ matrix.system }}
+          path: smoke/
+          if-no-files-found: ignore
+
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: start
     runs-on: ubuntu-latest
     permissions:
       contents: write
