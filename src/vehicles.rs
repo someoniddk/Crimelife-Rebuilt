@@ -13,6 +13,7 @@ use crate::effects::Effect;
 use crate::library::Library;
 use crate::modelfmt::{gm_to_bevy, ModelCache};
 use crate::npcs::{Crew, NewPed};
+use crate::pad::Pad;
 use crate::physics::{self, direction_vector, CarMotion, Controls, Handling};
 use crate::player::{blocked_at, CameraRig, Player, PlayerState, HATS, SPAWN_X, SPAWN_Y};
 use crate::progress::Progress;
@@ -193,6 +194,10 @@ impl VehicleSpec {
 
     pub fn is_tall(&self) -> bool {
         matches!(self.name, "Fire truck" | "Tank")
+    }
+
+    pub fn has_cannon(&self) -> bool {
+        self.name == TANK.name
     }
 }
 
@@ -591,6 +596,10 @@ pub struct DrivingState {
 #[derive(Component)]
 pub(crate) struct Chassis(Entity);
 
+/// The upper part of a tank, with the gun.
+#[derive(Component)]
+pub(crate) struct Turret(Entity);
+
 /// Beams that shine at night.
 #[derive(Component)]
 #[require(Visibility)]
@@ -736,13 +745,16 @@ pub fn spawn_vehicle(
         .spawn((Chassis(entity), Stepped::new(at), at, ChildOf(entity)))
         .id();
     for model in [Some(spec.model), spec.second_model].into_iter().flatten() {
-        commands.spawn((
+        let mut part = commands.spawn((
             Bodywork(entity),
             Mesh3d(library.part(model, [spec.scale; 3], [0.0; 3])),
             MeshMaterial3d(material.clone()),
             turn,
             ChildOf(chassis),
         ));
+        if spec.has_cannon() && Some(model) == spec.second_model {
+            part.insert(Turret(entity));
+        }
     }
     if let Some((model, texture)) = spec.cargo {
         commands.spawn((
@@ -861,13 +873,14 @@ fn wheel_place(offset: [f32; 3], spin: f32, steering: f32) -> Transform {
     )
 }
 
-fn held_controls(doing: &Doing, bike: bool) -> Controls {
+fn held_controls(doing: &Doing, pad: &Pad, bike: bool) -> Controls {
+    let keys = doing.pressed(Action::SteerLeft) as i32 as f32
+        - doing.pressed(Action::SteerRight) as i32 as f32;
     Controls {
         throttle: doing.pressed(Action::Accelerate),
         reverse: doing.pressed(if bike { Action::BikeReverse } else { Action::Reverse }),
         handbrake: doing.pressed(Action::Handbrake),
-        steer: doing.pressed(Action::SteerLeft) as i32 as f32
-            - doing.pressed(Action::SteerRight) as i32 as f32,
+        steer: if keys == 0.0 { -pad.left.x } else { keys },
     }
 }
 
@@ -969,7 +982,7 @@ fn pull_up(vehicle: &mut Vehicle, held: bool) {
 /// Roll every vehicle on by one step and settle what it runs into.
 #[allow(clippy::too_many_arguments)]
 pub fn move_vehicles(
-    doing: Res<Doing>,
+    (doing, pad): (Res<Doing>, Res<Pad>),
     collision: Res<CollisionWorld>,
     audio: Res<GameAudio>,
     mut driving: ResMut<DrivingState>,
@@ -1009,7 +1022,7 @@ pub fn move_vehicles(
                 let bike = vehicle.spec.can_wheelie();
                 // The down arrow brakes a car but lifts the front of a bike.
                 let lift = bike && doing.pressed(Action::Wheelie);
-                vehicle.motion.step(handling, held_controls(&doing, bike));
+                vehicle.motion.step(handling, held_controls(&doing, &pad, bike));
                 pull_up(vehicle, lift);
             }
             // `traffic.rs` has already chosen the motion.
@@ -1164,6 +1177,26 @@ pub fn burn_and_explode(
             by_player: vehicle.hit_by_player,
         });
         commands.entity(entity).despawn();
+    }
+}
+
+/// The gun of the player's tank points where the camera looks, at once, as in
+/// the original. Any other one points ahead.
+pub(crate) fn aim_turrets(
+    rig: Res<CameraRig>,
+    driving: Res<DrivingState>,
+    bodies: Query<&Transform, Without<Turret>>,
+    parents: Query<&ChildOf>,
+    mut turrets: Query<(Entity, &Turret, &mut Transform)>,
+) {
+    for (entity, turret, mut transform) in &mut turrets {
+        let mut turn = Quat::IDENTITY;
+        if driving.active == Some(turret.0) {
+            let below = parents.iter_ancestors(entity).filter_map(|body| bodies.get(body).ok());
+            let body = below.fold(Quat::IDENTITY, |turn, body| body.rotation * turn);
+            turn = body.inverse() * Quat::from_rotation_y(rig.yaw.to_radians());
+        }
+        transform.set_if_neq(Transform::from_rotation(turn));
     }
 }
 

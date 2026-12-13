@@ -16,8 +16,9 @@ original game's own code. Where the two disagree, the original wins.
 
 > [!NOTE]
 > **This project uses AI.** Much of the Rust code was written with AI tools
-> (GPT and Claude), and the main menu theme was made with Suno. The original
-> game, with its town, story and art, was made by Sakis25 Games.
+> (GPT and Claude), the shop voices were made with ElevenLabs, and the main menu
+> theme was made with Suno. The original game, with its town, story and art, was
+> made by Sakis25 Games.
 > If AI-assisted projects aren't your thing, that's fine: feel free to ignore
 > this one.
 
@@ -32,7 +33,7 @@ original game's own code. Where the two disagree, the original wins.
 - **The original town**, with traffic, pedestrians and buildings you can enter:
   Burgers World, Weapon-Nation, @NLINEspot and your homes
 - **Driving** with the original's car physics and body tilt, plus bikes that wheelie
-- **Ten weapons**, including the grappling gun
+- **Ten weapons**, including the grappling gun, and a **tank** with a working cannon
 - **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you shoot
 - **Eight story missions**, all optional, plus races, taxi rides and other side jobs
 - **Achievements** with the original pop-up and sound
@@ -42,6 +43,7 @@ original game's own code. Where the two disagree, the original wins.
 ### New in this version
 
 - A taxi cutscene at the start and a darker "wasted" scene
+- Controller support: DualSense, Xbox and Joy-Con
 - Settings for controls, graphics and sound
 - A main menu theme, "Livin' the Crime Life"
 - New ambience and shop voices, and a small park across from your house
@@ -51,7 +53,7 @@ original game's own code. Where the two disagree, the original wins.
 The game is developed and tested on **Linux**. You need:
 
 - [Rust](https://rustup.rs), version 1.95 or newer, and a C compiler such as `gcc`
-- The ALSA library (`libasound.so.2`)
+- The ALSA library (`libasound.so.2`) and the udev library (`libudev.so.1`)
 - A graphics card with working Vulkan drivers
 - X11, or Wayland with XWayland
 
@@ -87,7 +89,32 @@ Every key can be changed under **Settings > Controls**.
 
 Weapons: `1` pistol, `2` MK23, `3` shotgun, `4` Uzi, `5` grenade,
 `6` grappling gun, `7` Molotov, `8` AK-47, `9` RPG, `-` sniper rifle,
-`0` put away.
+`0` put away. In the tank, the left mouse button fires the cannon.
+
+### Controllers
+
+Plug one in or pair it at any time. The game shows the button names of the
+controller you are using, and **Settings > Controller** lists them all.
+
+| | Xbox | DualSense | Joy-Con |
+| --- | --- | --- | --- |
+| Walk, steer / look | Left / right stick | Left / right stick | Left / right stick |
+| Run, handbrake | `A` | `Cross` | `B` |
+| Jump | `X` | `Square` | `Y` |
+| Get in or out | `Y` | `Triangle` | `X` |
+| Buy or pay | `B` | `Circle` | `A` |
+| Shoot, accelerate | `RT` | `R2` | `ZR` |
+| Aim, brake and reverse | `LT` | `L2` | `ZL` |
+| Change weapon | `LB` `RB` | `L1` `R1` | `L` `R` |
+| Wheelie / tank cannon | `LB` / `RB` | `L1` / `R1` | `L` / `R` |
+| Horn | Click left stick | Click left stick | Click left stick |
+| Phone, side job, put away | D-pad up, right, down | D-pad up, right, down | Arrows up, right, down |
+| Town map | `View` | `Create` | `Minus` |
+| Pause menu | `Menu` | `Options` | `Plus` |
+
+A left and a right Joy-Con work together as one controller. Nintendo's Pro
+Controller has the same buttons. Controllers were tested with simulated devices,
+not with real ones yet, so reports are welcome.
 
 ## Saves
 
@@ -98,6 +125,7 @@ after each mission. To save into a slot, use the marker in one of your homes.
 
 ```bash
 export PKG_CONFIG_PATH=/tmp/cl3-alsa/pkgconfig   # made by run_game.sh
+export LD_LIBRARY_PATH=/tmp/cl3-alsa/lib
 cargo test --offline
 ```
 
@@ -113,7 +141,7 @@ cargo test --offline
 - **Original game:** Sakis25 Games, with credits to Justin Jorgensen,
   programmmer5 and monkey dude
 - **Menu theme:** "Livin' the Crime Life" by igogogo, made with Suno
-- **Shop voices:** Aerisita, Pablo Marshal and Starchild Yeezo
+- **Shop voices:** Aerisita, Pablo Marshal and Starchild Yeezo, made with ElevenLabs
 - **Built with:** Rust, Bevy, and OpenGMK for reading the original game's files
 - **Menu font:** Liberation Sans (SIL Open Font License)
 

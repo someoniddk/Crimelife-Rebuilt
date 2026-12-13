@@ -18,7 +18,7 @@ use crate::settings::Settings;
 use crate::steps::Stepped;
 use crate::townmap::heading;
 use crate::traffic::pursuers;
-use crate::vehicles::{DrivingState, Vehicle};
+use crate::vehicles::{DrivingState, Vehicle, TANK};
 use crate::weapons::{WeaponKind, WeaponState};
 
 const SCREEN_HEIGHT: f32 = 480.0;
@@ -608,7 +608,13 @@ pub(crate) fn update_hud(
                 });
             }
             HudPart::Crosshair => {
-                visible = gun.is_some() && weapons.aiming() && !camera.scoped;
+                let tank = driving.active_name == Some(TANK.name);
+                visible = tank || gun.is_some() && weapons.aiming() && !camera.scoped;
+                // `draw_sprite(13, 320, 190, -1)` for the gun of the tank.
+                let top = Val::Percent(if tank { 100.0 * 190.0 / SCREEN_HEIGHT } else { 50.0 });
+                if node.top != top {
+                    node.top = top;
+                }
             }
             HudPart::Prompt => say(settings.fill(&prompt(&driving, &shop, &notices))),
             HudPart::Pain => {

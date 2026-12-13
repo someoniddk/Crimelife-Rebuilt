@@ -29,6 +29,7 @@ pub struct LibraryStore {
     floors: HashMap<[u32; 4], Handle<Mesh>>,
     blocks: HashMap<[u32; 3], Handle<Mesh>>,
     picture: Option<Handle<Mesh>>,
+    ball: Option<Handle<Mesh>>,
     materials: HashMap<(String, Look), Handle<StandardMaterial>>,
 }
 
@@ -96,6 +97,11 @@ impl Library<'_> {
         let mesh = self.meshes.add(Cuboid::from_size(size.into()));
         self.store.blocks.insert(key, mesh.clone());
         mesh
+    }
+
+    /// The shell of the tank, `d3d_draw_ellipsoid` from 21 to 25 high.
+    pub fn ball(&mut self) -> Handle<Mesh> {
+        self.store.ball.get_or_insert_with(|| self.meshes.add(Sphere::new(2.0))).clone()
     }
 
     /// An upright square of size one, for pictures that face the camera.

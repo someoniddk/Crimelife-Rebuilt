@@ -13,6 +13,7 @@ use crate::grapple::{Grapple, GrapplePart};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::fall_dead;
+use crate::pad::Pad;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::progress::Progress;
 use crate::rig::{
@@ -35,6 +36,8 @@ const WIDTH: f32 = 5.0;
 
 /// Degrees the view turns per pixel of mouse movement.
 const MOUSE_TURN: f32 = 1.0 / 12.0;
+/// Degrees per second with the stick of a controller pushed all the way.
+const STICK_TURN: f32 = 190.0;
 const EYE_HEIGHT: f32 = 32.0;
 const EYE_DISTANCE: f32 = 64.0;
 const AIM_SHOULDER: f32 = 10.0;
@@ -326,6 +329,7 @@ fn frozen() -> bool {
 /// get it back.
 pub fn lock_mouse(
     dialogs: Res<Dialogs>,
+    settings: Res<Settings>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut in_menu: Local<bool>,
@@ -338,7 +342,7 @@ pub fn lock_mouse(
     let mut lock = locked;
     if *in_menu || !window.focused {
         lock = false;
-    } else if left_menu {
+    } else if left_menu || settings.pad.is_some() {
         lock = true;
     } else if !locked && mouse.just_pressed(MouseButton::Left) {
         // This click only takes the mouse back; it fires nothing.
@@ -365,6 +369,7 @@ pub fn look_around(
     windows: Query<&CursorOptions, With<PrimaryWindow>>,
     dialogs: Res<Dialogs>,
     settings: Res<Settings>,
+    pad: Res<Pad>,
     mut rig: ResMut<CameraRig>,
 ) {
     if dialogs.map || dialogs.menu_open() {
@@ -381,10 +386,20 @@ pub fn look_around(
         rig.pitch -= motion.delta.y * if settings.upside_down { -turn } else { turn };
         rig.idle = 0.0;
     }
+    if pad.right != Vec2::ZERO && !dialogs.busy() && !frozen() {
+        // Gentle near the middle, for aiming.
+        let push = pad.right * pad.right.length();
+        let finer = if rig.scoped { SCOPE_VIEW / NORMAL_VIEW } else { 1.0 - 0.5 * rig.aim };
+        let turn = STICK_TURN * finer * settings.stick as f32 / 100.0 * time.delta_secs();
+        rig.yaw -= push.x * turn;
+        rig.pitch += push.y * if settings.stick_upside_down { -turn } else { turn } * 0.7;
+        rig.idle = 0.0;
+    }
     if let Some(vehicle) = driving.active.and_then(|active| vehicles.get(active).ok()) {
         // Once the mouse rests, the view swings back behind the moving car.
         let speed = vehicle.motion.speed();
-        if speed > 1.0 && rig.idle > 0.7 {
+        // The gun of a tank stays where it has been aimed.
+        if speed > 1.0 && rig.idle > 0.7 && !vehicle.spec.has_cannon() {
             let goal = if vehicle.motion.forward_speed() < 0.0 {
                 vehicle.motion.heading
             } else {
@@ -402,7 +417,7 @@ pub fn look_around(
 
 #[allow(clippy::too_many_arguments)]
 pub fn walk(
-    doing: Res<Doing>,
+    (doing, pad): (Res<Doing>, Res<Pad>),
     mut presses: ResMut<Presses>,
     rig: Res<CameraRig>,
     mut crime: ResMut<Crime>,
@@ -448,8 +463,15 @@ pub fn walk(
     let input = (forward * (held(Action::Forward) - held(Action::Back))
         + right * (held(Action::Right) - held(Action::Left)))
     .normalize_or_zero();
+    // A stick that is pushed only a little makes for a slow walk.
+    let (input, pace) = if input == Vec2::ZERO && pad.left != Vec2::ZERO {
+        let way = forward * pad.left.y + right * pad.left.x;
+        (way.normalize_or_zero(), way.length().clamp(0.35, 1.0))
+    } else {
+        (input, 1.0)
+    };
     let running = doing.pressed(Action::Run) && !weapons.aiming();
-    let top = if running { RUN_SPEED } else { WALK_SPEED };
+    let top = if running { RUN_SPEED } else { WALK_SPEED * pace };
     state.vel += input;
     state.vel *= if input == Vec2::ZERO { 0.8 } else { 0.97 };
     state.vel = state.vel.clamp_length_max(top);

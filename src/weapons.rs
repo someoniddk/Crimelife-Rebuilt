@@ -12,6 +12,7 @@ use crate::grapple::Grapple;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{Cause, Crew, Harm, NewPed, Ped};
+use crate::pad::Pad;
 use crate::physics::direction_vector;
 use crate::player::{CameraRig, Head, PlayerBody, PlayerState};
 use crate::rig::{BodyPart, BODY_HEIGHT, STANDING_WAIST};
@@ -24,6 +25,13 @@ const SCALE: f32 = 6.4;
 /// The arms stay up this long after a shot, `shooting`.
 const SHOOTING_STEPS: u32 = 6;
 const PICKUP_REACH: f32 = 22.0;
+
+/// Steps between two shells of the tank: `shotdel` goes from 29 down to -1.
+const CANNON_STEPS: u32 = 30;
+/// `shot_tank` flies level at this height, at 28 and the speed of the tank.
+const SHELL_HEIGHT: f32 = 23.0;
+const SHELL_SPEED: f32 = 28.0;
+const SHELL_RANGE: f32 = 999.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeaponKind {
@@ -250,6 +258,8 @@ pub struct WeaponState {
     targeting: bool,
     /// 1 right after a shot, back to 0 within a few steps.
     kick: f32,
+    /// Steps until the tank can fire again.
+    cannon: u32,
 }
 
 impl Default for WeaponState {
@@ -264,6 +274,7 @@ impl Default for WeaponState {
             shooting: 0,
             targeting: false,
             kick: 0.0,
+            cannon: 0,
         }
     }
 }
@@ -341,6 +352,8 @@ enum Load {
     Bullet,
     Shell,
     Rocket,
+    /// From the tank.
+    Cannonball,
     /// From the police or a gang; takes this much health.
     Law(f32),
 }
@@ -348,6 +361,22 @@ enum Load {
 impl Shot {
     pub fn by_player(&self) -> bool {
         self.shooter.is_none()
+    }
+
+    /// What the player's tank fires, from where it stands towards `direction`.
+    fn by_tank(position: Vec2, speed: f32, direction: f32) -> Self {
+        Self {
+            from: position.extend(SHELL_HEIGHT),
+            way: direction_vector(direction).extend(0.0),
+            speed: SHELL_SPEED + speed,
+            range: SHELL_RANGE,
+            load: Load::Cannonball,
+            shooter: None,
+        }
+    }
+
+    fn explodes(&self) -> bool {
+        matches!(self.load, Load::Rocket | Load::Cannonball)
     }
 
     pub fn by_enemy(shooter: Entity, crew: Option<Crew>, muzzle: Vec2, target: Vec3) -> Self {
@@ -507,10 +536,12 @@ pub(crate) fn collect_weapons(
 /// Number keys and the mouse wheel choose a gun; 0 puts it away.
 pub(crate) fn choose_weapon(
     doing: Res<Doing>,
+    pad: Res<Pad>,
     mut wheel: MessageReader<MouseWheel>,
     mut state: ResMut<WeaponState>,
 ) {
-    let turned: f32 = wheel.read().map(|event| event.y).sum();
+    let mut turned: f32 = wheel.read().map(|event| event.y).sum();
+    turned -= pad.next_weapon as f32;
     if doing.just_pressed(Action::PutAway) {
         state.selected = None;
     }
@@ -562,12 +593,19 @@ pub(crate) fn use_weapon(
         state.put_away();
         return;
     }
-    if driving.active.is_some() {
+    let clicked = std::mem::take(&mut presses.fire);
+    state.cannon = state.cannon.saturating_sub(1);
+    if let Some(active) = driving.active {
         state.targeting = false;
         state.shooting = 0;
+        let tank = vehicles.get(active).ok().filter(|vehicle| vehicle.spec.has_cannon());
+        if let Some(tank) = tank.filter(|_| clicked && state.cannon == 0 && crime.alive()) {
+            state.cannon = CANNON_STEPS;
+            audio.play(Sfx::RpgFire);
+            shots.write(Shot::by_tank(tank.position, tank.motion.speed(), camera.yaw));
+        }
         return;
     }
-    let clicked = std::mem::take(&mut presses.fire);
     state.reload = state.reload.saturating_sub(1);
     state.shooting = state.shooting.saturating_sub(1);
     state.kick = (state.kick - 0.25).max(0.0);
@@ -698,20 +736,19 @@ pub(crate) fn launch_bullets(
             });
         }
         let start = flying(shot.from, shot.way);
-        let rocket = shot.load == Load::Rocket;
-        let shape = if rocket { [12.0, 2.0, 2.0] } else { [14.0, 0.35, 0.35] };
+        let (mesh, material) = match shot.load {
+            Load::Rocket => (library.block([12.0, 2.0, 2.0]), library.solid("s_tex_weapons_8")),
+            Load::Cannonball => (library.ball(), library.solid("b_background1423")),
+            _ => (library.block([14.0, 0.35, 0.35]), library.glowing("s_sprite14_0")),
+        };
         commands.spawn((
             Bullet {
                 shot: *shot,
                 at: shot.from,
                 flown: 0.0,
             },
-            Mesh3d(library.block(shape)),
-            MeshMaterial3d(if rocket {
-                library.solid("s_tex_weapons_8")
-            } else {
-                library.glowing("s_sprite14_0")
-            }),
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
             Stepped::new(start),
             start,
         ));
@@ -744,9 +781,11 @@ pub(crate) fn fly_bullets(
     for (entity, mut bullet, mut stepped) in &mut bullets {
         let shot = bullet.shot;
         let by_player = shot.by_player();
-        let rocket = shot.load == Load::Rocket;
+        let rocket = shot.explodes();
         let pieces = (shot.speed / 4.0).ceil();
         let mut spent = false;
+        // A car that the tank hits goes up by itself.
+        let mut wrecked = false;
         for _ in 0..pieces as u32 {
             bullet.at += shot.way * shot.speed / pieces;
             let (flat, z) = (bullet.at.truncate(), bullet.at.z);
@@ -785,12 +824,15 @@ pub(crate) fn fly_bullets(
 
             let struck = vehicles
                 .iter_mut()
+                // The shell starts inside of the player's own tank.
+                .filter(|(other, _)| !by_player || driving.active != Some(*other))
                 .find(|(_, vehicle)| z < 30.0 && vehicle.covers(flat, 0.0));
             if let Some((_, mut vehicle)) = struck.filter(|_| !spent) {
                 spent = true;
                 vehicle.hit_by_player |= by_player;
+                wrecked = shot.load == Load::Cannonball;
                 vehicle.health -= match shot.load {
-                    Load::Rocket => vehicle.health,
+                    Load::Rocket | Load::Cannonball => vehicle.health,
                     Load::Shell => 10.0,
                     // Officers do not shoot their own cars to pieces.
                     Load::Law(_) if !vehicle.driven_by_player() => 0.0,
@@ -821,7 +863,7 @@ pub(crate) fn fly_bullets(
             }
         }
         bullet.flown += shot.speed;
-        if spent && rocket {
+        if spent && rocket && !wrecked {
             effects.write(Effect::Explosion {
                 at: bullet.at.truncate(),
                 by_player,
@@ -931,6 +973,14 @@ mod tests {
         state.take(WeaponKind::Uzi);
         assert_eq!(state.loaded(), Some((WeaponKind::Uzi, 160)));
         assert!(!state.has(WeaponKind::Pistol));
+    }
+
+    #[test]
+    fn the_tank_fires_as_in_the_original() {
+        let shot = Shot::by_tank(Vec2::new(500.0, 500.0), 5.0, 90.0);
+        assert!(shot.by_player() && shot.explodes());
+        assert_eq!((shot.from.z, shot.speed, shot.range), (23.0, 33.0, 999.0));
+        assert!(shot.way.z == 0.0 && shot.way.truncate().dot(direction_vector(90.0)) > 0.999);
     }
 
     #[test]

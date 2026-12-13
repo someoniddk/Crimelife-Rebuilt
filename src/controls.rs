@@ -6,7 +6,9 @@
 use bevy::prelude::*;
 
 use crate::dialog::Dialogs;
+use crate::pad::Pad;
 use crate::settings::Settings;
+use crate::vehicles::DrivingState;
 
 /// The actions that are being done right now.
 pub type Doing = ButtonInput<Action>;
@@ -348,12 +350,14 @@ impl Input {
     }
 }
 
-/// Translates keys into actions, before anything asks for one.
+/// Translates keys and buttons into actions, before anything asks for one.
 pub fn read_controls(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     settings: Res<Settings>,
     dialogs: Res<Dialogs>,
+    pad: Res<Pad>,
+    driving: Res<DrivingState>,
     mut doing: ResMut<Doing>,
 ) {
     doing.clear();
@@ -367,7 +371,8 @@ pub fn read_controls(
         };
         let mut buttons = buttons.into_iter().flatten();
         // A key can go down and up again within one frame.
-        let down = buttons.any(|button| button.held(&keys, &mouse) || button.hit(&keys, &mouse));
+        let down = buttons.any(|button| button.held(&keys, &mouse) || button.hit(&keys, &mouse))
+            || pad.doing(action, driving.active.is_some());
         match (doing.pressed(action), down) {
             (false, true) => doing.press(action),
             (true, false) => doing.release(action),

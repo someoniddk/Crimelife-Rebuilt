@@ -568,7 +568,8 @@ pub fn setup_intro(mut commands: Commands) {
         IntroPart::Skip,
         Visibility::Hidden,
         ZIndex(17),
-        Text::new("ENTER  Skip"),
+        crate::pad::Hint("{ok}  Skip"),
+        Text::default(),
         TextFont {
             font_size: FontSize::Px(9.0),
             ..default()

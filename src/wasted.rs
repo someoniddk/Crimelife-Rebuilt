@@ -15,6 +15,7 @@ use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::Dialogs;
 use crate::modelfmt::gm_to_bevy;
+use crate::pad::Hint;
 use crate::physics::direction_vector;
 use crate::player::{CameraRig, FollowCamera, Player, PlayerState};
 use crate::rig::Pose;
@@ -285,7 +286,10 @@ pub fn setup_film(mut commands: Commands, assets: Res<AssetServer>) {
             TextColor(Color::NONE),
         )
     };
-    commands.spawn((FilmPart::Edges, Visibility::Hidden, ZIndex(11), picture("film_vignette"), whole.clone()));
+    // Over the whole screen, whatever its shape; by itself a picture keeps its own.
+    let mut edges = picture("film_vignette");
+    edges.image_mode = NodeImageMode::Stretch;
+    commands.spawn((FilmPart::Edges, Visibility::Hidden, ZIndex(11), edges, whole.clone()));
     let mut grain = picture("film_grain");
     grain.image_mode = NodeImageMode::Tiled {
         tile_x: true,
@@ -346,7 +350,8 @@ pub fn setup_film(mut commands: Commands, assets: Res<AssetServer>) {
         FilmPart::Skip,
         Visibility::Hidden,
         ZIndex(17),
-        words("ENTER  Skip", 9.0),
+        Hint("{ok}  Skip"),
+        words("", 9.0),
         Node {
             position_type: PositionType::Absolute,
             right: Val::Px(14.0),

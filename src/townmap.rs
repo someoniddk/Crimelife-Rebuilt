@@ -12,6 +12,7 @@ use crate::crime::Crime;
 use crate::dialog::Dialogs;
 use crate::interiors::{in_town, Place};
 use crate::intro::Intro;
+use crate::pad::Pad;
 use crate::player::PlayerState;
 use crate::progress::{Progress, HOUSES};
 use crate::settings::Settings;
@@ -87,7 +88,7 @@ pub struct MapView(Vec2);
 #[allow(clippy::too_many_arguments)]
 pub fn use_map(
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    doing: Res<Doing>,
+    (doing, pad): (Res<Doing>, Res<Pad>),
     motion: Res<AccumulatedMouseMotion>,
     time: Res<Time>,
     place: Res<Place>,
@@ -120,7 +121,8 @@ pub fn use_map(
         held(KeyCode::KeyD, KeyCode::ArrowRight) - held(KeyCode::KeyA, KeyCode::ArrowLeft),
         held(KeyCode::KeyS, KeyCode::ArrowDown) - held(KeyCode::KeyW, KeyCode::ArrowUp),
     );
-    let moved = motion.delta * MOUSE_SPEED + way * KEY_SPEED * time.delta_secs();
+    let stick = (pad.left + pad.right).clamp_length_max(1.0) * Vec2::new(1.0, -1.0);
+    let moved = motion.delta * MOUSE_SPEED + (way + stick) * KEY_SPEED * time.delta_secs();
     view.0 = (view.0 + moved).clamp(Vec2::ZERO, PICTURE);
 }
 
@@ -259,7 +261,7 @@ pub(crate) fn show_map(
             }
             _ if !dialogs.map => continue,
             MapPart::Keys => {
-                let keys = settings.fill("MOVE MOUSE : NAVIGATE        '{map}' : CLOSE MAP");
+                let keys = settings.fill("{look} : NAVIGATE        '{map}' : CLOSE MAP");
                 if let Some(mut text) = text.filter(|text| ***text != keys) {
                     **text = keys;
                 }

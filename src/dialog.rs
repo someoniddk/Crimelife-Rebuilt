@@ -385,8 +385,8 @@ pub fn show_dialogs(
                 None => String::new(),
             }),
             DialogPart::Keys => say(match page {
-                Some(Page::Question(..)) => "Y / ENTER  Yes      N  No".into(),
-                _ => "ENTER  Continue".into(),
+                Some(Page::Question(..)) => settings.fill("{yes}  Yes      {no}  No"),
+                _ => settings.fill("{ok}  Continue"),
             }),
             DialogPart::MenuBox => {
                 // The wardrobe leaves the mirror free.
@@ -398,12 +398,11 @@ pub fn show_dialogs(
                 visibility.set_if_neq(show(menu.is_some()));
             }
             DialogPart::MenuTitle => say(menu.map_or(String::new(), |menu| menu.title.clone())),
-            DialogPart::MenuKeys => say(match menu.map(|menu| menu.kind) {
-                Some(MenuKind::Wardrobe) => "UP / DOWN  Choose\nLEFT / RIGHT  Change\nF  Done",
-                Some(MenuKind::Achievements) => "UP / DOWN  Scroll    F  Close",
-                _ => "UP / DOWN  Choose    ENTER  Select    F  Leave",
-            }
-            .into()),
+            DialogPart::MenuKeys => say(settings.fill(match menu.map(|menu| menu.kind) {
+                Some(MenuKind::Wardrobe) => "UP / DOWN  Choose\nLEFT / RIGHT  Change\n{leave}  Done",
+                Some(MenuKind::Achievements) => "UP / DOWN  Scroll    {leave}  Close",
+                _ => "UP / DOWN  Choose    {ok}  Select    {leave}  Leave",
+            })),
             DialogPart::Row(slot) => {
                 fold(row(slot).is_some());
                 if let Some(mut background) = background {

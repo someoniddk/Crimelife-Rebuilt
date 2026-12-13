@@ -16,6 +16,7 @@ use crate::dialog::Dialogs;
 use crate::intro::Route;
 use crate::mixer::Bus;
 use crate::modelfmt::asset_root;
+use crate::pad::{layout, Pad};
 use crate::progress::{bare_run, Begin, Beginning, Found, Place, Shelf, SLOTS};
 use crate::settings::{Settings, DISTANCES, MOUSE_RANGE, SIZES, SMOOTHING, STEP};
 
@@ -59,6 +60,17 @@ const WINDOW: Vec2 = Vec2::new(528.0, 64.0);
 const SKYLINE: Vec2 = Vec2::new(333.0, 100.0);
 const SKYLINE_SPEED: f32 = 0.4 * 60.0;
 
+/// The pages of the settings.
+const TABS: [(&str, Page); 4] = [
+    ("CONTROLS", Page::Controls),
+    ("CONTROLLER", Page::Controller),
+    ("GRAPHICS", Page::Graphics),
+    ("AUDIO", Page::Audio),
+];
+/// Where the page about the controller lists its buttons.
+const LAYOUT_TOP: f32 = 234.0;
+const LAYOUT_LINE: f32 = 17.5;
+
 /// Where the page of keys shows its lines.
 const LIST_TOP: f32 = 132.0;
 const LIST_LINE: f32 = 19.0;
@@ -79,6 +91,7 @@ enum Page {
     Load,
     Save,
     Controls,
+    Controller,
     Graphics,
     Audio,
     Credits,
@@ -86,7 +99,7 @@ enum Page {
 
 impl Page {
     fn settings(self) -> bool {
-        matches!(self, Self::Controls | Self::Graphics | Self::Audio)
+        matches!(self, Self::Controls | Self::Controller | Self::Graphics | Self::Audio)
     }
 }
 
@@ -121,6 +134,7 @@ enum Choice {
     Vsync,
     Fps,
     UpsideDown,
+    StickUpsideDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +142,7 @@ enum Slide {
     Master,
     Volume(Bus),
     Mouse,
+    Stick,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -256,6 +271,24 @@ pub fn not_at_title(menu: Res<MainMenu>) -> bool {
 }
 
 impl MainMenu {
+    pub fn is_open(&self) -> bool {
+        self.page.is_some()
+    }
+
+    /// Opened from within the game.
+    pub fn is_pause(&self) -> bool {
+        self.in_game
+    }
+
+    /// Before the main menu, where any key goes on.
+    pub fn at_title(&self) -> bool {
+        matches!(self.page, Some(Page::Splash | Page::Spotlight))
+    }
+
+    pub fn waits_for_key(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     /// Let the player choose where to save.
     pub fn choose_slot(&mut self) {
         self.slot = None;
@@ -325,10 +358,8 @@ impl MainMenu {
         let quit = |y| button(112.0, y, 85.0, "QUIT", Deed::Ask(Ask::Quit));
         let mut items = Vec::new();
         if page.settings() {
-            let tabs =
-                [("CONTROLS", Page::Controls), ("GRAPHICS", Page::Graphics), ("AUDIO", Page::Audio)];
-            for (number, (label, page)) in tabs.into_iter().enumerate() {
-                let area = [60.0 + number as f32 * 176.0, 98.0, 168.0, 24.0];
+            for (number, (label, page)) in TABS.into_iter().enumerate() {
+                let area = [60.0 + number as f32 * 132.0, 98.0, 124.0, 24.0];
                 items.push(item(area, What::Tab(label, page)));
             }
         }
@@ -386,6 +417,11 @@ impl MainMenu {
                 items.push(item([566.0, bottom, 20.0, 20.0], What::Scroll(1)));
                 items.push(button(232.0, 456.0, 150.0, "RESET KEYS", Deed::Ask(Ask::ResetKeys)));
                 items.push(button(408.0, 456.0, 116.0, "RETURN", Deed::Back));
+            }
+            Page::Controller => {
+                items.push(item(row(0), What::Slide(Slide::Stick)));
+                items.push(item([60.0, 176.0, 520.0, 28.0], What::Choice(Choice::StickUpsideDown)));
+                items.push(leave("RETURN"));
             }
             Page::Graphics => {
                 let choices = [
@@ -483,6 +519,7 @@ fn turn(choice: Choice, way: i32, settings: &mut Settings) {
         Choice::Vsync => settings.vsync ^= true,
         Choice::Fps => settings.show_fps ^= true,
         Choice::UpsideDown => settings.upside_down ^= true,
+        Choice::StickUpsideDown => settings.stick_upside_down ^= true,
     }
 }
 
@@ -503,6 +540,7 @@ impl Choice {
             Self::Vsync => ("Vertical sync", on(settings.vsync)),
             Self::Fps => ("Show FPS", on(settings.show_fps)),
             Self::UpsideDown => ("Turn the mouse upside down", on(settings.upside_down)),
+            Self::StickUpsideDown => ("Turn the stick upside down", on(settings.stick_upside_down)),
         }
     }
 }
@@ -516,11 +554,12 @@ impl Slide {
             Self::Volume(Bus::Voices) => "Voices",
             Self::Volume(Bus::Ambience) => "Ambience and weather",
             Self::Mouse => "Mouse speed",
+            Self::Stick => "Look speed",
         }
     }
 
     fn range(self) -> [i32; 2] {
-        if self == Self::Mouse { MOUSE_RANGE } else { [0, 100] }
+        if matches!(self, Self::Mouse | Self::Stick) { MOUSE_RANGE } else { [0, 100] }
     }
 
     fn value(self, settings: &Settings) -> i32 {
@@ -528,6 +567,7 @@ impl Slide {
             Self::Master => settings.master,
             Self::Volume(bus) => settings.volumes[bus as usize],
             Self::Mouse => settings.mouse,
+            Self::Stick => settings.stick,
         }
     }
 
@@ -539,6 +579,7 @@ impl Slide {
                 Self::Master => settings.master = value,
                 Self::Volume(bus) => settings.volumes[bus as usize] = value,
                 Self::Mouse => settings.mouse = value,
+                Self::Stick => settings.stick = value,
             }
         }
     }
@@ -730,7 +771,12 @@ fn work(
         }
         return;
     }
-    let deed = if pressed(&[KeyCode::Escape]) {
+    // The shoulder buttons of a controller turn the pages.
+    let leaf = axis(&[KeyCode::PageDown], &[KeyCode::PageUp]);
+    let open = TABS.iter().position(|tab| Some(tab.1) == menu.page);
+    let deed = if let (Some(open), true) = (open, leaf != 0 && menu.ask.is_none()) {
+        Some(Deed::Open(TABS[(open as i32 + leaf).rem_euclid(TABS.len() as i32) as usize].1))
+    } else if pressed(&[KeyCode::Escape]) {
         match (&menu.ask, menu.page) {
             (Some(_), _) => Some(Deed::No),
             (None, Some(Page::Main)) => Some(Deed::Ask(Ask::Quit)),
@@ -824,7 +870,7 @@ fn perform(
                 menu.cursor = menu.items().iter().position(at).unwrap_or(0);
             } else if page.settings() {
                 // The first thing below the tabs.
-                menu.cursor = 3;
+                menu.cursor = TABS.len();
             }
         }
         Deed::Back => menu.back(),
@@ -869,7 +915,7 @@ fn perform(
             Some(Ask::ResetKeys) => {
                 settings.reset_keys();
                 menu.open(Page::Controls);
-                menu.cursor = 3;
+                menu.cursor = TABS.len();
             }
             None => {}
         },
@@ -970,7 +1016,7 @@ fn words(area: [f32; 4], side: Side, size: f32, colour: [u8; 4], text: impl Into
     Shape::Words { area, side, size, bold: false, colour, text: text.into() }
 }
 
-fn draw(menu: &MainMenu, settings: &Settings) -> Vec<Shape> {
+fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad) -> Vec<Shape> {
     let Some(page) = menu.page else { return Vec::new() };
     if matches!(page, Page::Splash | Page::Spotlight) {
         return Vec::new();
@@ -1017,13 +1063,44 @@ fn draw(menu: &MainMenu, settings: &Settings) -> Vec<Shape> {
         shapes.push(Shape::Block { area: thumb, fill: GREY, line: CLEAR });
         let hint = match menu.waiting {
             Some((action, _)) => {
-                format!("Press a key or a mouse button for '{}'    ESC  Cancel", action.label())
+                format!("Press a key or a mouse button for '{}'    {}  Cancel", action.label(), settings.fill("{back}"))
             }
             None if !menu.note.is_empty() => menu.note.clone(),
+            None if settings.pad.is_some() => {
+                settings.fill("{ok}  Change a key of the keyboard      {back}  Return")
+            }
             None => "ENTER / CLICK  Change a key      DELETE  Remove the second key".into(),
         };
         let colour = if menu.waiting.is_some() || !menu.note.is_empty() { ORANGE } else { FAINT };
         shapes.push(words([20.0, 420.0, 600.0, 20.0], Side::Middle, 10.5, colour, hint));
+    }
+
+    if page == Page::Controller {
+        let connected = match &pad.names[..] {
+            [] => "No controller is connected".to_string(),
+            names => format!("Connected: {}", names.join(" + ")),
+        };
+        let shade = if pad.names.is_empty() { FAINT } else { ORANGE };
+        shapes.push(words([60.0, 124.0, 520.0, 20.0], Side::Middle, 11.0, shade, connected));
+        for (column, (title, lines)) in
+            ["ON FOOT", "IN A VEHICLE"].into_iter().zip(layout(pad.brand)).enumerate()
+        {
+            let left = 60.0 + column as f32 * 264.0;
+            shapes.push(Shape::Words {
+                area: [left + 10.0, LAYOUT_TOP - 20.0, 236.0, LAYOUT_LINE],
+                side: Side::Left,
+                size: 11.0,
+                bold: true,
+                colour: ORANGE,
+                text: title.into(),
+            });
+            for (number, (what, button)) in lines.into_iter().enumerate() {
+                let top = LAYOUT_TOP + number as f32 * LAYOUT_LINE;
+                let area = [left + 10.0, top, 236.0, LAYOUT_LINE];
+                shapes.push(words(area, Side::Left, 12.0, GREY, what));
+                shapes.push(words(area, Side::Right, 11.0, PALE, button));
+            }
+        }
     }
 
     let items = if menu.ask.is_some() {
@@ -1162,7 +1239,7 @@ fn draw_item(
 }
 
 /// Size, colour and text of each line; an empty one is a gap.
-const CREDITS: [(f32, [u8; 4], &str); 56] = [
+const CREDITS: [(f32, [u8; 4], &str); 57] = [
     (24.0, PALE, "CRIMELIFE 3"),
     (12.0, GREY, "The original game (c) 2008-2013"),
     (0.0, CLEAR, ""),
@@ -1192,6 +1269,7 @@ const CREDITS: [(f32, [u8; 4], &str); 56] = [
     (15.0, PALE, "Pablo Marshal"),
     (12.0, GREY, "@NLINEspot"),
     (15.0, PALE, "Starchild Yeezo"),
+    (12.0, GREY, "Voices made with ElevenLabs"),
     (0.0, CLEAR, ""),
     (12.0, ORANGE, "AMBIENCE"),
     (15.0, PALE, "Free tracks from 'The Inverted Tower'"),
@@ -1366,12 +1444,13 @@ pub(crate) fn show_menu(
     mut commands: Commands,
     menu: Res<MainMenu>,
     settings: Res<Settings>,
+    pad: Res<Pad>,
     fonts: Res<MenuFonts>,
     assets: Res<AssetServer>,
     parts: Query<(Entity, &MenuPart)>,
     mut shown: Local<Vec<Shape>>,
 ) {
-    let shapes = draw(&menu, &settings);
+    let shapes = draw(&menu, &settings, &pad);
     if shapes == *shown {
         return;
     }
@@ -1431,6 +1510,7 @@ fn splash_alpha(seconds: f32) -> f32 {
 /// Everything in the menu that moves by itself.
 pub(crate) fn move_pictures(
     menu: Res<MainMenu>,
+    settings: Res<Settings>,
     mut parts: Query<(
         &MenuPart,
         &mut Node,
@@ -1498,7 +1578,8 @@ pub(crate) fn move_pictures(
                 true
             }
             MenuPart::Pointer => match menu.pointer {
-                Some(at) if !matches!(page, Some(Page::Splash | Page::Spotlight)) => {
+                // It has no use for those who hold a controller.
+                Some(at) if !menu.at_title() && settings.pad.is_none() => {
                     put(at.x - 1.0, at.y - 1.0);
                     true
                 }
@@ -1517,12 +1598,13 @@ mod tests {
         MainMenu { page: Some(page), in_game: false, ..MainMenu::default() }
     }
 
-    const PAGES: [Page; 8] = [
+    const PAGES: [Page; 9] = [
         Page::Main,
         Page::Pause,
         Page::Load,
         Page::Save,
         Page::Controls,
+        Page::Controller,
         Page::Graphics,
         Page::Audio,
         Page::Credits,

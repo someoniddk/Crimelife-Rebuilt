@@ -275,7 +275,11 @@ pub fn show_effects(
                         });
                     }
                 }
-                for (_, mut vehicle) in &mut vehicles {
+                for (entity, mut vehicle) in &mut vehicles {
+                    // As in the original, explosions do not harm the player's tank.
+                    if driving.active == Some(entity) && vehicle.spec.has_cannon() {
+                        continue;
+                    }
                     let distance = vehicle.position.distance(at);
                     if distance < BLAST_RADIUS + 20.0 && vehicle.health >= 1.0 {
                         vehicle.health -= 130.0 * (1.0 - distance / 200.0);

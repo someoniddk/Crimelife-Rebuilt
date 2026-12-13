@@ -21,6 +21,7 @@ mod missions;
 mod mixer;
 mod modelfmt;
 mod npcs;
+mod pad;
 mod physics;
 mod player;
 mod progress;
@@ -96,6 +97,8 @@ fn main() {
         .init_resource::<jobs::Jobs>()
         .init_resource::<menu::MainMenu>()
         .init_resource::<missions::Story>()
+        .init_resource::<pad::Pads>()
+        .init_resource::<pad::Pad>()
         .init_resource::<progress::Beginning>()
         .init_resource::<progress::Progress>()
         .init_resource::<textures::Tiles>()
@@ -126,6 +129,7 @@ fn main() {
                     intro::setup_intro,
                     menu::setup_menu,
                     audio::setup_audio,
+                    pad::find_pads,
                 )
                     .chain(),
             )
@@ -134,6 +138,7 @@ fn main() {
         .add_systems(
             PreUpdate,
             (
+                pad::read_pad,
                 menu::use_menu,
                 player::lock_mouse,
                 controls::read_controls,
@@ -246,7 +251,7 @@ fn main() {
                     ring_phone,
                     audio::update_vehicle_audio,
                     ambience::surround_player.run_if(menu::not_at_title),
-                    player::look_around,
+                    (player::look_around, vehicles::aim_turrets).chain(),
                     player::camera_follow,
                     wasted::film_view,
                     intro::watch,
@@ -267,6 +272,7 @@ fn main() {
                     wasted::show_film,
                     intro::show_intro,
                     hud::show_fps,
+                    pad::fill_hints,
                     menu::show_menu,
                     menu::move_pictures,
                     world::configure_sea_sampler,

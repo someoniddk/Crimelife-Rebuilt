@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use crate::audio::GameAudio;
 use crate::controls::{Action, Input, Pair};
 use crate::mixer::{Bus, BUSES};
+use crate::pad::{self, Brand};
 use crate::player::FollowCamera;
 use crate::progress::{bare_run, data_file, replace_file};
 
@@ -46,6 +47,12 @@ pub struct Settings {
     /// Percent.
     pub mouse: i32,
     pub upside_down: bool,
+    /// Speed of the right stick of a controller, in percent.
+    pub stick: i32,
+    pub stick_upside_down: bool,
+    /// The controller the player holds right now, if that is not the keyboard.
+    /// Not in the file.
+    pub pad: Option<Brand>,
     pub fullscreen: bool,
     /// Number in `SIZES`.
     pub size: usize,
@@ -68,6 +75,9 @@ impl Default for Settings {
             keys: Action::ALL.into_iter().map(|action| (action, action.first_keys())).collect(),
             mouse: 100,
             upside_down: false,
+            stick: 100,
+            stick_upside_down: false,
+            pad: None,
             fullscreen: false,
             size: FIRST_SIZE,
             distance: DISTANCES.len() - 1,
@@ -145,6 +155,26 @@ impl Settings {
         if !text.contains('{') {
             return text.to_string();
         }
+        if let Some(brand) = self.pad {
+            let name = |action, driving| {
+                pad::buttons(action, driving).first().map_or("?", |button| button.label(brand))
+            };
+            let (yes, no) = (brand.yes().label(brand), brand.no().label(brand));
+            return text
+                .replace("{enter}", name(Action::Enter, false))
+                .replace("{pay}", name(Action::Pay, false))
+                .replace("{job}", name(Action::Job, false))
+                .replace("{map}", name(Action::Map, false))
+                .replace("{phone}", &format!("'{}'", name(Action::Phone, false)))
+                // Only the fire engine tells how to use it.
+                .replace("{fire}", name(Action::Fire, true))
+                .replace("{yes}", yes)
+                .replace("{ok}", yes)
+                .replace("{no}", no)
+                .replace("{leave}", no)
+                .replace("{back}", no)
+                .replace("{look}", "LEFT STICK");
+        }
         let phone = match self.keys(Action::Phone)[0] {
             Some(Input::Key(KeyCode::ArrowUp)) => "the 'UP' arrowkey".to_string(),
             _ => format!("'{}'", self.key_label(Action::Phone)),
@@ -159,6 +189,12 @@ impl Settings {
             .replace("{map}", self.key_label(Action::Map))
             .replace("{phone}", &phone)
             .replace("{fire}", &fire)
+            .replace("{yes}", "Y / ENTER")
+            .replace("{ok}", "ENTER")
+            .replace("{no}", "N")
+            .replace("{leave}", "F")
+            .replace("{back}", "ESC")
+            .replace("{look}", "MOVE MOUSE")
     }
 
     fn write(&self) -> String {
@@ -166,6 +202,8 @@ impl Settings {
         let mut row = |name: &str, value: String| text += &format!("{name} {value}\n");
         row("mouse", self.mouse.to_string());
         row("upside_down", (self.upside_down as u8).to_string());
+        row("stick", self.stick.to_string());
+        row("stick_upside_down", (self.stick_upside_down as u8).to_string());
         row("fullscreen", (self.fullscreen as u8).to_string());
         row("window", format!("{} {}", SIZES[self.size][0], SIZES[self.size][1]));
         row("distance", self.distance.to_string());
@@ -197,6 +235,7 @@ impl Settings {
             }
         };
         percent("mouse", MOUSE_RANGE, &mut settings.mouse);
+        percent("stick", MOUSE_RANGE, &mut settings.stick);
         percent("master", [0, 100], &mut settings.master);
         for bus in Bus::ALL {
             let name = format!("volume.{bus:?}");
@@ -204,6 +243,7 @@ impl Settings {
         }
         for (name, to) in [
             ("upside_down", &mut settings.upside_down),
+            ("stick_upside_down", &mut settings.stick_upside_down),
             ("fullscreen", &mut settings.fullscreen),
             ("vsync", &mut settings.vsync),
             ("show_fps", &mut settings.show_fps),
@@ -279,14 +319,15 @@ pub fn apply_settings(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut DistanceFog, &mut Msaa), With<FollowCamera>>,
     mut applied: Local<Option<Settings>>,
-    mut written: Local<Option<Settings>>,
+    mut written: Local<Option<String>>,
+    mut unsaved: Local<bool>,
 ) {
     // Sent in every frame, like everything the mixer has to know.
     let share = |percent: i32| (percent as f32 / 100.0).powi(2);
     audio.volumes(settings.volumes.map(|volume| share(volume) * share(settings.master)));
 
     if written.is_none() {
-        *written = Some(settings.clone());
+        *written = Some(settings.write());
     }
     if applied.as_ref() != Some(&*settings) {
         if let Ok(mut window) = windows.single_mut() {
@@ -314,12 +355,18 @@ pub fn apply_settings(
             msaa.set_if_neq(SMOOTHING[settings.smoothing].1);
         }
         *applied = Some(settings.clone());
+        *unsaved = true;
     }
-    if written.as_ref() != Some(&*settings) && !mouse.pressed(MouseButton::Left) && !bare_run() {
-        *written = Some(settings.clone());
+    if !*unsaved || mouse.pressed(MouseButton::Left) || bare_run() {
+        return;
+    }
+    *unsaved = false;
+    let text = settings.write();
+    if written.as_ref() != Some(&text) {
         let stored = file()
             .ok_or_else(|| std::io::Error::other("no home directory"))
-            .and_then(|path| replace_file(&path, &settings.write()));
+            .and_then(|path| replace_file(&path, &text));
+        *written = Some(text);
         if let Err(error) = stored {
             warn!("cannot keep the settings: {error}");
         }
@@ -339,6 +386,8 @@ mod tests {
         let mut settings = Settings {
             mouse: 140,
             upside_down: true,
+            stick: 140,
+            stick_upside_down: true,
             fullscreen: true,
             size: 4,
             distance: 0,
