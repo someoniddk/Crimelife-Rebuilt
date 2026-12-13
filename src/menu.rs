@@ -1,0 +1,1632 @@
+//! The main menu, which is also the menu behind Escape.
+//!
+//! The splash screen, the spotlight that wanders over the name of the game, the
+//! skyline in its round window, the buttons and the five slots are those of the
+//! original's rooms `_Intro`, `MainMenu`, `LoadRoom1` and `SaveRoom1`, at their
+//! places on its screen of 640 by 480. Settings and credits are new.
+
+use bevy::input::mouse::MouseWheel;
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+
+use crate::audio::{GameAudio, Sfx, Track};
+use crate::controls::{Action, Input};
+use crate::crime::Crime;
+use crate::dialog::Dialogs;
+use crate::intro::Route;
+use crate::mixer::Bus;
+use crate::modelfmt::asset_root;
+use crate::progress::{bare_run, Begin, Beginning, Found, Place, Shelf, SLOTS};
+use crate::settings::{Settings, DISTANCES, MOUSE_RANGE, SIZES, SMOOTHING, STEP};
+
+/// "Livin' the Crime Life"
+pub const THEME: &str = "audio/theme.ogg";
+pub const SIZE: Vec2 = Vec2::new(640.0, 480.0);
+
+/// Steps of the original's rooms: 30 a second for the splash screen, 60 for the
+/// menu.
+const SPLASH_SECONDS: f32 = 170.0 / 30.0;
+/// `path_start(path176, 6)`
+const SPOT_SPEED: f32 = 6.0 * 60.0;
+const SPOT_ROUTE: [[f32; 2]; 21] = [
+    [480.0, 256.0],
+    [352.0, 224.0],
+    [256.0, 160.0],
+    [176.0, 16.0],
+    [112.0, -112.0],
+    [64.0, -128.0],
+    [32.0, -96.0],
+    [80.0, 160.0],
+    [192.0, 288.0],
+    [288.0, 288.0],
+    [400.0, 128.0],
+    [368.0, 48.0],
+    [320.0, 0.0],
+    [256.0, 0.0],
+    [128.0, 80.0],
+    [32.0, 208.0],
+    [-80.0, 208.0],
+    [-144.0, 128.0],
+    [-128.0, 48.0],
+    [0.0, 32.0],
+    [560.0, 48.0],
+];
+const SPOT_SIZE: f32 = 128.0;
+const LOGO: [f32; 4] = [5.0, 8.0, 310.0, 81.0];
+/// The middle of the round window, and the skyline that passes behind it at
+/// `background_hspeed = 0.4`.
+const WINDOW: Vec2 = Vec2::new(528.0, 64.0);
+const SKYLINE: Vec2 = Vec2::new(333.0, 100.0);
+const SKYLINE_SPEED: f32 = 0.4 * 60.0;
+
+/// Where the page of keys shows its lines.
+const LIST_TOP: f32 = 132.0;
+const LIST_LINE: f32 = 19.0;
+const LIST_LINES: usize = 15;
+
+const CREDITS_TOP: f32 = 104.0;
+const CREDITS_HEIGHT: f32 = 336.0;
+const CREDITS_SPEED: f32 = 26.0;
+
+const FADE_SECONDS: f32 = 1.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Splash,
+    Spotlight,
+    Main,
+    Pause,
+    Load,
+    Save,
+    Controls,
+    Graphics,
+    Audio,
+    Credits,
+}
+
+impl Page {
+    fn settings(self) -> bool {
+        matches!(self, Self::Controls | Self::Graphics | Self::Audio)
+    }
+}
+
+/// Something to make sure of.
+#[derive(Clone, Debug, PartialEq)]
+enum Ask {
+    Quit,
+    New,
+    Load(Place),
+    Overwrite(usize),
+    ResetKeys,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Deed {
+    New,
+    Open(Page),
+    Back,
+    Resume,
+    Ask(Ask),
+    Yes,
+    No,
+}
+
+/// Settings with a few choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Fullscreen,
+    Size,
+    Distance,
+    Smoothing,
+    Vsync,
+    Fps,
+    UpsideDown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slide {
+    Master,
+    Volume(Bus),
+    Mouse,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum What {
+    Button(String, Deed),
+    /// The page that is open, and the ones beside it.
+    Tab(&'static str, Page),
+    File(Place),
+    Choice(Choice),
+    Slide(Slide),
+    Key(Action, usize),
+    Scroll(i32),
+}
+
+/// Something to click on: left, top, width and height.
+#[derive(Clone, Debug, PartialEq)]
+struct Item {
+    area: [f32; 4],
+    what: What,
+    /// Line of the list of keys.
+    line: Option<usize>,
+}
+
+impl Item {
+    fn middle(&self) -> Vec2 {
+        let [left, top, width, height] = self.area;
+        Vec2::new(left + width / 2.0, top + height / 2.0)
+    }
+
+    /// Its place for those who use the keys: the lines of a list that are out of
+    /// sight still come before the buttons below it.
+    fn order(&self) -> Vec2 {
+        let Vec2 { x, y } = self.middle();
+        match self.line {
+            Some(line) => Vec2::new(x, LIST_TOP + (line as f32 + 0.5) * LIST_LINE),
+            None if y > LIST_TOP + LIST_LINES as f32 * LIST_LINE => Vec2::new(x, y + 1000.0),
+            None => Vec2::new(x, y),
+        }
+    }
+
+    fn holds(&self, at: Vec2) -> bool {
+        let [left, top, width, height] = self.area;
+        (left..left + width).contains(&at.x) && (top..top + height).contains(&at.y)
+    }
+}
+
+/// Lines of the page of keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    Heading(&'static str),
+    Mouse,
+    UpsideDown,
+    Key(Action),
+}
+
+fn lines() -> Vec<Line> {
+    let mut lines = vec![Line::Heading("MOUSE"), Line::Mouse, Line::UpsideDown];
+    for action in Action::ALL {
+        match action {
+            Action::Forward => lines.push(Line::Heading("ON FOOT")),
+            Action::Accelerate => lines.push(Line::Heading("IN A VEHICLE")),
+            Action::Enter => lines.push(Line::Heading("EVERYWHERE")),
+            Action::PutAway => lines.push(Line::Heading("WEAPONS")),
+            _ => {}
+        }
+        lines.push(Line::Key(action));
+    }
+    lines
+}
+
+#[derive(Resource)]
+pub struct MainMenu {
+    page: Option<Page>,
+    /// The game has begun; this is a pause.
+    in_game: bool,
+    /// Number of the chosen item.
+    cursor: usize,
+    /// First line on the page of keys.
+    scroll: usize,
+    ask: Option<Ask>,
+    /// The place of a key that waits for its new button.
+    waiting: Option<(Action, usize)>,
+    dragging: Option<Slide>,
+    note: String,
+    shelf: Shelf,
+    slot: Option<usize>,
+    /// Seconds since the page was opened.
+    clock: f32,
+    skyline: f32,
+    pointer: Option<Vec2>,
+    /// A click has changed the page, so something else is under the mouse now.
+    look_again: bool,
+    route: Route,
+    theme: Track,
+    loud: f32,
+}
+
+impl Default for MainMenu {
+    fn default() -> Self {
+        let title = !bare_run();
+        Self {
+            page: title.then_some(Page::Splash),
+            in_game: !title,
+            cursor: 0,
+            scroll: 0,
+            ask: None,
+            waiting: None,
+            dragging: None,
+            note: String::new(),
+            shelf: Shelf::default(),
+            slot: None,
+            clock: 0.0,
+            skyline: 0.0,
+            pointer: None,
+            look_again: false,
+            route: Route::new(&SPOT_ROUTE),
+            theme: Track::Off,
+            loud: 0.0,
+        }
+    }
+}
+
+/// Run condition: the game has begun.
+pub fn not_at_title(menu: Res<MainMenu>) -> bool {
+    menu.in_game
+}
+
+impl MainMenu {
+    /// Let the player choose where to save.
+    pub fn choose_slot(&mut self) {
+        self.slot = None;
+        self.open(Page::Save);
+    }
+
+    /// The slot that was chosen, once.
+    pub fn chosen_slot(&mut self) -> Option<usize> {
+        self.slot.take_if(|_| self.page.is_none())
+    }
+
+    fn open(&mut self, page: Page) {
+        if matches!(page, Page::Load | Page::Save | Page::Main) {
+            self.shelf = Shelf::look();
+        }
+        self.page = Some(page);
+        (self.cursor, self.scroll, self.clock) = (0, 0, 0.0);
+        (self.ask, self.waiting, self.dragging) = (None, None, None);
+        self.note.clear();
+    }
+
+    fn close(&mut self) {
+        self.page = None;
+        self.in_game = true;
+        (self.ask, self.waiting, self.dragging) = (None, None, None);
+    }
+
+    /// The page this one was opened from.
+    fn back(&mut self) {
+        let home = if self.in_game { Page::Pause } else { Page::Main };
+        match self.page {
+            Some(Page::Pause | Page::Save) => self.close(),
+            Some(page) => {
+                self.open(home);
+                // The cursor stays on the button that led there.
+                let items = self.items();
+                self.cursor = items
+                    .iter()
+                    .position(|item| match item.what {
+                        What::Button(_, Deed::Open(to)) => {
+                            to == page || (to.settings() && page.settings())
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(0);
+            }
+            None => {}
+        }
+    }
+
+    /// Everything on the page that can be chosen.
+    fn items(&self) -> Vec<Item> {
+        let item = |area, what| Item { area, what, line: None };
+        // Like `sprite6437`, which is drawn around its middle.
+        let button = |x: f32, y: f32, width: f32, label: &str, deed| {
+            let area = [x - width / 2.0, y - 14.0, width, 28.0];
+            item(area, What::Button(label.to_string(), deed))
+        };
+        let leave = |label| button(320.0, 456.0, 116.0, label, Deed::Back);
+        let Some(page) = self.page else { return Vec::new() };
+        if self.ask.is_some() {
+            return vec![
+                button(250.0, 290.0, 85.0, "YES", Deed::Yes),
+                button(390.0, 290.0, 85.0, "NO", Deed::No),
+            ];
+        }
+        let quit = |y| button(112.0, y, 85.0, "QUIT", Deed::Ask(Ask::Quit));
+        let mut items = Vec::new();
+        if page.settings() {
+            let tabs =
+                [("CONTROLS", Page::Controls), ("GRAPHICS", Page::Graphics), ("AUDIO", Page::Audio)];
+            for (number, (label, page)) in tabs.into_iter().enumerate() {
+                let area = [60.0 + number as f32 * 176.0, 98.0, 168.0, 24.0];
+                items.push(item(area, What::Tab(label, page)));
+            }
+        }
+        let row = |number: usize| [60.0, 146.0 + number as f32 * 36.0, 520.0, 28.0];
+        match page {
+            Page::Splash | Page::Spotlight => {}
+            Page::Main => items.extend([
+                button(112.0, 160.0, 150.0, "NEW GAME", Deed::New),
+                button(112.0, 208.0, 150.0, "LOAD GAME", Deed::Open(Page::Load)),
+                button(112.0, 256.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
+                button(112.0, 304.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
+                quit(348.0),
+            ]),
+            Page::Pause => items.extend([
+                button(112.0, 160.0, 150.0, "RESUME", Deed::Resume),
+                button(112.0, 208.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
+                button(112.0, 256.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
+                quit(300.0),
+            ]),
+            Page::Load => {
+                for (number, place) in Place::ALL.into_iter().enumerate() {
+                    let area = [60.0, 98.0 + number as f32 * 47.0, 520.0, 40.0];
+                    items.push(item(area, What::File(place)));
+                }
+                items.push(leave("RETURN"));
+            }
+            Page::Save => {
+                for number in 0..SLOTS {
+                    let area = [60.0, 104.0 + number as f32 * 66.0, 520.0, 48.0];
+                    items.push(item(area, What::File(Place::Slot(number))));
+                }
+                items.push(leave("RETURN"));
+            }
+            Page::Controls => {
+                for (number, line) in lines().into_iter().enumerate() {
+                    let top = LIST_TOP + (number as f32 - self.scroll as f32) * LIST_LINE;
+                    let mut add = |area, what| {
+                        items.push(Item { area, what, line: Some(number) });
+                    };
+                    let whole = [60.0, top, 500.0, LIST_LINE - 1.0];
+                    match line {
+                        Line::Heading(_) => {}
+                        Line::Mouse => add(whole, What::Slide(Slide::Mouse)),
+                        Line::UpsideDown => add(whole, What::Choice(Choice::UpsideDown)),
+                        Line::Key(action) => {
+                            for place in 0..2 {
+                                let left = 290.0 + place as f32 * 138.0;
+                                add([left, top, 132.0, LIST_LINE - 1.0], What::Key(action, place));
+                            }
+                        }
+                    }
+                }
+                items.push(item([566.0, LIST_TOP, 20.0, 20.0], What::Scroll(-1)));
+                let bottom = LIST_TOP + LIST_LINES as f32 * LIST_LINE - 21.0;
+                items.push(item([566.0, bottom, 20.0, 20.0], What::Scroll(1)));
+                items.push(button(232.0, 456.0, 150.0, "RESET KEYS", Deed::Ask(Ask::ResetKeys)));
+                items.push(button(408.0, 456.0, 116.0, "RETURN", Deed::Back));
+            }
+            Page::Graphics => {
+                let choices = [
+                    Choice::Fullscreen,
+                    Choice::Size,
+                    Choice::Distance,
+                    Choice::Smoothing,
+                    Choice::Vsync,
+                    Choice::Fps,
+                ];
+                for (number, choice) in choices.into_iter().enumerate() {
+                    items.push(item(row(number), What::Choice(choice)));
+                }
+                items.push(leave("RETURN"));
+            }
+            Page::Audio => {
+                let slides =
+                    std::iter::once(Slide::Master).chain(Bus::ALL.into_iter().map(Slide::Volume));
+                for (number, slide) in slides.enumerate() {
+                    items.push(item(row(number), What::Slide(slide)));
+                }
+                items.push(leave("RETURN"));
+            }
+            Page::Credits => items.push(leave("RETURN")),
+        }
+        items
+    }
+
+    fn shown(&self, item: &Item) -> bool {
+        item.line.is_none_or(|line| (self.scroll..self.scroll + LIST_LINES).contains(&line))
+    }
+
+    fn last_scroll() -> usize {
+        lines().len().saturating_sub(LIST_LINES)
+    }
+
+    fn scroll_by(&mut self, lines: i32) {
+        self.scroll = self.scroll.saturating_add_signed(lines as isize).min(Self::last_scroll());
+    }
+
+    /// Keeps the chosen line on the page, and the heading above it.
+    fn follow_cursor(&mut self, items: &[Item]) {
+        if let Some(line) = items.get(self.cursor).and_then(|item| item.line) {
+            let top = line.saturating_sub(1);
+            self.scroll = self.scroll.clamp((line + 1).saturating_sub(LIST_LINES), top);
+        }
+    }
+
+    /// Next item in a direction, for those who use the keys.
+    fn neighbour(&self, items: &[Item], way: IVec2) -> usize {
+        let Some(from) = items.get(self.cursor) else { return 0 };
+        let here = from.order();
+        let usable = |item: &Item| !matches!(item.what, What::Scroll(_));
+        let others = || {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(number, item)| *number != self.cursor && usable(item))
+        };
+        if way.x != 0 {
+            return others()
+                .map(|(number, item)| (number, item.order() - here))
+                .filter(|(_, off)| off.y.abs() < 8.0 && off.x * way.x as f32 > 1.0)
+                .min_by(|a, b| a.1.x.abs().total_cmp(&b.1.x.abs()))
+                .map_or(self.cursor, |(number, _)| number);
+        }
+        let way = way.y as f32;
+        let cost = |off: Vec2| off.y.abs() * 4.0 + off.x.abs();
+        others()
+            .map(|(number, item)| (number, item.order() - here))
+            .filter(|(_, off)| off.y * way > 4.0)
+            .min_by(|a, b| cost(a.1).total_cmp(&cost(b.1)))
+            .or_else(|| {
+                // Around to the other end.
+                others()
+                    .map(|(number, item)| (number, item.order() - here))
+                    .max_by(|a, b| {
+                        let far = |off: Vec2| -off.y * way * 4.0 - off.x.abs();
+                        far(a.1).total_cmp(&far(b.1))
+                    })
+            })
+            .map_or(self.cursor, |(number, _)| number)
+    }
+}
+
+fn turn(choice: Choice, way: i32, settings: &mut Settings) {
+    let round = |number: usize, count: usize| {
+        (number as i32 + way).rem_euclid(count as i32) as usize
+    };
+    match choice {
+        Choice::Fullscreen => settings.fullscreen ^= true,
+        Choice::Size => settings.size = round(settings.size, SIZES.len()),
+        Choice::Distance => settings.distance = round(settings.distance, DISTANCES.len()),
+        Choice::Smoothing => settings.smoothing = round(settings.smoothing, SMOOTHING.len()),
+        Choice::Vsync => settings.vsync ^= true,
+        Choice::Fps => settings.show_fps ^= true,
+        Choice::UpsideDown => settings.upside_down ^= true,
+    }
+}
+
+impl Choice {
+    fn words(self, settings: &Settings) -> (&'static str, String) {
+        let on = |yes: bool| if yes { "On" } else { "Off" }.to_string();
+        match self {
+            Self::Fullscreen => {
+                let whole = if settings.fullscreen { "Full screen" } else { "Window" };
+                ("Display", whole.into())
+            }
+            Self::Size => {
+                let [width, height] = SIZES[settings.size];
+                ("Window size", format!("{width} x {height}"))
+            }
+            Self::Distance => ("View distance", DISTANCES[settings.distance].0.into()),
+            Self::Smoothing => ("Smooth edges", SMOOTHING[settings.smoothing].0.into()),
+            Self::Vsync => ("Vertical sync", on(settings.vsync)),
+            Self::Fps => ("Show FPS", on(settings.show_fps)),
+            Self::UpsideDown => ("Turn the mouse upside down", on(settings.upside_down)),
+        }
+    }
+}
+
+impl Slide {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Master => "Everything",
+            Self::Volume(Bus::Music) => "Music and radio",
+            Self::Volume(Bus::Effects) => "Effects and engines",
+            Self::Volume(Bus::Voices) => "Voices",
+            Self::Volume(Bus::Ambience) => "Ambience and weather",
+            Self::Mouse => "Mouse speed",
+        }
+    }
+
+    fn range(self) -> [i32; 2] {
+        if self == Self::Mouse { MOUSE_RANGE } else { [0, 100] }
+    }
+
+    fn value(self, settings: &Settings) -> i32 {
+        match self {
+            Self::Master => settings.master,
+            Self::Volume(bus) => settings.volumes[bus as usize],
+            Self::Mouse => settings.mouse,
+        }
+    }
+
+    fn set(self, settings: &mut Settings, value: i32) {
+        let [low, high] = self.range();
+        let value = value.clamp(low, high);
+        if value != self.value(settings) {
+            match self {
+                Self::Master => settings.master = value,
+                Self::Volume(bus) => settings.volumes[bus as usize] = value,
+                Self::Mouse => settings.mouse = value,
+            }
+        }
+    }
+
+    /// The bar within its row: where it begins and how long it is.
+    fn bar(row: [f32; 4]) -> [f32; 2] {
+        [row[0] + 232.0, row[2] - 300.0]
+    }
+
+    fn value_at(self, row: [f32; 4], x: f32) -> i32 {
+        let [low, high] = self.range();
+        let [left, width] = Self::bar(row);
+        let part = ((x - left) / width).clamp(0.0, 1.0);
+        let value = low as f32 + part * (high - low) as f32;
+        (value / STEP as f32).round() as i32 * STEP
+    }
+}
+
+/// Reads keys and mouse while the menu is open, and Escape while it is not.
+#[allow(clippy::too_many_arguments)]
+pub fn use_menu(
+    time: Res<Time<Real>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut wheel: MessageReader<MouseWheel>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    scale: Res<UiScale>,
+    crime: Res<Crime>,
+    audio: Res<GameAudio>,
+    mut settings: ResMut<Settings>,
+    mut menu: ResMut<MainMenu>,
+    mut dialogs: ResMut<Dialogs>,
+    mut beginning: ResMut<Beginning>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let turned: f32 = wheel.read().map(|event| event.y).sum();
+    let was_open = menu.page.is_some();
+    if was_open {
+        let mut heard = None;
+        work(
+            time.delta_secs().min(0.1),
+            turned,
+            &keys,
+            &mouse,
+            windows.single().ok().and_then(|window| {
+                let at = window.cursor_position()? / scale.0;
+                Some(at - Vec2::new((window.width() / scale.0 - SIZE.x) / 2.0, 0.0))
+            }),
+            &mut settings,
+            &mut menu,
+            &mut beginning,
+            &mut heard,
+            &mut exit,
+        );
+        if let Some(sound) = heard {
+            audio.play(sound);
+        }
+    } else if keys.just_pressed(KeyCode::Escape) && !dialogs.map && crime.alive() {
+        menu.open(Page::Pause);
+        audio.play(Sfx::MenuPick);
+    }
+    let open = menu.page.is_some();
+    if was_open && !open {
+        // Nobody shoots or jumps because of what closed the menu.
+        keys.clear();
+        mouse.reset_all();
+    }
+    // One frame longer, so that everything else knows that too.
+    if dialogs.menu_open() != (open || was_open) {
+        dialogs.set_menu_open(open || was_open);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn work(
+    seconds: f32,
+    turned: f32,
+    keys: &ButtonInput<KeyCode>,
+    mouse: &ButtonInput<MouseButton>,
+    pointer: Option<Vec2>,
+    settings: &mut ResMut<Settings>,
+    menu: &mut MainMenu,
+    beginning: &mut Beginning,
+    heard: &mut Option<Sfx>,
+    exit: &mut MessageWriter<AppExit>,
+) {
+    menu.clock += seconds;
+    menu.skyline = (menu.skyline + seconds * SKYLINE_SPEED) % SKYLINE.x;
+    let looks_again = std::mem::take(&mut menu.look_again);
+    let moved = pointer != menu.pointer || looks_again;
+    menu.pointer = pointer;
+    let clicked = mouse.just_pressed(MouseButton::Left);
+
+    let pressed = |choices: &[KeyCode]| choices.iter().any(|key| keys.just_pressed(*key));
+    if matches!(menu.page, Some(Page::Splash | Page::Spotlight)) {
+        let splash = menu.page == Some(Page::Splash);
+        let length = if splash { SPLASH_SECONDS } else { menu.route.length() / SPOT_SPEED };
+        let any = keys.get_just_pressed().len() > 0 || mouse.get_just_pressed().len() > 0;
+        if any || menu.clock > length {
+            menu.open(if splash { Page::Spotlight } else { Page::Main });
+        }
+        return;
+    }
+    if let Some((action, place)) = menu.waiting {
+        if keys.just_pressed(KeyCode::Escape) {
+            (menu.waiting, *heard) = (None, Some(Sfx::MenuLeave));
+        } else if let Some(button) = Input::any_hit(keys, mouse) {
+            menu.waiting = None;
+            *heard = Some(Sfx::MenuPick);
+            menu.note = match settings.bind(action, place, button) {
+                Some(other) if settings.keys(other)[0].is_none() => {
+                    format!("{} was '{}', which needs a new key now.", button.label(), other.label())
+                }
+                Some(other) => format!(
+                    "{} was '{}', which is now {}.",
+                    button.label(),
+                    other.label(),
+                    settings.key_label(other),
+                ),
+                None => String::new(),
+            };
+        }
+        return;
+    }
+
+    if turned != 0.0 && menu.page == Some(Page::Controls) && menu.ask.is_none() {
+        menu.scroll_by(-turned.signum() as i32 * 3);
+    }
+    let mut items = menu.items();
+    menu.cursor = menu.cursor.min(items.len().saturating_sub(1));
+
+    // The mouse chooses what it points at, once it moves.
+    let under = pointer
+        .and_then(|at| items.iter().position(|item| menu.shown(item) && item.holds(at)));
+    if let Some(under) = under.filter(|_| (moved || clicked || turned != 0.0) && menu.dragging.is_none()) {
+        if under != menu.cursor {
+            menu.cursor = under;
+            if !looks_again {
+                *heard = Some(Sfx::MenuMove);
+            }
+        }
+    }
+
+    let axis = |plus: &[KeyCode], minus: &[KeyCode]| pressed(plus) as i32 - pressed(minus) as i32;
+    let down = axis(&[KeyCode::ArrowDown, KeyCode::KeyS], &[KeyCode::ArrowUp, KeyCode::KeyW]);
+    let mut right = axis(&[KeyCode::ArrowRight, KeyCode::KeyD], &[KeyCode::ArrowLeft, KeyCode::KeyA]);
+    if right != 0 {
+        match items.get(menu.cursor).map(|item| &item.what) {
+            Some(What::Choice(choice)) => {
+                turn(*choice, right, settings);
+                (right, *heard) = (0, Some(Sfx::MenuBlip));
+            }
+            Some(What::Slide(slide)) => {
+                let value = slide.value(settings) + right * STEP;
+                slide.set(settings, value);
+                (right, *heard) = (0, Some(Sfx::MenuBlip));
+            }
+            _ => {}
+        }
+    }
+    if down != 0 || right != 0 {
+        let way = if down != 0 { IVec2::new(0, down) } else { IVec2::new(right, 0) };
+        let next = menu.neighbour(&items, way);
+        if next != menu.cursor {
+            menu.cursor = next;
+            menu.follow_cursor(&items);
+            items = menu.items();
+            *heard = Some(Sfx::MenuMove);
+        }
+    }
+
+    // A bar follows the mouse until the button is let go.
+    if !mouse.pressed(MouseButton::Left) {
+        if menu.dragging.take().is_some() {
+            *heard = Some(Sfx::MenuBlip);
+        }
+    } else if let (Some(slide), Some(at)) = (menu.dragging, pointer) {
+        if let Some(item) = items.iter().find(|item| item.what == What::Slide(slide)) {
+            let value = slide.value_at(item.area, at.x);
+            slide.set(settings, value);
+        }
+    }
+
+    let chosen = items.get(menu.cursor).map(|item| item.what.clone());
+    if pressed(&[KeyCode::Backspace, KeyCode::Delete]) {
+        if let Some(What::Key(action, _)) = chosen {
+            settings.unbind(action);
+            *heard = Some(Sfx::MenuLeave);
+        }
+        return;
+    }
+    let deed = if pressed(&[KeyCode::Escape]) {
+        match (&menu.ask, menu.page) {
+            (Some(_), _) => Some(Deed::No),
+            (None, Some(Page::Main)) => Some(Deed::Ask(Ask::Quit)),
+            _ => Some(Deed::Back),
+        }
+    } else if menu.ask.is_some() && pressed(&[KeyCode::KeyY]) {
+        Some(Deed::Yes)
+    } else if menu.ask.is_some() && pressed(&[KeyCode::KeyN]) {
+        Some(Deed::No)
+    } else if pressed(&[KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space])
+        || (clicked && under.is_some())
+    {
+        match chosen {
+            Some(What::Button(_, deed)) => Some(deed),
+            Some(What::Tab(_, page)) => Some(Deed::Open(page)),
+            Some(What::File(place)) => choose_file(menu, place, heard),
+            Some(What::Choice(choice)) => {
+                turn(choice, 1, settings);
+                *heard = Some(Sfx::MenuBlip);
+                None
+            }
+            Some(What::Slide(slide)) => {
+                if let (true, Some(at), Some(item)) = (clicked, pointer, items.get(menu.cursor)) {
+                    // The words beside the bar are not a part of it.
+                    if at.x > Slide::bar(item.area)[0] - 8.0 {
+                        let value = slide.value_at(item.area, at.x);
+                        slide.set(settings, value);
+                        menu.dragging = Some(slide);
+                    }
+                }
+                None
+            }
+            Some(What::Key(action, place)) => {
+                menu.note.clear();
+                (menu.waiting, *heard) = (Some((action, place)), Some(Sfx::MenuPick));
+                None
+            }
+            Some(What::Scroll(way)) => {
+                menu.scroll_by(way * 3);
+                *heard = Some(Sfx::MenuMove);
+                None
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    if let Some(deed) = deed {
+        *heard = Some(match deed {
+            Deed::Back | Deed::No => Sfx::MenuLeave,
+            _ => Sfx::MenuPick,
+        });
+        perform(deed, settings, menu, beginning, exit);
+        menu.look_again = clicked;
+    }
+}
+
+fn choose_file(menu: &MainMenu, place: Place, heard: &mut Option<Sfx>) -> Option<Deed> {
+    let found = menu.shelf.at(place);
+    if let (Some(Page::Save), Place::Slot(number)) = (menu.page, place) {
+        // Asked in any case, as in the original; here it says what is there.
+        return Some(Deed::Ask(Ask::Overwrite(number)));
+    }
+    if !matches!(found, Found::Game(_)) {
+        *heard = Some(Sfx::MenuLeave);
+        return None;
+    }
+    Some(Deed::Ask(Ask::Load(place)))
+}
+
+fn perform(
+    deed: Deed,
+    settings: &mut Settings,
+    menu: &mut MainMenu,
+    beginning: &mut Beginning,
+    exit: &mut MessageWriter<AppExit>,
+) {
+    match deed {
+        Deed::New if menu.shelf.would_lose(None) => {
+            perform(Deed::Ask(Ask::New), settings, menu, beginning, exit);
+        }
+        Deed::New => {
+            beginning.0 = Some(Begin::New);
+            menu.close();
+        }
+        Deed::Open(page) => {
+            let tab = menu.page.is_some_and(Page::settings) && page.settings();
+            menu.open(page);
+            if tab {
+                let at = |item: &Item| matches!(item.what, What::Tab(_, other) if other == page);
+                menu.cursor = menu.items().iter().position(at).unwrap_or(0);
+            } else if page.settings() {
+                // The first thing below the tabs.
+                menu.cursor = 3;
+            }
+        }
+        Deed::Back => menu.back(),
+        Deed::Resume => menu.close(),
+        Deed::Ask(ask) => {
+            // A key that was pressed once too often changes nothing.
+            let safe = matches!(ask, Ask::Load(_) | Ask::Overwrite(_));
+            menu.cursor = if safe { 0 } else { 1 };
+            menu.ask = Some(ask);
+        }
+        Deed::No => {
+            let ask = menu.ask.take();
+            let items = menu.items();
+            menu.cursor = items
+                .iter()
+                .position(|item| match (&item.what, &ask) {
+                    (What::File(place), Some(Ask::Load(asked))) => place == asked,
+                    (What::File(Place::Slot(slot)), Some(Ask::Overwrite(asked))) => slot == asked,
+                    (What::Button(_, Deed::Ask(other)), Some(asked)) => other == asked,
+                    _ => false,
+                })
+                .unwrap_or(0);
+        }
+        Deed::Yes => match menu.ask.take() {
+            Some(Ask::Quit) => {
+                exit.write(AppExit::Success);
+            }
+            Some(Ask::New) => {
+                beginning.0 = Some(Begin::New);
+                menu.close();
+            }
+            Some(Ask::Load(place)) => {
+                if let Found::Game(saved) = menu.shelf.at(place).clone() {
+                    beginning.0 = Some(Begin::Load(saved));
+                    menu.close();
+                }
+            }
+            Some(Ask::Overwrite(slot)) => {
+                menu.slot = Some(slot);
+                menu.close();
+            }
+            Some(Ask::ResetKeys) => {
+                settings.reset_keys();
+                menu.open(Page::Controls);
+                menu.cursor = 3;
+            }
+            None => {}
+        },
+    }
+}
+
+impl Ask {
+    /// The question, and what there is to know about it.
+    fn words(&self, menu: &MainMenu) -> (String, String) {
+        let detail = |place| match menu.shelf.at(place) {
+            Found::Game(saved) => saved.summary(),
+            Found::Damaged => "The file that is there now cannot be read.".into(),
+            Found::Nothing => "This slot is empty.".into(),
+        };
+        match self {
+            Self::Quit => (
+                "ARE YOU SURE YOU WANT TO LEAVE THE CRIME LIFE?".into(),
+                if menu.in_game { "(Any unsaved progress will be lost)" } else { "" }.into(),
+            ),
+            Self::New => (
+                "START A NEW GAME?".into(),
+                "The game in PREVIOUS will be lost. It is not in any slot.".into(),
+            ),
+            Self::Load(place) => {
+                let loses = match menu.shelf.at(*place) {
+                    Found::Game(saved) => menu.shelf.would_lose(Some(saved)),
+                    _ => false,
+                };
+                let detail = if loses {
+                    "The game in PREVIOUS will be lost. It is not in any slot.".into()
+                } else {
+                    detail(*place)
+                };
+                (format!("LOAD THE GAME FROM {}?", place.label()), detail)
+            }
+            Self::Overwrite(slot) => {
+                let place = Place::Slot(*slot);
+                let detail = match menu.shelf.at(place) {
+                    Found::Game(saved) => format!("Replaces: {}", saved.summary()),
+                    _ => detail(place),
+                };
+                (format!("SAVE THE CURRENT GAME TO {}?", place.label()), detail)
+            }
+            Self::ResetKeys => ("GIVE ALL ACTIONS THEIR FIRST KEYS AGAIN?".into(), String::new()),
+        }
+    }
+}
+
+/// The theme plays from the splash screen on and fades once a game begins.
+pub fn play_theme(time: Res<Time<Real>>, audio: Res<GameAudio>, mut menu: ResMut<MainMenu>) {
+    let menu = &mut *menu;
+    if !menu.in_game {
+        if menu.theme.is_off() {
+            menu.theme = Track::load(asset_root().join(THEME), 0.0);
+        }
+        menu.loud = 1.0;
+    } else if menu.theme.is_off() {
+        return;
+    } else {
+        menu.loud = (menu.loud - time.delta_secs() / FADE_SECONDS).max(0.0);
+    }
+    let loud = menu.loud;
+    if loud > 0.0 {
+        audio.theme(menu.theme.clip(), loud);
+    } else {
+        audio.theme(None, 0.0);
+        menu.theme = Track::Off;
+    }
+}
+
+const PALE: [u8; 4] = [255, 255, 255, 255];
+/// The grey of the original's buttons, and of the line inside their frame.
+const GREY: [u8; 4] = [180, 180, 180, 255];
+const DIM: [u8; 4] = [87, 87, 87, 255];
+const FAINT: [u8; 4] = [128, 128, 128, 255];
+const ORANGE: [u8; 4] = [255, 140, 30, 255];
+const RED: [u8; 4] = [236, 65, 0, 255];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Middle,
+    Right,
+}
+
+/// What a page is drawn with. It is only built again when it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Shape {
+    Block { area: [f32; 4], fill: [u8; 4], line: [u8; 4] },
+    /// Within the width of the area, and in the middle of its height.
+    Words { area: [f32; 4], side: Side, size: f32, bold: bool, colour: [u8; 4], text: String },
+    Picture { area: [f32; 4], name: &'static str },
+}
+
+fn words(area: [f32; 4], side: Side, size: f32, colour: [u8; 4], text: impl Into<String>) -> Shape {
+    Shape::Words { area, side, size, bold: false, colour, text: text.into() }
+}
+
+fn draw(menu: &MainMenu, settings: &Settings) -> Vec<Shape> {
+    let Some(page) = menu.page else { return Vec::new() };
+    if matches!(page, Page::Splash | Page::Spotlight) {
+        return Vec::new();
+    }
+    let mut shapes = vec![Shape::Picture { area: LOGO, name: "s_sprite011_0" }];
+    let title = match page {
+        Page::Load => "SELECT A FILE TO LOAD YOUR PROGRESS",
+        Page::Save => "SELECT A FILE TO SAVE YOUR PROGRESS",
+        _ => "",
+    };
+    if !title.is_empty() {
+        shapes.push(words([325.0, 20.0, 290.0, 50.0], Side::Middle, 16.0, PALE, title));
+    }
+    if page == Page::Main {
+        let owner = "Crimelife 3 (c) 2008-2013. Sakis25 Games. All Rights Reserved.";
+        shapes.push(words([230.0, 458.0, 400.0, 16.0], Side::Right, 9.0, PALE, owner));
+    }
+    if page == Page::Controls {
+        for (number, line) in lines().into_iter().enumerate().skip(menu.scroll).take(LIST_LINES) {
+            let top = LIST_TOP + (number - menu.scroll) as f32 * LIST_LINE;
+            match line {
+                Line::Heading(text) => shapes.push(Shape::Words {
+                    area: [60.0, top, 220.0, LIST_LINE],
+                    side: Side::Left,
+                    size: 11.0,
+                    bold: true,
+                    colour: ORANGE,
+                    text: text.into(),
+                }),
+                Line::Key(action) => {
+                    let area = [70.0, top, 215.0, LIST_LINE - 1.0];
+                    shapes.push(words(area, Side::Left, 12.0, GREY, action.label()));
+                }
+                _ => {}
+            }
+        }
+        // How far down the list this is.
+        let all = lines().len() as f32;
+        let track = [574.0, LIST_TOP + 23.0, 4.0, LIST_LINES as f32 * LIST_LINE - 47.0];
+        shapes.push(Shape::Block { area: track, fill: [40, 40, 40, 255], line: CLEAR });
+        let top = track[1] + track[3] * menu.scroll as f32 / all;
+        let part = track[3] * LIST_LINES as f32 / all;
+        let thumb = [track[0], top, track[2], part];
+        shapes.push(Shape::Block { area: thumb, fill: GREY, line: CLEAR });
+        let hint = match menu.waiting {
+            Some((action, _)) => {
+                format!("Press a key or a mouse button for '{}'    ESC  Cancel", action.label())
+            }
+            None if !menu.note.is_empty() => menu.note.clone(),
+            None => "ENTER / CLICK  Change a key      DELETE  Remove the second key".into(),
+        };
+        let colour = if menu.waiting.is_some() || !menu.note.is_empty() { ORANGE } else { FAINT };
+        shapes.push(words([20.0, 420.0, 600.0, 20.0], Side::Middle, 10.5, colour, hint));
+    }
+
+    let items = if menu.ask.is_some() {
+        MainMenu::items(&MainMenu { ask: None, ..blank(menu) })
+    } else {
+        menu.items()
+    };
+    for (number, item) in items.iter().enumerate().filter(|(_, item)| menu.shown(item)) {
+        let chosen = number == menu.cursor && menu.ask.is_none();
+        draw_item(&mut shapes, menu, settings, page, item, chosen);
+    }
+
+    if let Some(ask) = &menu.ask {
+        let (question, detail) = ask.words(menu);
+        let whole = [-2000.0, 0.0, 4640.0, SIZE.y];
+        shapes.push(Shape::Block { area: whole, fill: [0, 0, 0, 190], line: CLEAR });
+        let area = [80.0, 180.0, 480.0, 140.0];
+        shapes.push(Shape::Block { area, fill: BLACK, line: GREY });
+        shapes.push(words([90.0, 200.0, 460.0, 24.0], Side::Middle, 16.0, PALE, question));
+        shapes.push(words([90.0, 232.0, 460.0, 20.0], Side::Middle, 12.0, GREY, detail));
+        for (number, item) in menu.items().iter().enumerate() {
+            draw_item(&mut shapes, menu, settings, page, item, number == menu.cursor);
+        }
+    }
+    shapes
+}
+
+/// As much of the menu as `items` looks at.
+fn blank(menu: &MainMenu) -> MainMenu {
+    MainMenu {
+        page: menu.page,
+        in_game: menu.in_game,
+        scroll: menu.scroll,
+        route: Route::new(&[[0.0; 2], [1.0; 2]]),
+        ..MainMenu::default()
+    }
+}
+
+fn draw_item(
+    shapes: &mut Vec<Shape>,
+    menu: &MainMenu,
+    settings: &Settings,
+    page: Page,
+    item: &Item,
+    chosen: bool,
+) {
+    let area = item.area;
+    let [left, top, width, height] = area;
+    let colour = if chosen { PALE } else { GREY };
+    let row = |shapes: &mut Vec<Shape>| {
+        if chosen {
+            shapes.push(Shape::Block { area, fill: [236, 65, 0, 70], line: CLEAR });
+        }
+    };
+    let name = [left + 10.0, top, 220.0, height];
+    // Lines of the list are closer together than those of the other pages.
+    let size = if item.line.is_some() { 12.0 } else { 15.0 };
+    match &item.what {
+        What::Button(label, _) => {
+            let inside = [left + 1.0, top + 1.0, width - 2.0, height - 2.0];
+            let line = if chosen { FAINT } else { DIM };
+            shapes.push(Shape::Block { area, fill: BLACK, line: colour });
+            shapes.push(Shape::Block { area: inside, fill: CLEAR, line });
+            shapes.push(words(area, Side::Middle, 17.0, colour, label.clone()));
+        }
+        What::Tab(label, to) => {
+            let open = *to == page;
+            let fill = if open { [236, 65, 0, 150] } else { BLACK };
+            let line = if chosen { PALE } else { DIM };
+            shapes.push(Shape::Block { area, fill, line });
+            let colour = if open || chosen { PALE } else { GREY };
+            shapes.push(words(area, Side::Middle, 13.0, colour, *label));
+        }
+        What::File(place) => {
+            let found = menu.shelf.at(*place);
+            shapes.push(Shape::Block { area, fill: BLACK, line: if chosen { PALE } else { DIM } });
+            row(shapes);
+            if *found != Found::Nothing {
+                let icon = [left + 8.0, top + height / 2.0 - 8.0, 16.0, 16.0];
+                shapes.push(Shape::Picture { area: icon, name: "s_sprite1181_0" });
+            }
+            let label = [left + 34.0, top, 120.0, height];
+            shapes.push(words(label, Side::Left, 16.0, colour, place.label()));
+            let detail = [left + 150.0, top, width - 162.0, height];
+            let (colour, text) = match found {
+                Found::Game(saved) => (colour, saved.summary()),
+                Found::Damaged => (RED, "This file cannot be read".into()),
+                Found::Nothing => (FAINT, "Empty".into()),
+            };
+            shapes.push(words(detail, Side::Right, 12.0, colour, text));
+        }
+        What::Choice(choice) => {
+            row(shapes);
+            let (label, value) = choice.words(settings);
+            shapes.push(words(name, Side::Left, size, colour, label));
+            let value = if chosen { format!("<  {value}  >") } else { value };
+            let area = [left + 232.0, top, width - 242.0, height];
+            shapes.push(words(area, Side::Middle, size, colour, value));
+        }
+        What::Slide(slide) => {
+            row(shapes);
+            shapes.push(words(name, Side::Left, size, colour, slide.label()));
+            let [low, high] = slide.range();
+            let value = slide.value(settings);
+            let [start, length] = Slide::bar(area);
+            let part = (value - low) as f32 / (high - low) as f32;
+            let middle = top + height / 2.0;
+            let groove = [start, middle - 2.0, length, 4.0];
+            shapes.push(Shape::Block { area: groove, fill: [70, 70, 70, 255], line: CLEAR });
+            let full = [start, middle - 2.0, length * part, 4.0];
+            shapes.push(Shape::Block { area: full, fill: RED, line: CLEAR });
+            let knob = [start + length * part - 3.0, middle - 7.0, 6.0, 14.0];
+            shapes.push(Shape::Block { area: knob, fill: colour, line: CLEAR });
+            let number = [left + width - 60.0, top, 50.0, height];
+            shapes.push(words(number, Side::Right, size, colour, format!("{value}%")));
+        }
+        What::Key(action, place) => {
+            let waits = menu.waiting == Some((*action, *place));
+            let button = settings.keys(*action)[*place];
+            let fill = if waits { [236, 65, 0, 150] } else { [16, 16, 16, 255] };
+            shapes.push(Shape::Block { area, fill, line: if chosen { PALE } else { DIM } });
+            let (colour, text) = match button {
+                _ if waits => (PALE, "PRESS A KEY"),
+                Some(button) => (colour, button.label()),
+                None if *place == 0 => (RED, "NO KEY"),
+                None => (DIM, "-"),
+            };
+            shapes.push(words(area, Side::Middle, 11.0, colour, text));
+        }
+        What::Scroll(way) => {
+            shapes.push(Shape::Block { area, fill: BLACK, line: if chosen { PALE } else { DIM } });
+            let text = if *way > 0 { "\u{25bc}" } else { "\u{25b2}" };
+            shapes.push(words(area, Side::Middle, 11.0, colour, text));
+        }
+    }
+}
+
+/// Size, colour and text of each line; an empty one is a gap.
+const CREDITS: [(f32, [u8; 4], &str); 56] = [
+    (24.0, PALE, "CRIMELIFE 3"),
+    (12.0, GREY, "The original game (c) 2008-2013"),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "CREATED BY"),
+    (17.0, PALE, "Sakis25 Games"),
+    (12.0, GREY, "sakis25games.blogspot.com"),
+    (12.0, GREY, "crimelife3.blogspot.com"),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "CREDITS OF THE ORIGINAL"),
+    (15.0, PALE, "Justin Jorgensen"),
+    (12.0, GREY, "soundcloud.com/slagar"),
+    (15.0, PALE, "programmmer5"),
+    (15.0, PALE, "monkey dude"),
+    (0.0, CLEAR, ""),
+    (0.0, CLEAR, ""),
+    (20.0, PALE, "THE REVIVAL"),
+    (12.0, GREY, "Rebuilt so that the game can be played and studied again"),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "MAIN MENU THEME"),
+    (17.0, PALE, "Livin' the Crime Life"),
+    (12.0, GREY, "by igogogo, made with Suno"),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "BEHIND THE COUNTERS"),
+    (12.0, GREY, "Burgers World"),
+    (15.0, PALE, "Aerisita"),
+    (12.0, GREY, "Weapon-Nation"),
+    (15.0, PALE, "Pablo Marshal"),
+    (12.0, GREY, "@NLINEspot"),
+    (15.0, PALE, "Starchild Yeezo"),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "AMBIENCE"),
+    (15.0, PALE, "Free tracks from 'The Inverted Tower'"),
+    (15.0, PALE, "and free recordings of day, night, beach and rooms"),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "BUILT WITH"),
+    (15.0, PALE, "Rust"),
+    (15.0, PALE, "Bevy"),
+    (15.0, PALE, "OpenGMK"),
+    (12.0, GREY, "which reads the files of old GameMaker games"),
+    (15.0, PALE, "Liberation Sans"),
+    (12.0, GREY, "SIL Open Font License"),
+    (0.0, CLEAR, ""),
+    (0.0, CLEAR, ""),
+    (12.0, ORANGE, "STARRING"),
+    (17.0, PALE, "Eric"),
+    (17.0, PALE, "Franky"),
+    (17.0, PALE, "Bruno Rastelli"),
+    (17.0, PALE, "Louis"),
+    (0.0, CLEAR, ""),
+    (0.0, CLEAR, ""),
+    (12.0, GREY, "Crimelife 3 and all that belongs to it are the property"),
+    (12.0, GREY, "of Sakis25 Games. All Rights Reserved."),
+    (0.0, CLEAR, ""),
+    (0.0, CLEAR, ""),
+    (20.0, PALE, "THANK YOU FOR PLAYING"),
+    (0.0, CLEAR, ""),
+];
+
+fn line_height(size: f32) -> f32 {
+    if size == 0.0 { 22.0 } else { size * 1.35 + 3.0 }
+}
+
+#[derive(Component, Clone, Copy)]
+pub(crate) enum MenuPart {
+    Screen,
+    /// The buttons and all else that `draw` describes.
+    Canvas,
+    Splash,
+    /// "PRESS ANY KEY"
+    Press,
+    /// The hole in the dark, and the name of the game behind it.
+    Spot,
+    SpotLogo,
+    /// The round window in the corner, and the two pictures that pass by.
+    Window,
+    Skyline(usize),
+    Credits,
+    Roll,
+    Pointer,
+}
+
+#[derive(Resource)]
+pub(crate) struct MenuFonts {
+    plain: Handle<Font>,
+    bold: Handle<Font>,
+}
+
+fn place([left, top, width, height]: [f32; 4]) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(left),
+        top: Val::Px(top),
+        width: Val::Px(width),
+        height: Val::Px(height),
+        ..default()
+    }
+}
+
+fn colour([r, g, b, a]: [u8; 4]) -> Color {
+    Color::srgba_u8(r, g, b, a)
+}
+
+fn font(font: &Handle<Font>, size: f32) -> TextFont {
+    TextFont {
+        font: font.clone().into(),
+        font_size: FontSize::Px(size),
+        ..default()
+    }
+}
+
+pub fn setup_menu(mut commands: Commands, assets: Res<AssetServer>) {
+    let picture = |name: &str| ImageNode::new(assets.load(format!("textures/{name}.png")));
+    let fonts = MenuFonts {
+        plain: assets.load("fonts/LiberationSans-Regular.ttf"),
+        bold: assets.load("fonts/LiberationSans-Bold.ttf"),
+    };
+    let disc = [0.0, 0.0, SPOT_SIZE, SPOT_SIZE];
+    let hidden = Visibility::Hidden;
+    let clipped = |area| Node { overflow: Overflow::clip(), ..place(area) };
+
+    let screen = Node {
+        position_type: PositionType::Absolute,
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        justify_content: JustifyContent::Center,
+        overflow: Overflow::clip(),
+        ..default()
+    };
+    commands
+        .spawn((MenuPart::Screen, hidden, GlobalZIndex(50), BackgroundColor(Color::BLACK), screen))
+        .with_children(|screen| {
+            screen
+                .spawn(Node {
+                    width: Val::Px(SIZE.x),
+                    height: Val::Px(SIZE.y),
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .with_children(|stage| {
+                    // `sprite6573` stands around 304, 224.
+                    let area = [135.0, 155.0, 338.0, 138.0];
+                    stage.spawn((MenuPart::Splash, hidden, picture("s_sprite6573_0"), place(area)));
+                    let area = [500.0, 440.0, 89.0, 16.0];
+                    stage.spawn((MenuPart::Press, hidden, picture("s_sprite6496_1"), place(area)));
+                    stage.spawn((MenuPart::Spot, hidden, clipped(disc))).with_children(|spot| {
+                        spot.spawn((MenuPart::SpotLogo, picture("s_sprite011_0"), place(LOGO)));
+                        spot.spawn((picture("menu_spot"), place(disc)));
+                    });
+                    let corner = WINDOW - SPOT_SIZE / 2.0;
+                    let area = [corner.x, corner.y, SPOT_SIZE, SPOT_SIZE];
+                    stage.spawn((MenuPart::Window, hidden, clipped(area))).with_children(|window| {
+                        for number in 0..2 {
+                            window.spawn((
+                                MenuPart::Skyline(number),
+                                picture("b_background0555"),
+                                place([0.0, 0.0, SKYLINE.x, SKYLINE.y]),
+                            ));
+                        }
+                        window.spawn((picture("menu_spot"), place(disc)));
+                    });
+                    let area = [0.0, 0.0, SIZE.x, SIZE.y];
+                    stage.spawn((MenuPart::Canvas, place(area)));
+                    let area = [0.0, CREDITS_TOP, SIZE.x, CREDITS_HEIGHT];
+                    stage.spawn((MenuPart::Credits, hidden, clipped(area))).with_children(|film| {
+                        film.spawn((MenuPart::Roll, place([0.0, 0.0, SIZE.x, 0.0]))).with_children(
+                            |roll| {
+                                let mut top = 0.0;
+                                for (size, shade, text) in CREDITS {
+                                    let height = line_height(size);
+                                    if size > 0.0 {
+                                        roll.spawn(Node {
+                                            justify_content: JustifyContent::Center,
+                                            ..place([0.0, top, SIZE.x, height])
+                                        })
+                                        .with_child((
+                                            Text::new(text),
+                                            font(&fonts.plain, size),
+                                            TextColor(colour(shade)),
+                                            TextLayout::no_wrap(),
+                                        ));
+                                    }
+                                    top += height;
+                                }
+                            },
+                        );
+                    });
+                    stage.spawn((
+                        MenuPart::Pointer,
+                        hidden,
+                        picture("s_sprite5140_0"),
+                        place([0.0, 0.0, 24.0, 24.0]),
+                        ZIndex(2),
+                    ));
+                });
+        });
+    commands.insert_resource(fonts);
+}
+
+/// Builds the page again whenever something on it has changed.
+pub(crate) fn show_menu(
+    mut commands: Commands,
+    menu: Res<MainMenu>,
+    settings: Res<Settings>,
+    fonts: Res<MenuFonts>,
+    assets: Res<AssetServer>,
+    parts: Query<(Entity, &MenuPart)>,
+    mut shown: Local<Vec<Shape>>,
+) {
+    let shapes = draw(&menu, &settings);
+    if shapes == *shown {
+        return;
+    }
+    let Some((canvas, _)) = parts.iter().find(|(_, part)| matches!(part, MenuPart::Canvas)) else {
+        return;
+    };
+    commands.entity(canvas).despawn_children().with_children(|canvas| {
+        for shape in &shapes {
+            match shape {
+                Shape::Block { area, fill, line } => {
+                    canvas.spawn((
+                        Node { border: UiRect::all(Val::Px(1.0)), ..place(*area) },
+                        BackgroundColor(colour(*fill)),
+                        BorderColor::all(colour(*line)),
+                    ));
+                }
+                Shape::Picture { area, name } => {
+                    let picture = assets.load(format!("textures/{name}.png"));
+                    canvas.spawn((ImageNode::new(picture), place(*area)));
+                }
+                Shape::Words { area, side, size, bold, colour: shade, text } => {
+                    let node = Node {
+                        align_items: AlignItems::Center,
+                        justify_content: match side {
+                            Side::Left => JustifyContent::Start,
+                            Side::Middle => JustifyContent::Center,
+                            Side::Right => JustifyContent::End,
+                        },
+                        ..place(*area)
+                    };
+                    let justify = match side {
+                        Side::Left => Justify::Left,
+                        Side::Middle => Justify::Center,
+                        Side::Right => Justify::Right,
+                    };
+                    canvas.spawn(node).with_child((
+                        Text::new(text),
+                        font(if *bold { &fonts.bold } else { &fonts.plain }, *size),
+                        TextColor(colour(*shade)),
+                        TextLayout::justify(justify),
+                    ));
+                }
+            }
+        }
+    });
+    *shown = shapes;
+}
+
+/// How visible the splash screen is, `alpha` in `object0`.
+fn splash_alpha(seconds: f32) -> f32 {
+    let steps = seconds * 30.0;
+    // From -0.5 up to 2 in steps of 0.04, and down again.
+    let rising = 2.5 / 0.04;
+    if steps < rising { steps * 0.04 - 0.5 } else { 2.0 - (steps - rising) * 0.04 }.clamp(0.0, 1.0)
+}
+
+/// Everything in the menu that moves by itself.
+pub(crate) fn move_pictures(
+    menu: Res<MainMenu>,
+    mut parts: Query<(
+        &MenuPart,
+        &mut Node,
+        &mut Visibility,
+        Option<&mut ImageNode>,
+        Option<&mut BackgroundColor>,
+    )>,
+) {
+    let spot = menu.route.point(menu.clock * SPOT_SPEED) - SPOT_SIZE / 2.0;
+    for (part, mut node, mut visibility, image, background) in &mut parts {
+        let mut put = |left: f32, top: f32| {
+            let (left, top) = (Val::Px(left), Val::Px(top));
+            if (node.left, node.top) != (left, top) {
+                (node.left, node.top) = (left, top);
+            }
+        };
+        let page = menu.page;
+        let visible = match *part {
+            MenuPart::Screen => {
+                if let Some(mut background) = background {
+                    // Behind a pause one can still see the town; the other
+                    // pages are black, like the original's rooms.
+                    let dark = if page == Some(Page::Pause) { 0.78 } else { 1.0 };
+                    background.set_if_neq(BackgroundColor(Color::BLACK.with_alpha(dark)));
+                }
+                // The screen itself decides about everything on it.
+                let wanted = if page.is_some() { Visibility::Visible } else { Visibility::Hidden };
+                visibility.set_if_neq(wanted);
+                continue;
+            }
+            MenuPart::Canvas | MenuPart::SpotLogo if page != Some(Page::Spotlight) => true,
+            MenuPart::Canvas => true,
+            MenuPart::SpotLogo => {
+                put(LOGO[0] - spot.x, LOGO[1] - spot.y);
+                true
+            }
+            MenuPart::Splash => {
+                if let Some(mut image) = image {
+                    image.color = Color::WHITE.with_alpha(splash_alpha(menu.clock));
+                }
+                page == Some(Page::Splash)
+            }
+            // `image_speed = 0.05`, two pictures, one of them empty.
+            MenuPart::Press => {
+                page == Some(Page::Spotlight) && (menu.clock * 60.0 * 0.05) as u32 % 2 == 1
+            }
+            MenuPart::Spot => {
+                put(spot.x, spot.y);
+                page == Some(Page::Spotlight)
+            }
+            MenuPart::Window => !menu.in_game && page == Some(Page::Main),
+            MenuPart::Skyline(number) => {
+                // The window is cut out of a picture that fills the room.
+                let corner = WINDOW.x - SPOT_SIZE / 2.0;
+                let left = (menu.skyline - corner).rem_euclid(SKYLINE.x);
+                put(left - SKYLINE.x * number as f32, -(WINDOW.y - SPOT_SIZE / 2.0));
+                true
+            }
+            MenuPart::Credits => page == Some(Page::Credits) && menu.ask.is_none(),
+            MenuPart::Roll => {
+                let length: f32 = CREDITS.iter().map(|line| line_height(line.0)).sum();
+                // The first lines are there at once.
+                let way = CREDITS_HEIGHT - 60.0 + menu.clock * CREDITS_SPEED;
+                put(0.0, CREDITS_HEIGHT - way % (length + CREDITS_HEIGHT));
+                true
+            }
+            MenuPart::Pointer => match menu.pointer {
+                Some(at) if !matches!(page, Some(Page::Splash | Page::Spotlight)) => {
+                    put(at.x - 1.0, at.y - 1.0);
+                    true
+                }
+                _ => false,
+            },
+        };
+        visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(page: Page) -> MainMenu {
+        MainMenu { page: Some(page), in_game: false, ..MainMenu::default() }
+    }
+
+    const PAGES: [Page; 8] = [
+        Page::Main,
+        Page::Pause,
+        Page::Load,
+        Page::Save,
+        Page::Controls,
+        Page::Graphics,
+        Page::Audio,
+        Page::Credits,
+    ];
+
+    #[test]
+    fn nothing_overlaps_and_everything_is_on_the_screen() {
+        for page in PAGES {
+            let mut menu = at(page);
+            for scroll in 0..=MainMenu::last_scroll() {
+                menu.scroll = scroll;
+                let items: Vec<Item> =
+                    menu.items().into_iter().filter(|item| menu.shown(item)).collect();
+                for (number, item) in items.iter().enumerate() {
+                    let [left, top, width, height] = item.area;
+                    assert!(left >= 0.0 && left + width <= SIZE.x, "{page:?} {item:?}");
+                    assert!(top >= 90.0 && top + height <= SIZE.y, "{page:?} {item:?}");
+                    for other in &items[number + 1..] {
+                        let [l, t, w, h] = other.area;
+                        let apart =
+                            l >= left + width || left >= l + w || t >= top + height || top >= t + h;
+                        assert!(apart, "{page:?} {item:?} {other:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_reach_every_item() {
+        for page in PAGES {
+            let mut menu = at(page);
+            let items = menu.items();
+            let mut seen = vec![false; items.len()];
+            let mut next = vec![0];
+            while let Some(number) = next.pop() {
+                if std::mem::replace(&mut seen[number], true) {
+                    continue;
+                }
+                menu.cursor = number;
+                for way in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+                    // Left and right change these instead of going on.
+                    let turns =
+                        matches!(items[number].what, What::Choice(_) | What::Slide(_));
+                    if way.x == 0 || !turns {
+                        next.push(menu.neighbour(&items, way));
+                    }
+                }
+            }
+            for (item, seen) in items.iter().zip(seen) {
+                assert!(seen || matches!(item.what, What::Scroll(_)), "{page:?} {item:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_chosen_line_is_always_on_the_page() {
+        let mut menu = at(Page::Controls);
+        let items = menu.items();
+        for way in [IVec2::Y, IVec2::NEG_Y] {
+            for _ in 0..80 {
+                menu.cursor = menu.neighbour(&items, way);
+                menu.follow_cursor(&items);
+                assert!(menu.shown(&items[menu.cursor]));
+                assert!(menu.scroll <= MainMenu::last_scroll());
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_reaches_both_ends() {
+        let row = [60.0, 146.0, 520.0, 28.0];
+        for slide in [Slide::Master, Slide::Mouse] {
+            let [low, high] = slide.range();
+            assert_eq!(slide.value_at(row, 0.0), low);
+            assert_eq!(slide.value_at(row, 640.0), high);
+            let [left, width] = Slide::bar(row);
+            assert!(left + width <= row[0] + row[2] - 60.0);
+        }
+    }
+
+    #[test]
+    fn the_splash_screen_comes_and_goes() {
+        assert_eq!(splash_alpha(0.0), 0.0);
+        assert_eq!(splash_alpha(2.0), 1.0);
+        assert_eq!(splash_alpha(SPLASH_SECONDS), 0.0);
+    }
+
+    #[test]
+    fn every_picture_and_font_is_there() {
+        for name in [
+            "s_sprite011_0",
+            "s_sprite1181_0",
+            "s_sprite5140_0",
+            "s_sprite6496_1",
+            "s_sprite6573_0",
+            "b_background0555",
+            "menu_spot",
+        ] {
+            assert!(asset_root().join(format!("textures/{name}.png")).is_file(), "{name}");
+        }
+        for name in ["Regular", "Bold"] {
+            let file = format!("fonts/LiberationSans-{name}.ttf");
+            assert!(asset_root().join(&file).is_file(), "{file}");
+        }
+    }
+}

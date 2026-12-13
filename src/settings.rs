@@ -1,0 +1,413 @@
+//! What the player has chosen in the settings, and the file that remembers it.
+
+use bevy::prelude::*;
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use crate::audio::GameAudio;
+use crate::controls::{Action, Input, Pair};
+use crate::mixer::{Bus, BUSES};
+use crate::player::FollowCamera;
+use crate::progress::{bare_run, data_file, replace_file};
+
+/// Sizes of the window, if it does not fill the screen.
+pub const SIZES: [[u32; 2]; 7] = [
+    [640, 480],
+    [960, 720],
+    [1280, 720],
+    [1280, 960],
+    [1600, 900],
+    [1600, 1200],
+    [1920, 1080],
+];
+const FIRST_SIZE: usize = 1;
+/// In the file, for an action that has lost its key to another.
+const NO_KEY: &str = "none";
+/// Samples per pixel.
+pub const SMOOTHING: [(&str, Msaa); 3] =
+    [("Off", Msaa::Off), ("2x", Msaa::Sample2), ("4x", Msaa::Sample4)];
+/// Where the haze begins and where it hides everything. The last one is the
+/// original's `d3d_set_fog`; the others have its proportions of 800, 1200 and
+/// 1600 for `global.viewdist`.
+pub const DISTANCES: [(&str, [f32; 2]); 3] = [
+    ("Low", [750.0, 1500.0]),
+    ("Normal", [1125.0, 2250.0]),
+    ("High", [1500.0, 3000.0]),
+];
+/// Volumes and the speed of the mouse go in steps of this many percent.
+pub const STEP: i32 = 5;
+pub const MOUSE_RANGE: [i32; 2] = [20, 300];
+
+#[derive(Resource, Clone, Debug, PartialEq)]
+pub struct Settings {
+    keys: HashMap<Action, Pair>,
+    /// Percent.
+    pub mouse: i32,
+    pub upside_down: bool,
+    pub fullscreen: bool,
+    /// Number in `SIZES`.
+    pub size: usize,
+    /// Number in `DISTANCES`.
+    pub distance: usize,
+    /// Number in `SMOOTHING`.
+    pub smoothing: usize,
+    pub vsync: bool,
+    /// `global.showfps`
+    pub show_fps: bool,
+    /// Percent.
+    pub master: i32,
+    /// Percent, in the order of `Bus`.
+    pub volumes: [i32; BUSES],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            keys: Action::ALL.into_iter().map(|action| (action, action.first_keys())).collect(),
+            mouse: 100,
+            upside_down: false,
+            fullscreen: false,
+            size: FIRST_SIZE,
+            distance: DISTANCES.len() - 1,
+            smoothing: SMOOTHING.len() - 1,
+            vsync: true,
+            show_fps: false,
+            master: 100,
+            volumes: [100; BUSES],
+        }
+    }
+}
+
+impl Settings {
+    pub fn keys(&self, action: Action) -> Pair {
+        self.keys.get(&action).copied().unwrap_or([None, None])
+    }
+
+    /// What to press for an action, as it is written on the screen.
+    pub fn key_label(&self, action: Action) -> &'static str {
+        self.keys(action).into_iter().flatten().next().map_or("(NO KEY)", Input::label)
+    }
+
+    /// Gives a button to an action. Whatever it competes with gets the old one
+    /// instead, if there is one to give. Returns that action.
+    pub fn bind(&mut self, action: Action, place: usize, button: Input) -> Option<Action> {
+        let old = self.keys(action)[place];
+        let mut changed = None;
+        for other in Action::ALL {
+            let mut pair = self.keys(other);
+            if other == action {
+                // The same button twice would be a waste.
+                if pair[1 - place] == Some(button) {
+                    pair[1 - place] = old;
+                }
+                pair[place] = Some(button);
+            } else if !action.may_share(other) && pair.contains(&Some(button)) {
+                let at = if pair[0] == Some(button) { 0 } else { 1 };
+                // Unless that takes away what a third one needs.
+                pair[at] = old.filter(|old| {
+                    pair[1 - at] != Some(*old)
+                        && Action::ALL.into_iter().all(|third| {
+                            third == action
+                                || third.may_share(other)
+                                || !self.keys(third).contains(&Some(*old))
+                        })
+                });
+                if pair[0].is_none() {
+                    pair.swap(0, 1);
+                }
+                changed = Some(other);
+            } else {
+                continue;
+            }
+            self.keys.insert(other, pair);
+        }
+        changed
+    }
+
+    /// Takes the second key away. The first one always stays.
+    pub fn unbind(&mut self, action: Action) {
+        if let Some(pair) = self.keys.get_mut(&action) {
+            if pair[0].is_some() {
+                pair[1] = None;
+            }
+        }
+    }
+
+    pub fn reset_keys(&mut self) {
+        let first = Self::default();
+        (self.keys, self.mouse, self.upside_down) = (first.keys, first.mouse, first.upside_down);
+    }
+
+    /// Puts the player's keys into a text: `{pay}` becomes `F`.
+    pub fn fill(&self, text: &str) -> String {
+        if !text.contains('{') {
+            return text.to_string();
+        }
+        let phone = match self.keys(Action::Phone)[0] {
+            Some(Input::Key(KeyCode::ArrowUp)) => "the 'UP' arrowkey".to_string(),
+            _ => format!("'{}'", self.key_label(Action::Phone)),
+        };
+        let fire = match self.keys(Action::Fire)[0] {
+            Some(Input::Mouse(MouseButton::Left)) => "the left mouse button".to_string(),
+            _ => format!("'{}'", self.key_label(Action::Fire)),
+        };
+        text.replace("{enter}", self.key_label(Action::Enter))
+            .replace("{pay}", self.key_label(Action::Pay))
+            .replace("{job}", self.key_label(Action::Job))
+            .replace("{map}", self.key_label(Action::Map))
+            .replace("{phone}", &phone)
+            .replace("{fire}", &fire)
+    }
+
+    fn write(&self) -> String {
+        let mut text = String::from("# Crimelife 3 settings\n");
+        let mut row = |name: &str, value: String| text += &format!("{name} {value}\n");
+        row("mouse", self.mouse.to_string());
+        row("upside_down", (self.upside_down as u8).to_string());
+        row("fullscreen", (self.fullscreen as u8).to_string());
+        row("window", format!("{} {}", SIZES[self.size][0], SIZES[self.size][1]));
+        row("distance", self.distance.to_string());
+        row("smoothing", self.smoothing.to_string());
+        row("vsync", (self.vsync as u8).to_string());
+        row("show_fps", (self.show_fps as u8).to_string());
+        row("master", self.master.to_string());
+        for bus in Bus::ALL {
+            row(&format!("volume.{bus:?}"), self.volumes[bus as usize].to_string());
+        }
+        for action in Action::ALL {
+            let names = self.keys(action).into_iter().flatten().map(Input::name);
+            let names = names.collect::<Vec<_>>().join(" ");
+            let names = if names.is_empty() { NO_KEY.to_string() } else { names };
+            row(&format!("key.{action:?}"), names);
+        }
+        text
+    }
+
+    /// Whatever is missing or wrong keeps its first value.
+    fn read(text: &str) -> Self {
+        let rows: HashMap<&str, &str> =
+            text.lines().filter_map(|line| line.trim().split_once(' ')).collect();
+        let number = |name: &str| rows.get(name).and_then(|value| value.trim().parse::<i32>().ok());
+        let mut settings = Self::default();
+        let percent = |name: &str, [low, high]: [i32; 2], to: &mut i32| {
+            if let Some(value) = number(name) {
+                *to = value.clamp(low, high);
+            }
+        };
+        percent("mouse", MOUSE_RANGE, &mut settings.mouse);
+        percent("master", [0, 100], &mut settings.master);
+        for bus in Bus::ALL {
+            let name = format!("volume.{bus:?}");
+            percent(&name, [0, 100], &mut settings.volumes[bus as usize]);
+        }
+        for (name, to) in [
+            ("upside_down", &mut settings.upside_down),
+            ("fullscreen", &mut settings.fullscreen),
+            ("vsync", &mut settings.vsync),
+            ("show_fps", &mut settings.show_fps),
+        ] {
+            if let Some(value) = number(name) {
+                *to = value == 1;
+            }
+        }
+        for (name, to, count) in [
+            ("distance", &mut settings.distance, DISTANCES.len()),
+            ("smoothing", &mut settings.smoothing, SMOOTHING.len()),
+        ] {
+            if let Some(value) = number(name).filter(|value| (0..count as i32).contains(value)) {
+                *to = value as usize;
+            }
+        }
+        if let Some(size) = rows.get("window") {
+            let size: Vec<u32> = size.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+            if let Some(number) = SIZES.iter().position(|known| known[..] == size[..]) {
+                settings.size = number;
+            }
+        }
+        for action in Action::ALL {
+            let Some(names) = rows.get(format!("key.{action:?}").as_str()) else { continue };
+            if names.trim() == NO_KEY {
+                settings.keys.insert(action, [None, None]);
+                continue;
+            }
+            let mut buttons = names.split_whitespace().filter_map(Input::named);
+            if let Some(first) = buttons.next() {
+                settings.keys.insert(action, [Some(first), buttons.next()]);
+            }
+        }
+        settings
+    }
+}
+
+fn file() -> Option<PathBuf> {
+    data_file("settings.txt")
+}
+
+pub fn load_settings() -> Settings {
+    if bare_run() {
+        return Settings::default();
+    }
+    file()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .map_or_else(Settings::default, |text| Settings::read(&text))
+}
+
+pub fn window_mode(settings: &Settings) -> WindowMode {
+    if settings.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    }
+}
+
+pub fn present_mode(settings: &Settings) -> PresentMode {
+    if settings.vsync {
+        PresentMode::AutoVsync
+    } else {
+        PresentMode::AutoNoVsync
+    }
+}
+
+/// Makes the choices come true, and writes them down once the mouse lets go.
+#[allow(clippy::type_complexity)]
+pub fn apply_settings(
+    settings: Res<Settings>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    audio: Res<GameAudio>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut cameras: Query<(&mut DistanceFog, &mut Msaa), With<FollowCamera>>,
+    mut applied: Local<Option<Settings>>,
+    mut written: Local<Option<Settings>>,
+) {
+    // Sent in every frame, like everything the mixer has to know.
+    let share = |percent: i32| (percent as f32 / 100.0).powi(2);
+    audio.volumes(settings.volumes.map(|volume| share(volume) * share(settings.master)));
+
+    if written.is_none() {
+        *written = Some(settings.clone());
+    }
+    if applied.as_ref() != Some(&*settings) {
+        if let Ok(mut window) = windows.single_mut() {
+            let mode = window_mode(&settings);
+            if window.mode != mode {
+                window.mode = mode;
+            }
+            let present = present_mode(&settings);
+            if window.present_mode != present {
+                window.present_mode = present;
+            }
+            // Only a new choice changes the size, so that the player can still
+            // pull the window to any other.
+            let before = applied.as_ref().map(|old| (old.size, old.fullscreen));
+            if before.is_some_and(|old| old != (settings.size, settings.fullscreen))
+                && !settings.fullscreen
+            {
+                let [width, height] = SIZES[settings.size];
+                window.resolution.set(width as f32, height as f32);
+            }
+        }
+        if let Ok((mut fog, mut msaa)) = cameras.single_mut() {
+            let [start, end] = DISTANCES[settings.distance].1;
+            fog.falloff = FogFalloff::Linear { start, end };
+            msaa.set_if_neq(SMOOTHING[settings.smoothing].1);
+        }
+        *applied = Some(settings.clone());
+    }
+    if written.as_ref() != Some(&*settings) && !mouse.pressed(MouseButton::Left) && !bare_run() {
+        *written = Some(settings.clone());
+        let stored = file()
+            .ok_or_else(|| std::io::Error::other("no home directory"))
+            .and_then(|path| replace_file(&path, &settings.write()));
+        if let Err(error) = stored {
+            warn!("cannot keep the settings: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: Input = Input::Key(KeyCode::KeyT);
+    const W: Input = Input::Key(KeyCode::KeyW);
+    const E: Input = Input::Key(KeyCode::KeyE);
+
+    #[test]
+    fn settings_come_back_unchanged() {
+        let mut settings = Settings {
+            mouse: 140,
+            upside_down: true,
+            fullscreen: true,
+            size: 4,
+            distance: 0,
+            smoothing: 1,
+            vsync: false,
+            show_fps: true,
+            master: 35,
+            volumes: [0, 20, 45, 100],
+            ..default()
+        };
+        settings.bind(Action::Horn, 0, Input::Mouse(MouseButton::Middle));
+        settings.bind(Action::Run, 1, T);
+        settings.unbind(Action::Pistol);
+        // This takes W away from walking and has nothing to give back.
+        assert_eq!(settings.bind(Action::Map, 1, W), Some(Action::Accelerate));
+        assert_eq!(settings.keys(Action::Forward), [None, None]);
+        assert_eq!(Settings::read(&settings.write()), settings);
+    }
+
+    #[test]
+    fn nonsense_in_the_file_does_no_harm() {
+        assert_eq!(Settings::read(""), Settings::default());
+        let text = "mouse x\nmaster 900\ndistance 7\nwindow 3 4 5\nkey.Horn Banana\nkey.Jump\n";
+        assert_eq!(Settings::read(text), Settings::default());
+    }
+
+    #[test]
+    fn a_taken_key_is_swapped() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.bind(Action::Jump, 0, T), None);
+        assert_eq!(settings.keys(Action::Jump)[0], Some(T));
+        // Walking and driving never happen at once, so both may use W.
+        assert!(settings.bind(Action::Enter, 0, W).is_some());
+        assert_eq!(settings.keys(Action::Enter)[0], Some(W));
+        assert_eq!(settings.keys(Action::Forward)[0], Some(E));
+        assert_eq!(settings.keys(Action::Accelerate)[0], Some(E));
+    }
+
+    #[test]
+    fn no_choice_leaves_an_action_without_a_key_or_two_with_the_same() {
+        use rand::{Rng, SeedableRng};
+        let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+        let buttons: Vec<Input> =
+            Action::ALL.iter().flat_map(|action| action.first_keys()).flatten().collect();
+        let mut settings = Settings::default();
+        for _ in 0..4000 {
+            let action = Action::ALL[rng.gen_range(0..Action::ALL.len())];
+            let button = buttons[rng.gen_range(0..buttons.len())];
+            let place = rng.gen_range(0..2);
+            settings.bind(action, place, button);
+            assert_eq!(settings.keys(action)[place], Some(button));
+            for a in Action::ALL {
+                let keys = settings.keys(a);
+                assert!(keys[0].is_none() || keys[0] != keys[1], "{a:?}");
+                for b in Action::ALL.into_iter().filter(|b| !a.may_share(*b)) {
+                    for button in keys.into_iter().flatten() {
+                        assert!(!settings.keys(b).contains(&Some(button)), "{a:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn texts_name_the_keys_that_were_chosen() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.fill("{pay}  UZI, $400"), "F  UZI, $400");
+        assert_eq!(settings.fill("Press {phone} to"), "Press the 'UP' arrowkey to");
+        settings.bind(Action::Phone, 0, T);
+        assert_eq!(settings.fill("Press {phone} to"), "Press 'T' to");
+    }
+}

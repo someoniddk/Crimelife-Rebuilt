@@ -1,9 +1,13 @@
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::fs;
+use std::sync::Arc;
 
-use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy, ModelCache};
-use crate::player::FollowCamera;
+use crate::layers::{separate, Triangle};
+use crate::modelfmt::{
+    asset_root, build_mesh, cutout_material, gm_to_bevy, wall_mesh, ModelCache,
+};
+use crate::player::{FollowCamera, PlayerState};
 
 #[derive(Clone, Debug)]
 struct DrawRow {
@@ -16,31 +20,218 @@ struct DrawRow {
     offset: [f32; 3],
 }
 
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
-struct GroupKey {
-    scale: [u32; 3],
-    rot: u32,
-    offset: [u32; 3],
-}
-
 #[derive(Resource, Default)]
 pub struct CollisionWorld {
-    pub chunks: Vec<CollisionChunk>,
-    pub masks: HashMap<String, Vec<bool>>,
+    chunks: Vec<CollisionChunk>,
+    buildings: Vec<Building>,
+    heights: HeightMap,
+    rooms: Vec<RoomPlan>,
+}
+
+/// Rooms inside buildings lie this far east of the town.
+pub const INDOORS: f32 = 16_000.0;
+const CEILING: f32 = 70.0;
+const LEGS: f32 = 15.0;
+
+/// Where walls and furniture stand in a room, and how high they are.
+pub struct RoomPlan {
+    pub corner: Vec2,
+    pub width: u32,
+    /// One height for each pixel, 0 where the floor is free.
+    pub heights: Vec<u8>,
+}
+
+impl RoomPlan {
+    fn height(&self, point: Vec2) -> Option<f32> {
+        let local = (point - self.corner).floor();
+        if local.min_element() < 0.0 || local.x >= self.width as f32 {
+            return None;
+        }
+        let index = local.y as usize * self.width as usize + local.x as usize;
+        self.heights.get(index).map(|height| *height as f32)
+    }
+}
+
+const HEIGHT_CELL: f32 = 16.0;
+const HEIGHT_COLUMNS: usize = 800;
+const HEIGHT_ROWS: usize = 640;
+
+/// Top of whatever stands in each small square of the map. The original's
+/// collision masks are flat, so a garden fence would stop a bullet that passes
+/// high above it.
+#[derive(Default)]
+struct HeightMap(Vec<f32>);
+
+impl HeightMap {
+    fn new(triangles: &[Triangle]) -> Self {
+        let mut heights = vec![0.0; HEIGHT_COLUMNS * HEIGHT_ROWS];
+        for triangle in triangles {
+            let [a, b, c] = triangle.corners;
+            let pieces = ((b - a).length().max((c - a).length()) / 10.0).ceil() as u32 + 1;
+            for i in 0..=pieces {
+                for j in 0..=pieces - i {
+                    let point = a
+                        + (b - a) * (i as f32 / pieces as f32)
+                        + (c - a) * (j as f32 / pieces as f32);
+                    if let Some(index) = Self::index(Vec2::new(point.x, point.z)) {
+                        heights[index] = point.y.max(heights[index]);
+                    }
+                }
+            }
+        }
+        Self(heights)
+    }
+
+    fn index(point: Vec2) -> Option<usize> {
+        let cell = (point / HEIGHT_CELL).floor();
+        let inside = cell.min_element() >= 0.0
+            && cell.x < HEIGHT_COLUMNS as f32
+            && cell.y < HEIGHT_ROWS as f32;
+        inside.then(|| cell.y as usize * HEIGHT_COLUMNS + cell.x as usize)
+    }
+}
+
+/// Standing buildings are solid objects of their own in the original. The
+/// footprint is the object's sprite: the sprite and its x/y scale.
+const BUILDINGS: &[(&str, &str, f32, f32)] = &[
+    ("build_Paintjobs", "s_sprite2613_0", 1.0, 1.0),
+    ("obj_CarJob", "s_sprite2613_0", 1.1, 1.1),
+    ("obj_garage1closed", "s_sprite2_0", 0.9, 0.9),
+    ("obj_bank", "s_sprite6598_0", 5.6, 5.6),
+    ("obj_build1", "s_sprite2_0", 5.3, 2.0),
+    ("obj_gastas", "s_sprite6599_0", 2.7, 2.7),
+    ("obj_seahouse", "s_sprite5110_0", 1.0, 1.0),
+    ("obj_trainstop", "s_sprite5156_0", 4.0, 1.2),
+    ("obj_wagon", "s_sprite17_0", 1.8, 1.4),
+    ("train_signs", "s_sprite6476_0", 3.0, 3.0),
+    ("obj_box", "s_sprite5124_0", 1.0, 1.0),
+    ("object7153crane", "s_sprite5153_0", 3.05, 3.05),
+    ("object7267build", "s_sprite2_0", 1.0, 1.0),
+    ("object7309burg", "s_sprite2_0", 1.4, 1.4),
+    ("object7446online", "s_sprite2_0", 1.4, 1.4),
+    ("object7411carshop", "s_sprite2_0", 2.8, 1.3),
+];
+
+struct Building {
+    /// Top-left corner of the footprint and its size in room pixels.
+    corner: Vec2,
+    size: Vec2,
+    footprint: Arc<Footprint>,
+}
+
+struct Footprint {
+    width: u32,
+    height: u32,
+    solid: Vec<bool>,
+}
+
+impl Building {
+    fn blocks(&self, x: f32, y: f32) -> bool {
+        let local = (Vec2::new(x, y) - self.corner) / self.size;
+        if local.min_element() < 0.0 || local.max_element() >= 1.0 {
+            return false;
+        }
+        let column = (local.x * self.footprint.width as f32) as u32;
+        let row = (local.y * self.footprint.height as f32) as u32;
+        self.footprint.solid[(row * self.footprint.width + column) as usize]
+    }
+}
+
+fn load_buildings(room: &str) -> Vec<Building> {
+    let mut footprints: HashMap<&str, Option<Arc<Footprint>>> = HashMap::new();
+    let mut buildings = Vec::new();
+    for (name, x, y) in room_objects(room) {
+        let Some((_, sprite, scale_x, scale_y)) = BUILDINGS.iter().find(|entry| entry.0 == name)
+        else {
+            continue;
+        };
+        let footprint = footprints.entry(sprite).or_insert_with(|| {
+            let path = asset_root().join(format!("textures/{sprite}.png"));
+            match image::open(&path) {
+                Ok(image) => {
+                    let image = image.to_rgba8();
+                    Some(Arc::new(Footprint {
+                        width: image.width(),
+                        height: image.height(),
+                        solid: image.pixels().map(|pixel| pixel.0[3] > 127).collect(),
+                    }))
+                }
+                Err(error) => {
+                    warn!("cannot load footprint {}: {error}", path.display());
+                    None
+                }
+            }
+        });
+        if let Some(footprint) = footprint {
+            let size = Vec2::new(
+                footprint.width as f32 * scale_x,
+                footprint.height as f32 * scale_y,
+            );
+            buildings.push(Building {
+                // Every one of these sprites has its origin in the middle.
+                corner: Vec2::new(x, y) - size / 2.0,
+                size,
+                footprint: footprint.clone(),
+            });
+        }
+    }
+    buildings
+}
+
+/// Name and position of every object placed in the town's room.
+pub fn room_objects(room: &str) -> impl Iterator<Item = (&str, f32, f32)> {
+    room.lines().filter_map(|line| {
+        let mut fields = line.split('\t');
+        Some((
+            fields.next()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+        ))
+    })
+}
+
+/// How far to turn the model of a placed object.
+fn placed_rotation(room: &str, name: &str, x: f32, y: f32) -> f32 {
+    let direction = placed_direction(room, name, x, y);
+    match direction {
+        Some(direction) if name == "obj_column1" => direction + 90.0,
+        other => other.unwrap_or(0.0),
+    }
+}
+
+/// Which way a placed object faces. The room editor of the original cannot turn
+/// objects, so invisible markers lying on top of them do it when the game starts.
+pub fn placed_direction(room: &str, name: &str, x: f32, y: f32) -> Option<f32> {
+    // This one turns itself in its create event.
+    if name == "obj_garage1closed" {
+        return Some(180.0);
+    }
+    room_objects(room)
+        .filter(|(_, marker_x, marker_y)| *marker_x == x && *marker_y == y)
+        .find_map(|(marker, _, _)| match marker {
+            "object2769" => Some(0.0),
+            "object2770" => Some(270.0),
+            "object2771" => Some(180.0),
+            "object2772" => Some(90.0),
+            _ => None,
+        })
 }
 
 const COLLISION_TILE_HALF: f32 = 576.0;
 const COLLISION_TILE_SIZE: f32 = 1152.0;
 const COLLISION_MASK_SIZE: usize = 256;
 
-pub struct CollisionChunk {
-    pub x: f32,
-    pub y: f32,
-    pub gif: String,
+struct CollisionChunk {
+    x: f32,
+    y: f32,
+    mask: Arc<[bool]>,
 }
 
 impl CollisionWorld {
     pub fn blocked(&self, x: f32, y: f32) -> bool {
+        if x > INDOORS {
+            return self.room_height(Vec2::new(x, y)) > 0.0;
+        }
         for chunk in &self.chunks {
             // The original map pieces spawn their 256px collision sprite at
             // `(piece.x - 576, piece.y - 576)` with a 4.5x scale.
@@ -55,22 +246,144 @@ impl CollisionWorld {
             {
                 continue;
             }
-            if let Some(mask) = self.masks.get(&chunk.gif) {
-                let index = v as usize * COLLISION_MASK_SIZE + u as usize;
-                if mask.get(index).copied().unwrap_or(false) {
-                    return true;
-                }
+            if chunk.mask[v as usize * COLLISION_MASK_SIZE + u as usize] {
+                return true;
             }
         }
-        false
+        self.buildings.iter().any(|building| building.blocks(x, y))
+    }
+}
+
+impl CollisionWorld {
+    pub fn add_room(&mut self, plan: RoomPlan) {
+        self.rooms.push(plan);
+    }
+
+    fn room_height(&self, point: Vec2) -> f32 {
+        // Beyond the rooms there is nothing but wall.
+        self.rooms.iter().find_map(|room| room.height(point)).unwrap_or(255.0)
+    }
+
+    pub fn height_at(&self, point: Vec2) -> f32 {
+        if point.x > INDOORS {
+            return self.room_height(point);
+        }
+        HeightMap::index(point)
+            .and_then(|index| self.heights.0.get(index).copied())
+            .unwrap_or(0.0)
+    }
+
+    /// Something between the camera and the player. Indoors one can look over
+    /// the furniture, but not through walls or the ceiling.
+    pub fn hides(&self, point: Vec3) -> bool {
+        let flat = point.truncate();
+        if flat.x > INDOORS {
+            point.z > CEILING - 4.0 || point.z < self.room_height(flat) + 3.0
+        } else {
+            // Low walls count if they cover more than the player's legs.
+            self.blocked(flat.x, flat.y) && self.height_at(flat) > (point.z - LEGS).min(50.0)
+        }
+    }
+
+    pub fn in_building(&self, point: Vec2) -> bool {
+        self.blocked(point.x, point.y) && self.height_at(point) > 50.0
+    }
+
+    /// Nothing solid stands between two points.
+    pub fn sees(&self, from: Vec2, to: Vec2) -> bool {
+        let pieces = (from.distance(to) / 12.0).ceil().max(1.0);
+        (1..pieces as u32).all(|piece| {
+            let point = from.lerp(to, piece as f32 / pieces);
+            !self.blocked(point.x, point.y)
+        })
+    }
+}
+
+/// A garage door that rolls up while the player is near.
+#[derive(Component)]
+pub(crate) struct RollDoor {
+    open: f32,
+}
+
+const DOOR_HEIGHT: f32 = 46.0;
+
+fn spawn_garage_fronts(
+    commands: &mut Commands,
+    room: &str,
+    asset_server: &AssetServer,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mut material = |texture: &str| {
+        materials.add(cutout_material(
+            asset_server.load(format!("textures/{texture}.png")),
+        ))
+    };
+    let door = material("b_tex_gargdoor");
+    let car_job_sign = material("b_background1999");
+    for (name, x, y) in room_objects(room) {
+        let (offset, half_width, scale) = match name {
+            "build_Paintjobs" | "obj_garage1closed" => (48.0, 37.0, 1.0),
+            "obj_CarJob" => (54.0, 41.0, 51.0 / DOOR_HEIGHT),
+            _ => continue,
+        };
+        let turn = Quat::from_rotation_y(placed_rotation(room, name, x, y).to_radians());
+        let at = gm_to_bevy([x, y, 0.0]);
+        let mesh = meshes.add(wall_mesh(
+            [offset, -half_width, 0.0],
+            [offset, half_width, DOOR_HEIGHT * scale],
+        ));
+        let mut entity = commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(door.clone()),
+            Transform::from_translation(at).with_rotation(turn),
+        ));
+        // The third garage is closed for good.
+        if name != "obj_garage1closed" {
+            entity.insert(RollDoor { open: 0.0 });
+        }
+        if name == "obj_CarJob" {
+            commands.spawn((
+                Mesh3d(meshes.add(wall_mesh([58.0, 50.0, 70.0], [58.0, -50.0, 52.0]))),
+                MeshMaterial3d(car_job_sign.clone()),
+                Transform::from_translation(at),
+            ));
+        }
+    }
+}
+
+pub(crate) fn move_garage_doors(
+    time: Res<Time>,
+    player: Res<PlayerState>,
+    mut doors: Query<(&mut RollDoor, &mut Transform)>,
+) {
+    let steps = time.delta_secs().min(0.1) * 30.0;
+    for (mut door, mut transform) in &mut doors {
+        let distance = Vec2::new(
+            transform.translation.x - player.x,
+            transform.translation.z - player.y,
+        )
+        .length();
+        // `distance_to_object` measures from the edge of the building.
+        let target = if distance < 170.0 { 38.0 } else { 0.0 };
+        let change = if target > door.open { 4.0 } else { 2.0 } * steps;
+        door.open += (target - door.open).clamp(-change, change);
+        transform.translation.y = door.open;
+        transform.scale.y = 1.0 - door.open / DOOR_HEIGHT;
     }
 }
 
 #[derive(Resource)]
 pub struct SeaTexture(pub Handle<Image>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkyLayer {
+    Clear,
+    Rain,
+}
+
 #[derive(Component)]
-pub(crate) struct SkyDome;
+pub(crate) struct SkyDome(pub SkyLayer);
 
 pub fn setup_world(
     mut commands: Commands,
@@ -111,127 +424,123 @@ pub fn setup_world(
 
     let mut image_cache: HashMap<String, Handle<Image>> = HashMap::new();
     let mut material_cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
-    let mut object_meshes: HashMap<String, Vec<(Handle<Mesh>, Handle<StandardMaterial>)>> =
-        HashMap::new();
-
-    for (object, rows) in &draw_rows {
-        let mut groups: Vec<(GroupKey, Vec<&DrawRow>)> = Vec::new();
-        for row in rows {
-            let key = GroupKey {
-                scale: row.scale.map(f32::to_bits),
-                rot: row.rot_z.to_bits(),
-                offset: row.offset.map(f32::to_bits),
-            };
-            if let Some((_, group)) = groups.iter_mut().find(|(k, _)| *k == key) {
-                group.push(row);
-            } else {
-                groups.push((key, vec![row]));
-            }
-        }
-
-        let mut object_mesh_list = Vec::new();
-        for (key, group) in groups {
-            let scale = [
-                f32::from_bits(key.scale[0]),
-                f32::from_bits(key.scale[1]),
-                f32::from_bits(key.scale[2]),
-            ];
-            let rot = f32::from_bits(key.rot);
-            let offset = [
-                f32::from_bits(key.offset[0]),
-                f32::from_bits(key.offset[1]),
-                f32::from_bits(key.offset[2]),
-            ];
-
-            let mut by_texture: HashMap<String, Vec<&DrawRow>> = HashMap::new();
-            for row in group {
-                by_texture.entry(texture_key(row)).or_default().push(row);
-            }
-
-            for (texkey, texrows) in by_texture {
-                let mut positions = Vec::new();
-                let mut uvs = Vec::new();
-                let mut indices = Vec::new();
-                let (sin, cos) = rot.to_radians().sin_cos();
-                for row in &texrows {
-                    let Some(model) = cache.models.get(&row.model) else {
-                        warn!("missing model {}", row.model);
-                        continue;
-                    };
-                    let base = positions.len() as u32;
-                    for (v, uv) in model.verts.iter().zip(model.uvs.iter()) {
-                        let x = v[0] * scale[0];
-                        let y = v[1] * scale[1];
-                        let z = v[2] * scale[2];
-                        let rx = x * cos - y * sin;
-                        let ry = x * sin + y * cos;
-                        let p = [rx + offset[0], ry + offset[1], z + offset[2]];
-                        positions.push(gm_to_bevy(p).to_array());
-                        uvs.push(*uv);
-                    }
-                    let count = model.verts.len() as u32;
-                    let mut i = 0;
-                    while i + 2 < count {
-                        indices.push(base + i);
-                        indices.push(base + i + 1);
-                        indices.push(base + i + 2);
-                        i += 3;
-                    }
-                }
-                if indices.is_empty() {
-                    continue;
-                }
-                let mesh = meshes.add(build_mesh(positions, uvs, indices));
-                let material = material_for(
-                    &texkey,
-                    texrows[0],
-                    &asset_server,
-                    &mut materials,
-                    &mut image_cache,
-                    &mut material_cache,
-                );
-                object_mesh_list.push((mesh, material));
-            }
-        }
-        if !object_mesh_list.is_empty() {
-            object_meshes.insert(object.clone(), object_mesh_list);
-        }
-    }
-
-    // Spawn all room instances that have a static definition.
+    // Place every model of every room instance, in the original's draw order.
     let room = include_str!("../assets/room399.tsv");
     let skip: Vec<String> = std::env::var("CL3_SKIP")
         .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
         .unwrap_or_default();
-    let mut spawned = 0;
-    for line in room.lines() {
-        let p: Vec<&str> = line.split('\t').collect();
-        if p.len() < 3 {
+    let mut triangles: Vec<Triangle> = Vec::new();
+    let mut texture_coords: Vec<[[f32; 2]; 3]> = Vec::new();
+    // (first triangle, map row, instance) of each placed model.
+    let mut parts: Vec<(usize, &DrawRow, usize)> = Vec::new();
+    for (instance, (name, x, y)) in room_objects(room).enumerate() {
+        let Some(rows) = draw_rows.get(name) else {
             continue;
-        }
-        let name = p[0];
+        };
         if skip.iter().any(|s| s == name) {
             continue;
         }
-        let x: f32 = p[1].parse().unwrap_or(0.0);
-        let y: f32 = p[2].parse().unwrap_or(0.0);
-        if let Some(list) = object_meshes.get(name) {
-            for (mesh, material) in list {
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_xyz(x, 0.0, y),
-                ));
-                spawned += 1;
+        let direction = placed_rotation(room, name, x, y);
+        for row in rows {
+            let Some(model) = cache.models.get(&row.model) else {
+                warn!("missing model {}", row.model);
+                continue;
+            };
+            let part = parts.len();
+            parts.push((triangles.len(), row, instance));
+            // GameMaker's rotation_z is measured counter-clockwise from +x
+            // with +y pointing south. Our GM-space math keeps +y south, so
+            // the same visual rotation has the opposite mathematical sign.
+            let rotation = row.rot_z + direction;
+            let (sin, cos) = (-rotation).to_radians().sin_cos();
+            let turn = |v: [f32; 3]| [v[0] * cos - v[1] * sin, v[0] * sin + v[1] * cos, v[2]];
+            for base in (0..model.verts.len().saturating_sub(2)).step_by(3) {
+                let corners = [0, 1, 2].map(|i| {
+                    let v = model.verts[base + i];
+                    let [px, py, pz] = turn([
+                        v[0] * row.scale[0],
+                        v[1] * row.scale[1],
+                        v[2] * row.scale[2],
+                    ]);
+                    gm_to_bevy([
+                        x + px + row.offset[0],
+                        y + py + row.offset[1],
+                        pz + row.offset[2],
+                    ])
+                });
+                triangles.push(Triangle {
+                    corners,
+                    facing: gm_to_bevy(turn(model.normals[base])),
+                    part,
+                });
+                texture_coords.push([0, 1, 2].map(|i| model.uvs[base + i]));
             }
         }
     }
+    let layers = separate(&mut triangles);
+
+    // One mesh per instance and texture, so whole chunks can still be culled.
+    let mut batches: Vec<((usize, String), &DrawRow, Vec<usize>)> = Vec::new();
+    for (index, (first, row, instance)) in parts.iter().enumerate() {
+        let end = parts.get(index + 1).map_or(triangles.len(), |next| next.0);
+        let key = (*instance, texture_key(row));
+        match batches.iter_mut().rev().find(|batch| batch.0 == key) {
+            Some(batch) => batch.2.extend(*first..end),
+            None => batches.push((key, row, (*first..end).collect())),
+        }
+    }
+    let mut spawned = 0;
+    for ((_, texture), row, members) in &batches {
+        if members.is_empty() {
+            continue;
+        }
+        let centre = triangles[members[0]].corners[0];
+        let mut positions = Vec::with_capacity(members.len() * 3);
+        let mut uvs = Vec::with_capacity(members.len() * 3);
+        for &member in members {
+            for corner in triangles[member].corners {
+                positions.push((corner - centre).to_array());
+            }
+            uvs.extend(texture_coords[member]);
+        }
+        let indices = (0..positions.len() as u32).collect();
+        let material = material_for(
+            texture,
+            row,
+            &asset_server,
+            &mut materials,
+            &mut image_cache,
+            &mut material_cache,
+        );
+        commands.spawn((
+            Mesh3d(meshes.add(build_mesh(positions, uvs, indices))),
+            MeshMaterial3d(material),
+            Transform::from_translation(centre),
+        ));
+        spawned += 1;
+    }
+    info!(
+        "map: {} triangles, deepest stack {} layers",
+        triangles.len(),
+        layers + 1
+    );
     info!("spawned {} static map entities", spawned);
+
+    spawn_garage_fronts(
+        &mut commands,
+        room,
+        &asset_server,
+        &mut meshes,
+        &mut materials,
+    );
 
     // Sea plane.
     let sea_handle = asset_server.load("textures/s_tex_sea_0.png");
     let sea_material = materials.add(StandardMaterial {
+        // `draw_set_alpha(0.6)` in obj_SkySea lets the sky show through.
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.6),
         base_color_texture: Some(sea_handle.clone()),
+        alpha_mode: AlphaMode::Blend,
         unlit: true,
         cull_mode: None,
         perceptual_roughness: 1.0,
@@ -247,26 +556,45 @@ pub fn setup_world(
 
     // Use the original game's sky texture on a camera-centered dome. This replaces the
     // flat blue clear-color wash while keeping the original horizon and cloud art.
-    let sky_texture = asset_server.load("textures/b_back_sky.png");
-    let sky_material = materials.add(StandardMaterial {
-        base_color_texture: Some(sky_texture),
-        unlit: true,
-        fog_enabled: false,
-        cull_mode: None,
-        perceptual_roughness: 1.0,
-        ..default()
-    });
+    // Rain clouds are drawn over it; `clock.rs` fades them in and out.
     let sky_mesh = meshes.add(make_sky_mesh());
-    commands.spawn((
-        SkyDome,
-        Mesh3d(sky_mesh),
-        MeshMaterial3d(sky_material),
-        Transform::default(),
-    ));
+    for (layer, texture, scale, alpha_mode) in [
+        (SkyLayer::Clear, "b_back_sky", 1.0, AlphaMode::Opaque),
+        (SkyLayer::Rain, "b_back_rainny", 0.98, AlphaMode::Blend),
+    ] {
+        let visible = if layer == SkyLayer::Clear { 1.0 } else { 0.0 };
+        let material = materials.add(StandardMaterial {
+            base_color: Color::WHITE.with_alpha(visible),
+            base_color_texture: Some(asset_server.load(format!("textures/{texture}.png"))),
+            unlit: true,
+            fog_enabled: false,
+            cull_mode: None,
+            alpha_mode,
+            perceptual_roughness: 1.0,
+            ..default()
+        });
+        commands.spawn((
+            SkyDome(layer),
+            Mesh3d(sky_mesh.clone()),
+            MeshMaterial3d(material),
+            Transform::from_scale(Vec3::splat(scale)),
+        ));
+    }
 
-    // Collision world.
-    let mut collision = CollisionWorld::default();
-    let mut gif_to_mask: HashMap<String, Vec<bool>> = HashMap::new();
+    let mut collision = load_collision(room);
+    collision.heights = HeightMap::new(&triangles);
+    info!("collision chunks: {}", collision.chunks.len());
+    commands.insert_resource(collision);
+}
+
+#[cfg(test)]
+pub(crate) fn town_collision() -> CollisionWorld {
+    load_collision(include_str!("../assets/room399.tsv"))
+}
+
+/// Everything in town that stops people and cars.
+fn load_collision(room: &str) -> CollisionWorld {
+    let mut masks: HashMap<String, Arc<[bool]>> = HashMap::new();
     if let Ok(entries) = fs::read_dir(asset_root().join("collisions")) {
         for entry in entries.flatten() {
             let path = entry.path();
@@ -300,7 +628,7 @@ pub fn setup_world(
                     let free = g >= 35 && g.saturating_sub(r) >= 18 && g as u32 > b as u32 * 2;
                     mask[i] = !free;
                 }
-                gif_to_mask.insert(stem.to_string(), mask);
+                masks.insert(stem.to_string(), mask.into());
             }
         }
     }
@@ -316,40 +644,35 @@ pub fn setup_world(
     }
     // object7193's collision object is not named like the others.
     collision_defs.insert("object7193".to_string(), "mp28col1".to_string());
-    for line in room.lines() {
-        let p: Vec<&str> = line.split('\t').collect();
-        if p.len() < 3 {
+    let mut chunks = Vec::new();
+    for (name, x, y) in room_objects(room) {
+        let Some(gif) = collision_defs.get(name) else {
             continue;
-        }
-        if let Some(gif) = collision_defs.get(p[0]) {
-            collision.chunks.push(CollisionChunk {
-                x: p[1].parse().unwrap_or(0.0),
-                y: p[2].parse().unwrap_or(0.0),
-                gif: gif.clone(),
-            });
-        }
-    }
-    collision.masks = gif_to_mask;
-    for chunk in &collision.chunks {
-        if !collision.masks.contains_key(&chunk.gif) {
-            warn!(
-                "map collision chunk at ({:.0}, {:.0}) references missing mask {}",
-                chunk.x, chunk.y, chunk.gif
-            );
+        };
+        match masks.get(gif) {
+            Some(mask) => chunks.push(CollisionChunk {
+                x,
+                y,
+                mask: mask.clone(),
+            }),
+            None => warn!("map piece at ({x:.0}, {y:.0}) references missing mask {gif}"),
         }
     }
-    info!("collision chunks: {}", collision.chunks.len());
-    commands.insert_resource(collision);
+    CollisionWorld {
+        chunks,
+        buildings: load_buildings(room),
+        ..default()
+    }
 }
 
 pub fn follow_sky_dome(
     camera: Query<&Transform, (With<FollowCamera>, Without<SkyDome>)>,
     mut sky: Query<&mut Transform, With<SkyDome>>,
 ) {
-    let (Ok(camera), Ok(mut sky)) = (camera.single(), sky.single_mut()) else {
-        return;
-    };
-    sky.translation = camera.translation;
+    let Ok(camera) = camera.single() else { return };
+    for mut dome in &mut sky {
+        dome.translation = camera.translation;
+    }
 }
 
 fn make_sky_mesh() -> Mesh {
@@ -449,7 +772,12 @@ fn material_for(
         .map(|texture| texture.to_rgba8().pixels().any(|pixel| pixel.0[3] < 255))
         .unwrap_or(false);
     let texture_name = row.texture.to_ascii_lowercase();
-    let alpha_mode = if texture_name.contains("shadow") {
+    // The original draws the shoreline foam with `bm_add`; its black background
+    // would otherwise cover the sea.
+    let additive = texture_name == "tex_seaside";
+    let alpha_mode = if additive {
+        AlphaMode::Add
+    } else if texture_name.contains("shadow") {
         AlphaMode::Blend
     } else if row.texkind == 's' || has_transparency || is_cutout(&row.texture) {
         AlphaMode::Mask(0.4)
@@ -463,6 +791,8 @@ fn material_for(
         cull_mode: None,
         perceptual_roughness: 1.0,
         alpha_mode,
+        // Fog would light up the black parts of an additive texture.
+        fog_enabled: !additive,
         ..default()
     });
     material_cache.insert(key.to_string(), material.clone());
@@ -520,4 +850,46 @@ pub fn configure_sea_sampler(
         ..default()
     });
     *done = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: &str = include_str!("../assets/room399.tsv");
+
+    /// Shop signs and doors are on the model's east side, so a shop must be
+    /// turned towards the marker the player enters it through.
+    #[test]
+    fn shops_face_their_entrances() {
+        for (shop, entrance) in [
+            ("object7309burg", "burg1enter"),
+            ("object7446online", "onlspot1enter"),
+        ] {
+            for (_, x, y) in room_objects(ROOM).filter(|object| object.0 == shop) {
+                let direction = placed_rotation(ROOM, shop, x, y).to_radians();
+                let front = Vec2::new(x + direction.cos() * 112.0, y - direction.sin() * 112.0);
+                let found = room_objects(ROOM)
+                    .filter(|object| object.0 == entrance)
+                    .any(|(_, ex, ey)| front.distance(Vec2::new(ex, ey)) < 24.0);
+                assert!(found, "{shop} at {x}, {y} has its back to the entrance");
+            }
+        }
+    }
+
+    #[test]
+    fn buildings_are_solid_but_garages_can_be_entered() {
+        let world = CollisionWorld {
+            buildings: load_buildings(ROOM),
+            ..default()
+        };
+        // Bank, burger shop, and the side wall of a paint shop.
+        assert!(world.blocked(6608.0, 1760.0));
+        assert!(world.blocked(7472.0, 6256.0));
+        assert!(world.blocked(3184.0, 6640.0 - 48.0));
+        // Inside the paint shop and through its door.
+        for x in [3184.0, 3210.0, 3236.0] {
+            assert!(!world.blocked(x, 6640.0), "door blocked at {x}");
+        }
+    }
 }

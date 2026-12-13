@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct ModelData {
     pub verts: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    pub normals: Vec<[f32; 3]>,
 }
 
 #[derive(Resource, Default)]
@@ -26,23 +27,30 @@ pub fn asset_root() -> PathBuf {
 fn parse_model(text: &str) -> Option<ModelData> {
     let mut verts = Vec::new();
     let mut uvs = Vec::new();
+    let mut normals = Vec::new();
     for line in text.lines().skip(3) {
         let mut it = line.split_whitespace();
         let Some(kind) = it.next() else { continue };
-        if kind != "8" && kind != "4" {
-            continue;
-        }
         let nums: Vec<f32> = it.filter_map(|s| s.parse::<f32>().ok()).collect();
-        if nums.len() < 8 {
-            continue;
-        }
+        // `d3d_model_vertex_normal_texture` and `d3d_model_vertex_texture`; the
+        // second has no normal, and its texture coordinates follow the position.
+        let (normal, uv) = match kind {
+            "8" if nums.len() >= 8 => ([nums[3], nums[4], nums[5]], [nums[6], nums[7]]),
+            "4" if nums.len() >= 5 => ([0.0, 0.0, 1.0], [nums[3], nums[4]]),
+            _ => continue,
+        };
         verts.push([nums[0], nums[1], nums[2]]);
-        uvs.push([nums[6], nums[7]]);
+        normals.push(normal);
+        uvs.push(uv);
     }
     if verts.is_empty() {
         return None;
     }
-    Some(ModelData { verts, uvs })
+    Some(ModelData {
+        verts,
+        uvs,
+        normals,
+    })
 }
 
 pub fn load_model_cache() -> ModelCache {
@@ -150,6 +158,36 @@ pub fn build_mesh(positions: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, indices: Vec<u32
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
     .with_inserted_indices(Indices::U32(indices))
+}
+
+/// `d3d_draw_wall`: an upright rectangle; the texture starts at corner 1.
+pub fn wall_mesh([x1, y1, z1]: [f32; 3], [x2, y2, z2]: [f32; 3]) -> Mesh {
+    quad_mesh([[x1, y1, z1], [x2, y2, z1], [x2, y2, z2], [x1, y1, z2]])
+}
+
+/// `d3d_draw_floor` at height `z`.
+pub fn floor_mesh([x1, y1]: [f32; 2], [x2, y2]: [f32; 2], z: f32) -> Mesh {
+    quad_mesh([[x1, y1, z], [x2, y1, z], [x2, y2, z], [x1, y2, z]])
+}
+
+fn quad_mesh(corners: [[f32; 3]; 4]) -> Mesh {
+    build_mesh(
+        corners.map(|corner| gm_to_bevy(corner).to_array()).to_vec(),
+        vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        vec![0, 1, 2, 0, 2, 3],
+    )
+}
+
+/// The usual material: textured, unlit, seen from both sides.
+pub fn cutout_material(texture: Handle<Image>) -> StandardMaterial {
+    StandardMaterial {
+        base_color_texture: Some(texture),
+        unlit: true,
+        cull_mode: None,
+        alpha_mode: AlphaMode::Mask(0.25),
+        perceptual_roughness: 1.0,
+        ..default()
+    }
 }
 
 /// Build a mesh from several parts that share one texture.

@@ -1,0 +1,268 @@
+//! The player's health and money, and how badly the police want them.
+
+use bevy::prelude::*;
+use rand::Rng;
+
+use crate::achievements::Achievement;
+use crate::audio::{GameAudio, Sfx};
+use crate::library::Library;
+use crate::steps::Presses;
+use crate::vehicles::{Bodywork, DrivingState, Vehicle};
+use crate::world::room_objects;
+
+pub const FULL_HEALTH: f32 = 100.0;
+/// `global.copnerves` needed for each star, and what it must fall below to
+/// lose that star again.
+const STARS: [(f32, f32); 5] = [
+    (50.0, 1.0),
+    (100.0, 60.0),
+    (170.0, 100.0),
+    (250.0, 160.0),
+    (360.0, 220.0),
+];
+const MOST_NERVES: f32 = 500.0;
+const START_MONEY: u32 = 300;
+const CALMING: f32 = 0.002;
+const PAINT_PRICE: u32 = 1000;
+
+#[derive(Resource)]
+pub struct Crime {
+    pub health: f32,
+    /// Body armour from the gun shop; it wears off before health does.
+    pub armor: f32,
+    pub money: u32,
+    pub wanted: u8,
+    nerves: f32,
+    /// Strength of the red flash after being hurt, 0 to 1.
+    pub pain: f32,
+}
+
+impl Default for Crime {
+    fn default() -> Self {
+        Self {
+            health: FULL_HEALTH,
+            armor: 0.0,
+            money: START_MONEY,
+            wanted: 0,
+            nerves: 0.0,
+            pain: 0.0,
+        }
+    }
+}
+
+impl Crime {
+    pub fn alive(&self) -> bool {
+        self.health > 0.0
+    }
+
+    pub fn hurt(&mut self, damage: f32) {
+        if self.alive() {
+            let caught = damage.min(self.armor);
+            self.armor -= caught;
+            self.health = (self.health - (damage - caught)).max(0.0);
+            self.pain = 1.0;
+        }
+    }
+
+    pub fn upset(&mut self, nerves: f32) {
+        self.nerves = (self.nerves + nerves).min(MOST_NERVES);
+    }
+
+    /// Become wanted at once if the player was not yet.
+    fn provoke(&mut self, nerves: f32) {
+        if self.wanted == 0 {
+            self.wanted = 1;
+            self.nerves = self.nerves.max(nerves);
+        }
+    }
+
+    pub fn shots_near_police(&mut self) {
+        self.provoke(60.0);
+    }
+
+    pub fn police_run_over(&mut self) {
+        self.provoke(80.0);
+        self.upset(20.0);
+    }
+
+    pub fn police_shot(&mut self) {
+        self.provoke(90.0);
+    }
+
+    pub fn police_killed(&mut self) {
+        if self.wanted > 1 {
+            self.upset(20.0);
+        } else {
+            self.wanted = 2;
+            self.nerves = self.nerves.max(120.0);
+        }
+    }
+
+    pub fn police_blown_up(&mut self) {
+        self.provoke(90.0);
+        self.upset(20.0);
+    }
+
+    /// Death costs everything but the money. The player has no health until
+    /// the story of their death is told, see `wasted.rs`.
+    pub fn bury(&mut self) {
+        *self = Self {
+            health: 0.0,
+            money: self.money,
+            ..default()
+        };
+    }
+
+    pub fn forget(&mut self) {
+        self.wanted = 0;
+        self.nerves = 0.0;
+    }
+
+    fn step(&mut self) {
+        self.nerves = (self.nerves - CALMING).max(0.0);
+        self.pain = (self.pain - 0.03).max(0.0);
+        let stars = self.wanted as usize;
+        if stars < STARS.len() && self.nerves > STARS[stars].0 {
+            self.wanted += 1;
+        } else if stars > 0 && self.nerves < STARS[stars - 1].1 {
+            self.wanted -= 1;
+        }
+    }
+}
+
+pub fn keep_score(mut crime: ResMut<Crime>) {
+    crime.step();
+}
+
+/// Set while the player's car stands in a paint shop.
+#[derive(Resource, Default)]
+pub struct PaintShop {
+    pub offer: Option<String>,
+}
+
+/// A new colour also means a repaired car and a clean record.
+#[allow(clippy::too_many_arguments)]
+pub fn visit_paint_shop(
+    mut presses: ResMut<Presses>,
+    mut crime: ResMut<Crime>,
+    mut shop: ResMut<PaintShop>,
+    driving: Res<DrivingState>,
+    audio: Res<GameAudio>,
+    mut achieved: MessageWriter<Achievement>,
+    mut library: Library,
+    mut vehicles: Query<&mut Vehicle>,
+    mut bodywork: Query<(&Bodywork, &mut MeshMaterial3d<StandardMaterial>)>,
+) {
+    let pays = std::mem::take(&mut presses.pay);
+    shop.offer = None;
+    let Some(active) = driving.active else { return };
+    let Ok(mut vehicle) = vehicles.get_mut(active) else {
+        return;
+    };
+    let inside = room_objects(include_str!("../assets/room399.tsv"))
+        .filter(|object| object.0 == "build_Paintjobs")
+        .any(|(_, x, y)| vehicle.position.distance(Vec2::new(x, y)) < 45.0);
+    if !inside || driving.speed > 1.0 {
+        return;
+    }
+    if crime.money < PAINT_PRICE {
+        shop.offer = Some(format!("PAINT JOB ${PAINT_PRICE}: NOT ENOUGH MONEY"));
+        return;
+    }
+    if !pays {
+        shop.offer = Some(format!("{{pay}}  NEW PAINT AND REPAIR, ${PAINT_PRICE}"));
+        return;
+    }
+    crime.money -= PAINT_PRICE;
+    if crime.wanted > 2 {
+        achieved.write(Achievement::ThreeForMyKind);
+    }
+    crime.forget();
+    vehicle.health = FULL_HEALTH;
+    audio.play(Sfx::Money);
+    let paint = rand::thread_rng().gen_range(0..vehicle.spec.paints());
+    let material = library.solid(&vehicle.spec.paint(paint));
+    for (part, mut current) in &mut bodywork {
+        if part.0 == active {
+            current.0 = material.clone();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stars_follow_the_originals_thresholds() {
+        let mut crime = Crime::default();
+        for _ in 0..5 {
+            crime.upset(10.0);
+            crime.step();
+        }
+        assert_eq!(crime.wanted, 0, "five people are not enough");
+        crime.upset(10.0);
+        crime.step();
+        assert_eq!(crime.wanted, 1);
+        crime.upset(1000.0);
+        for _ in 0..10 {
+            crime.step();
+        }
+        assert_eq!((crime.wanted, crime.nerves > 499.0), (5, true));
+        crime.nerves = 30.0;
+        for _ in 0..10 {
+            crime.step();
+        }
+        assert_eq!(crime.wanted, 1, "the last star goes only when all is calm");
+        crime.nerves = 0.5;
+        crime.step();
+        assert_eq!(crime.wanted, 0);
+    }
+
+    #[test]
+    fn killing_police_is_worse_than_hitting_them() {
+        let mut crime = Crime::default();
+        crime.police_shot();
+        assert_eq!(crime.wanted, 1);
+        crime.police_killed();
+        crime.step();
+        assert_eq!(crime.wanted, 2);
+        let mut crime = Crime::default();
+        crime.police_run_over();
+        crime.step();
+        assert_eq!((crime.wanted, crime.nerves > 99.0), (1, true));
+    }
+
+    #[test]
+    fn armour_wears_off_first() {
+        let mut crime = Crime {
+            armor: 30.0,
+            ..default()
+        };
+        crime.hurt(20.0);
+        assert_eq!((crime.armor, crime.health), (10.0, 100.0));
+        crime.hurt(25.0);
+        assert_eq!((crime.armor, crime.health), (0.0, 85.0));
+    }
+
+    #[test]
+    fn only_the_money_survives_death() {
+        let mut crime = Crime {
+            armor: 10.0,
+            money: 77,
+            ..default()
+        };
+        crime.police_killed();
+        crime.hurt(500.0);
+        crime.bury();
+        assert_eq!((crime.money, crime.wanted, crime.alive()), (77, 0, false));
+        assert_eq!((crime.armor, crime.nerves), (0.0, 0.0));
+    }
+
+    #[test]
+    fn health_never_drops_below_zero() {
+        let mut crime = Crime::default();
+        crime.hurt(250.0);
+        assert!(!crime.alive() && crime.health == 0.0);
+    }
+}

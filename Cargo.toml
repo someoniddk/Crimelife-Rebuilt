@@ -16,6 +16,8 @@ bevy = { version = "0.19.1", default-features = false, features = [
     "bevy_ui", "bevy_ui_render", "bevy_text",
     "png",
 ] }
+hound = "3.5.1"
+lewton = "0.10.2"
 rand = "0.8.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 

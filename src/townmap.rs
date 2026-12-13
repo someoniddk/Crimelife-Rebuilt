@@ -1,0 +1,323 @@
+//! The big map of the town on the M key: the original's room `mapmakerfake`.
+//! The picture is put together from its tiles, one pixel for 9 room pixels.
+
+use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::prelude::*;
+use bevy::ui::UiTransform;
+
+use crate::audio::{GameAudio, Sfx};
+use crate::beacons::{Beacons, Glow};
+use crate::controls::{Action, Doing};
+use crate::crime::Crime;
+use crate::dialog::Dialogs;
+use crate::interiors::{in_town, Place};
+use crate::intro::Intro;
+use crate::player::PlayerState;
+use crate::progress::{Progress, HOUSES};
+use crate::settings::Settings;
+use crate::steps::Presses;
+use crate::vehicles::{DrivingState, Vehicle};
+
+const PICTURE: Vec2 = Vec2::new(1500.0, 1300.0);
+const SCALE: f32 = 9.0;
+/// Where the room's corner is on the picture. The original says 105, 105,
+/// which puts everybody next to the road.
+const CORNER: Vec2 = Vec2::new(100.0, 105.0);
+const ICON: f32 = 13.0;
+const MOUSE_SPEED: f32 = 0.6;
+const KEY_SPEED: f32 = 320.0;
+
+/// Sprite and place on the picture, as in the original's room.
+const ICONS: [(&str, f32, f32); 11] = [
+    ("s_sprite6505_0", 752.0, 448.0),
+    ("s_sprite6505_0", 744.0, 832.0),
+    ("s_sprite6509_0", 1008.0, 624.0),
+    ("s_sprite6519_0", 448.0, 840.0),
+    ("s_sprite6519_0", 880.0, 312.0),
+    ("s_sprite6524_0", 800.0, 256.0),
+    ("s_sprite6524_0", 928.0, 800.0),
+    ("s_sprite6551_0", 584.0, 360.0),
+    ("s_sprite6572_0", 384.0, 364.0),
+    ("s_sprite6590_0", 496.0, 272.0),
+    ("s_sprite6601_0", 880.0, 872.0),
+];
+/// In the order of `Progress::houses`.
+const HOUSE_ICONS: [Vec2; HOUSES] = [
+    Vec2::new(608.0, 1008.0),
+    Vec2::new(496.0, 448.0),
+    Vec2::new(528.0, 824.0),
+];
+const LOCKED: &str = "s_sprite6510_0";
+const OWNED: &str = "s_sprite6511_0";
+const MISSION: &str = "s_sprite6539_0";
+const LEGEND: [(&str, &str); 12] = [
+    ("s_sprite6502_0", "Player position"),
+    (OWNED, "Safehouse"),
+    (LOCKED, "Locked safehouse"),
+    ("s_sprite6524_0", "Burgers World"),
+    ("s_sprite6505_0", "Weapon-Nation"),
+    ("s_sprite6519_0", "PaintJobs"),
+    ("s_sprite6509_0", "Hospital"),
+    (MISSION, "Mission"),
+    ("s_sprite6551_0", "Race"),
+    ("s_sprite6572_0", "Car Shop"),
+    ("s_sprite6590_0", "@NLINEspot"),
+    ("s_sprite6601_0", "Car Theft Job"),
+];
+
+fn on_picture(position: Vec2) -> Vec2 {
+    position / SCALE + CORNER
+}
+
+#[derive(Component)]
+pub(crate) enum MapPart {
+    Screen,
+    Picture,
+    Player,
+    Mission,
+    House(usize),
+    Keys,
+}
+
+/// Centre of the view, in pixels of the picture.
+#[derive(Resource, Default)]
+pub struct MapView(Vec2);
+
+/// The map opens wherever the player is outdoors and free to look at it.
+#[allow(clippy::too_many_arguments)]
+pub fn use_map(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    doing: Res<Doing>,
+    motion: Res<AccumulatedMouseMotion>,
+    time: Res<Time>,
+    place: Res<Place>,
+    (crime, intro): (Res<Crime>, Res<Intro>),
+    player: Res<PlayerState>,
+    mut presses: ResMut<Presses>,
+    mut dialogs: ResMut<Dialogs>,
+    mut view: ResMut<MapView>,
+    audio: Res<GameAudio>,
+) {
+    let pressed = doing.just_pressed(Action::Map);
+    if !dialogs.map {
+        if pressed && !dialogs.busy() && crime.alive() && intro.is_over() && in_town(place) {
+            audio.play(Sfx::MenuPick);
+            dialogs.map = true;
+            view.0 = on_picture(player.position());
+        }
+        return;
+    }
+    if pressed || keys.just_pressed(KeyCode::Escape) {
+        audio.play(Sfx::MenuLeave);
+        dialogs.map = false;
+        // This Escape does not open the menu.
+        keys.clear_just_pressed(KeyCode::Escape);
+        *presses = Presses::default();
+        return;
+    }
+    let held = |a, b| keys.any_pressed([a, b]) as i32 as f32;
+    let way = Vec2::new(
+        held(KeyCode::KeyD, KeyCode::ArrowRight) - held(KeyCode::KeyA, KeyCode::ArrowLeft),
+        held(KeyCode::KeyS, KeyCode::ArrowDown) - held(KeyCode::KeyW, KeyCode::ArrowUp),
+    );
+    let moved = motion.delta * MOUSE_SPEED + way * KEY_SPEED * time.delta_secs();
+    view.0 = (view.0 + moved).clamp(Vec2::ZERO, PICTURE);
+}
+
+pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
+    let picture = |name: &str| ImageNode::new(assets.load(format!("textures/{name}.png")));
+    let spot = |left: f32, top: f32, width: f32, height: f32| Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(left),
+        top: Val::Px(top),
+        width: Val::Px(width),
+        height: Val::Px(height),
+        ..default()
+    };
+    let icon = |at: Vec2| spot(at.x - ICON / 2.0, at.y - ICON / 2.0, ICON, ICON);
+    let words = |text: &str| {
+        (
+            Text::new(text),
+            TextFont {
+                font_size: FontSize::Px(11.0),
+                ..default()
+            },
+            TextColor(Color::WHITE),
+            TextLayout::no_wrap(),
+        )
+    };
+    let shade = BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5));
+
+    commands
+        .spawn((
+            MapPart::Screen,
+            Visibility::Hidden,
+            ZIndex(16),
+            BackgroundColor(Color::BLACK),
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ))
+        .with_children(|screen| {
+            // A point in the middle of the screen that the picture hangs on.
+            screen
+                .spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(50.0),
+                    top: Val::Percent(50.0),
+                    ..default()
+                })
+                .with_children(|middle| {
+                    middle
+                        .spawn((
+                            MapPart::Picture,
+                            picture("town_map"),
+                            spot(0.0, 0.0, PICTURE.x, PICTURE.y),
+                        ))
+                        .with_children(|map| {
+                            for (name, x, y) in ICONS {
+                                map.spawn((picture(name), icon(Vec2::new(x, y))));
+                            }
+                            for (house, at) in HOUSE_ICONS.into_iter().enumerate() {
+                                map.spawn((MapPart::House(house), picture(LOCKED), icon(at)));
+                            }
+                            map.spawn((MapPart::Mission, picture(MISSION), icon(Vec2::ZERO)));
+                            map.spawn((
+                                MapPart::Player,
+                                picture("s_sprite6502_0"),
+                                icon(Vec2::ZERO),
+                            ));
+                        });
+                });
+            screen
+                .spawn((shade, spot(0.0, 0.0, 138.0, LEGEND.len() as f32 * 20.0 + 4.0)))
+                .with_children(|legend| {
+                    for (number, (name, text)) in LEGEND.into_iter().enumerate() {
+                        let top = number as f32 * 20.0;
+                        legend.spawn((picture(name), icon(Vec2::new(12.0, top + 12.0))));
+                        legend.spawn((words(text), spot(25.0, top + 5.0, 110.0, 16.0)));
+                    }
+                });
+            screen.spawn((
+                shade,
+                MapPart::Keys,
+                words(""),
+                Node {
+                    position_type: PositionType::Absolute,
+                    right: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
+                    ..default()
+                },
+            ));
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show_map(
+    dialogs: Res<Dialogs>,
+    settings: Res<Settings>,
+    view: Res<MapView>,
+    time: Res<Time>,
+    assets: Res<AssetServer>,
+    player: Res<PlayerState>,
+    driving: Res<DrivingState>,
+    vehicles: Query<&Vehicle>,
+    beacons: Res<Beacons>,
+    progress: Res<Progress>,
+    mut parts: Query<(
+        &MapPart,
+        &mut Node,
+        &mut Visibility,
+        Option<&mut ImageNode>,
+        Option<&mut UiTransform>,
+        Option<&mut Text>,
+    )>,
+) {
+    // Where a mission begins, or where the one being played leads.
+    let mission = beacons.target.or_else(|| {
+        let begins = |glow| matches!(glow, Glow::Purple(_));
+        beacons.list().iter().find(|beacon| begins(beacon.glow)).map(|beacon| beacon.at)
+    });
+    for (part, mut node, mut visibility, image, turn, text) in &mut parts {
+        let mut visible = true;
+        let mut put = |at: Vec2| {
+            (node.left, node.top) = (Val::Px(at.x), Val::Px(at.y));
+        };
+        match part {
+            MapPart::Screen => {
+                visibility.set_if_neq(if dialogs.map {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                });
+                continue;
+            }
+            _ if !dialogs.map => continue,
+            MapPart::Keys => {
+                let keys = settings.fill("MOVE MOUSE : NAVIGATE        '{map}' : CLOSE MAP");
+                if let Some(mut text) = text.filter(|text| ***text != keys) {
+                    **text = keys;
+                }
+            }
+            MapPart::Picture => put(-view.0.round()),
+            MapPart::Player => {
+                put(on_picture(player.position()) - ICON / 2.0);
+                let heading = heading(&player, &driving, &vehicles);
+                if let Some(mut turn) = turn {
+                    turn.rotation = Rot2::degrees(-heading);
+                }
+            }
+            MapPart::Mission => match mission {
+                Some(at) => {
+                    put(on_picture(at) - ICON / 2.0);
+                    // The original's sprite changes pictures twice a second.
+                    visible = time.elapsed_secs().fract() < 0.7;
+                }
+                None => visible = false,
+            },
+            MapPart::House(house) => {
+                let name = if progress.houses[*house] { OWNED } else { LOCKED };
+                let picture = assets.load(format!("textures/{name}.png"));
+                if let Some(mut image) = image {
+                    if image.image != picture {
+                        image.image = picture;
+                    }
+                }
+            }
+        }
+        visibility.set_if_neq(if visible { Visibility::Inherited } else { Visibility::Hidden });
+    }
+}
+
+/// Where the player, or what they drive, is facing.
+pub fn heading(player: &PlayerState, driving: &DrivingState, vehicles: &Query<&Vehicle>) -> f32 {
+    driving
+        .active
+        .and_then(|active| vehicles.get(active).ok())
+        .map_or(player.dir, |vehicle| vehicle.motion.heading)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_streets_of_the_map_are_the_streets_of_the_town() {
+        let file = crate::modelfmt::asset_root().join("textures/town_map.png");
+        let picture = image::open(file).unwrap().to_rgb8();
+        assert_eq!(PICTURE, Vec2::new(picture.width() as f32, picture.height() as f32));
+        // Asphalt is a grey of medium brightness.
+        let share = crate::roads::share_on_asphalt(|position| {
+            let at = on_picture(position);
+            let [r, g, b] = picture.get_pixel(at.x as u32, at.y as u32).0.map(i32::from);
+            let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+            high - low < 25 && (80..140).contains(&((r + g + b) / 3))
+        });
+        assert!(share > 0.9, "{share}");
+    }
+}

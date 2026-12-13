@@ -159,3 +159,10 @@ object7411carshop	carshop2	b	background1990	0	3.9	3.9	3.9	90.0	0.0	0.0	0.0
 object7446online	burg1	b	background1992	0	4.0	4.0	3.9	0.0	0.0	0.0	0.0
 object7446online	burg2	b	sgn_onln	0	4.0	4.0	3.9	0.0	0.0	0.0	0.0
 train_signs	trainsigns	b	background1955	0	5.7	5.7	5.7	270.0	0.0	0.0	0.0
+town_park	park_paths	b	back_roads2	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0
+town_park	park_water	s	tex_sea	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0
+town_park	park_fence	b	background707	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0
+town_park	park_trees	b	background8	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0
+town_park	park_spruces	b	tex_tree2	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0
+town_park	park_plants	b	back_plants1	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0
+obj_box	crate	b	background1964	0	1.0	1.0	1.0	0.0	0.0	0.0	0.0

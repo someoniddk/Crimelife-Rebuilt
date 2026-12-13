@@ -1,67 +1,186 @@
+//! Guns: lying about, in the player's hands, and what comes out of them.
+
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
-use crate::audio::{play_sound, GameSounds};
-use crate::modelfmt::{build_parts_mesh, gm_to_bevy, ModelCache, Part};
-use crate::npcs::Pedestrian;
-use crate::player::{PlayerState, PlayerWeaponSocket};
-use crate::vehicles::DrivingState;
-use crate::world::CollisionWorld;
+use crate::audio::{GameAudio, Sfx};
+use crate::controls::{Action, Doing};
+use crate::crime::Crime;
+use crate::effects::Effect;
+use crate::actors::Actor;
+use crate::grapple::Grapple;
+use crate::library::Library;
+use crate::modelfmt::gm_to_bevy;
+use crate::npcs::{Cause, Crew, Harm, NewPed, Ped};
+use crate::physics::direction_vector;
+use crate::player::{CameraRig, Head, PlayerBody, PlayerState};
+use crate::rig::{BodyPart, BODY_HEIGHT, STANDING_WAIST};
+use crate::steps::{Presses, Stepped};
+use crate::thrown::Throw;
+use crate::vehicles::{way_out, Driver, DrivingState, Vehicle};
+use crate::world::{room_objects, CollisionWorld};
+
+const SCALE: f32 = 6.4;
+/// The arms stay up this long after a shot, `shooting`.
+const SHOOTING_STEPS: u32 = 6;
+const PICKUP_REACH: f32 = 22.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WeaponKind {
+pub enum WeaponKind {
     Pistol = 1,
     Mk23 = 2,
     Shotgun = 3,
     Uzi = 4,
+    Grenade = 5,
+    Grappler = 6,
+    Molotov = 7,
     Ak47 = 8,
     Rpg = 9,
+    Sniper = 10,
 }
 
+/// Weapon numbers of the original, 0 being the empty hand.
+const KINDS: usize = 11;
+
 impl WeaponKind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 10] = [
         Self::Pistol,
         Self::Mk23,
         Self::Shotgun,
         Self::Uzi,
+        Self::Grenade,
+        Self::Grappler,
+        Self::Molotov,
         Self::Ak47,
         Self::Rpg,
+        Self::Sniper,
     ];
 
-    fn id(self) -> usize {
+    pub fn id(self) -> usize {
         self as usize
     }
 
-    fn name(self) -> &'static str {
+    fn action(self) -> Action {
         match self {
-            Self::Pistol => "Pistol",
-            Self::Mk23 => "MK23",
-            Self::Shotgun => "Shotgun",
-            Self::Uzi => "Uzi",
-            Self::Ak47 => "AK-47",
-            Self::Rpg => "RPG-7",
+            Self::Pistol => Action::Pistol,
+            Self::Mk23 => Action::Mk23,
+            Self::Shotgun => Action::Shotgun,
+            Self::Uzi => Action::Uzi,
+            Self::Grenade => Action::Grenade,
+            Self::Grappler => Action::Grappler,
+            Self::Molotov => Action::Molotov,
+            Self::Ak47 => Action::Ak47,
+            Self::Rpg => Action::Rpg,
+            Self::Sniper => Action::Sniper,
         }
     }
 
-    fn model(self) -> &'static str {
+    /// The gun alone, as it lies on the ground or hangs from the hand.
+    pub fn model(self) -> &'static str {
         match self {
-            Self::Pistol => "guninhand",
+            Self::Pistol | Self::Grappler => "guninhand",
             Self::Mk23 => "mk23inhand",
             Self::Shotgun => "shotguninhand",
             Self::Uzi => "uziinhand",
+            Self::Grenade => "grenadeinhand",
+            Self::Molotov => "molotovinhand",
+            Self::Sniper => "sniperinhand",
             Self::Ak47 => "ak47inhand",
             Self::Rpg => "rpg",
         }
     }
 
-    fn texture_frame(self) -> usize {
+    /// The gun where the aiming arms hold it.
+    fn aimed_model(self) -> &'static str {
         match self {
-            Self::Pistol => 0,
-            Self::Mk23 => 1,
-            Self::Shotgun => 2,
-            Self::Uzi => 3,
-            Self::Ak47 => 7,
-            Self::Rpg => 8,
+            Self::Pistol | Self::Grappler => "gunaiming",
+            Self::Mk23 => "mk23aiming",
+            Self::Shotgun => "shotgunaiming",
+            Self::Uzi => "uziaiming",
+            Self::Grenade => "grenadeaiming",
+            Self::Molotov => "molotovaiming",
+            Self::Sniper => "sniperaiming",
+            Self::Ak47 => "ak47aiming",
+            Self::Rpg => "rpgaiming",
+        }
+    }
+
+    /// Upper body with both arms on the gun.
+    fn aiming_body(self) -> &'static [&'static str] {
+        match self {
+            Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => &[
+                "pltargeting0",
+                "pltargeting1",
+                "pltargeting2",
+                "pltargeting3",
+            ],
+            Self::Grenade | Self::Molotov => &[
+                "pltargetinggrenade0",
+                "pltargetinggrenade1",
+                "pltargetinggrenade2",
+                "pltargetinggrenade3",
+            ],
+            Self::Shotgun | Self::Ak47 | Self::Sniper => &[
+                "pltargetingshotgun0",
+                "pltargetingshotgun1",
+                "pltargetingshotgun2",
+                "pltargetingshotgun3",
+            ],
+            Self::Rpg => &["pltargetingrpg0", "pltargetingrpg1", "pltargetingrpg2"],
+        }
+    }
+
+    /// Where the head of that body is, compared to a standing player. Measured
+    /// from the corners both models have in common.
+    fn aiming_head(self) -> Transform {
+        match self {
+            Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => {
+                Transform::from_xyz(0.0, -0.009 * SCALE, -0.145 * SCALE)
+                    .with_rotation(Quat::from_rotation_x(4.9f32.to_radians()))
+            }
+            _ => Transform::default(),
+        }
+    }
+
+    /// Needs both hands all the time.
+    fn two_handed(self) -> bool {
+        matches!(self, Self::Shotgun | Self::Ak47 | Self::Rpg | Self::Sniper)
+    }
+
+    /// Sideways place of the gun in the hand, in model units.
+    fn grip(self) -> f32 {
+        match self {
+            Self::Mk23 => 0.68,
+            Self::Uzi => 0.77,
+            Self::Grenade | Self::Molotov => 0.7,
+            _ => 0.81,
+        }
+    }
+
+    /// End of the barrel of the aimed model, in model units.
+    fn muzzle(self) -> Vec3 {
+        match self {
+            Self::Pistol | Self::Uzi | Self::Grappler => Vec3::new(2.7, 0.72, 1.05),
+            Self::Mk23 => Vec3::new(3.4, 0.72, 1.05),
+            Self::Shotgun | Self::Ak47 => Vec3::new(3.1, 0.36, 0.6),
+            Self::Rpg => Vec3::new(3.3, 0.46, 1.45),
+            Self::Sniper => Vec3::new(4.1, 0.36, 0.7),
+            Self::Grenade => Vec3::new(0.48, 0.97, 2.36),
+            Self::Molotov => Vec3::new(0.74, 1.1, 2.15),
+        }
+    }
+
+    pub fn texture(self) -> &'static str {
+        match self {
+            Self::Pistol | Self::Grappler => "s_tex_weapons_0",
+            Self::Mk23 => "s_tex_weapons_1",
+            Self::Shotgun => "s_tex_weapons_2",
+            Self::Uzi => "s_tex_weapons_3",
+            Self::Grenade => "s_tex_weapons_4",
+            Self::Molotov => "s_tex_weapons_6",
+            Self::Sniper => "s_tex_weapons_9",
+            Self::Ak47 => "s_tex_weapons_7",
+            Self::Rpg => "s_tex_weapons_8",
         }
     }
 
@@ -71,450 +190,755 @@ impl WeaponKind {
             Self::Mk23 => 48,
             Self::Shotgun => 24,
             Self::Uzi | Self::Ak47 => 80,
+            Self::Grenade | Self::Molotov => 6,
+            Self::Grappler => 1,
+            Self::Sniper => 20,
             Self::Rpg => 8,
         }
     }
 
-    fn fire_interval(self) -> f32 {
+    /// Steps before it can fire again, `canshoot`.
+    fn reload_steps(self) -> u32 {
         match self {
-            Self::Pistol => 0.34,
-            Self::Mk23 => 0.40,
-            Self::Shotgun => 0.78,
-            Self::Uzi => 0.105,
-            Self::Ak47 => 0.12,
-            Self::Rpg => 1.1,
-        }
-    }
-
-    fn damage(self) -> f32 {
-        match self {
-            Self::Pistol => 48.0,
-            Self::Mk23 => 55.0,
-            Self::Shotgun => 18.0,
-            Self::Uzi => 22.0,
-            Self::Ak47 => 28.0,
-            Self::Rpg => 120.0,
-        }
-    }
-
-    fn range(self) -> f32 {
-        match self {
-            Self::Shotgun => 250.0,
-            Self::Pistol | Self::Mk23 => 480.0,
-            Self::Uzi | Self::Ak47 => 620.0,
-            Self::Rpg => 900.0,
-        }
-    }
-
-    fn spread_degrees(self) -> f32 {
-        match self {
-            Self::Pistol => 2.0,
-            Self::Mk23 => 1.5,
-            Self::Shotgun => 14.0,
-            Self::Uzi => 5.0,
-            Self::Ak47 => 3.5,
-            Self::Rpg => 0.7,
-        }
-    }
-
-    fn pellets(self) -> usize {
-        if self == Self::Shotgun {
-            6
-        } else {
-            1
+            Self::Pistol | Self::Mk23 => 2,
+            Self::Shotgun => 26,
+            Self::Uzi | Self::Ak47 => 4,
+            Self::Rpg => 21,
+            Self::Grenade | Self::Grappler | Self::Molotov => 11,
+            Self::Sniper => 41,
         }
     }
 
     fn automatic(self) -> bool {
         matches!(self, Self::Uzi | Self::Ak47)
     }
+
+    /// Degrees the view jumps with each shot.
+    fn recoil(self) -> f32 {
+        match self {
+            Self::Uzi | Self::Ak47 => 0.25,
+            Self::Pistol | Self::Mk23 => 0.5,
+            Self::Shotgun | Self::Rpg | Self::Sniper => 1.8,
+            Self::Grenade | Self::Grappler | Self::Molotov => 0.0,
+        }
+    }
+
+    /// Nothing is heard when something is thrown.
+    fn sound(self) -> Option<Sfx> {
+        Some(match self {
+            Self::Grenade | Self::Molotov => return None,
+            Self::Grappler => Sfx::Grapple,
+            Self::Sniper => Sfx::SniperFire,
+            Self::Pistol => Sfx::PistolFire,
+            Self::Mk23 => Sfx::Mk23Fire,
+            Self::Shotgun => Sfx::ShotgunFire,
+            Self::Uzi => Sfx::UziFire,
+            Self::Ak47 => Sfx::Ak47Fire,
+            Self::Rpg => Sfx::RpgFire,
+        })
+    }
 }
 
 #[derive(Resource)]
-pub(crate) struct WeaponState {
-    selected: Option<WeaponKind>,
-    ammo: [u16; 10],
-    cooldown: f32,
-    shot_counter: u32,
-    notice: Option<(String, f32)>,
+pub struct WeaponState {
+    pub selected: Option<WeaponKind>,
+    ammo: [u16; KINDS],
+    reload: u32,
+    /// Steps the arms still stay up after the last shot.
+    shooting: u32,
+    /// The right mouse button is held with a gun in hand.
+    targeting: bool,
+    /// 1 right after a shot, back to 0 within a few steps.
+    kick: f32,
 }
 
 impl Default for WeaponState {
     fn default() -> Self {
+        let mut ammo = [0; KINDS];
+        // `global.grappler` is 1 from the start, and the hook always returns.
+        ammo[WeaponKind::Grappler.id()] = 1;
         Self {
             selected: None,
-            ammo: [0; 10],
-            cooldown: 0.0,
-            shot_counter: 0,
-            notice: None,
+            ammo,
+            reload: 0,
+            shooting: 0,
+            targeting: false,
+            kick: 0.0,
         }
     }
+}
+
+impl WeaponState {
+    pub fn ammo(&self) -> &[u16] {
+        &self.ammo
+    }
+
+    pub fn restore(&mut self, ammo: &[u16]) {
+        *self = Self::default();
+        for (mine, saved) in self.ammo.iter_mut().zip(ammo) {
+            *mine = (*mine).max(*saved);
+        }
+    }
+
+    /// What a shop hands over.
+    pub fn buy(&mut self, kind: WeaponKind, ammo: u16) {
+        let mine = &mut self.ammo[kind.id()];
+        *mine = mine.saturating_add(ammo);
+    }
+
+    pub fn put_away(&mut self) {
+        self.selected = None;
+        self.targeting = false;
+        self.shooting = 0;
+    }
+
+    /// Looking through the telescope of the rifle.
+    pub fn scoped(&self) -> bool {
+        self.targeting && self.selected == Some(WeaponKind::Sniper)
+    }
+
+    /// The player faces where the camera looks.
+    pub fn aiming(&self) -> bool {
+        self.targeting || self.shooting > 0
+    }
+
+    /// The camera looks over the shoulder.
+    pub fn sighting(&self) -> bool {
+        self.targeting
+    }
+
+    pub fn loaded(&self) -> Option<(WeaponKind, u16)> {
+        self.selected.map(|kind| (kind, self.ammo[kind.id()]))
+    }
+
+    pub fn take(&mut self, kind: WeaponKind) {
+        let ammo = &mut self.ammo[kind.id()];
+        *ammo = ammo.saturating_add(kind.ammo_per_pickup());
+        self.selected = Some(kind);
+    }
+
+    fn has(&self, kind: WeaponKind) -> bool {
+        self.ammo[kind.id()] > 0
+    }
+}
+
+/// Bullets that pass this close make people feel shot at.
+const NEAR_MISS: f32 = 20.0;
+
+/// Somebody pulls a trigger. Room coordinates.
+#[derive(Message, Clone, Copy)]
+pub struct Shot {
+    pub from: Vec3,
+    way: Vec3,
+    speed: f32,
+    range: f32,
+    load: Load,
+    shooter: Option<Entity>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Load {
+    Bullet,
+    Shell,
+    Rocket,
+    /// From the police or a gang; takes this much health.
+    Law(f32),
+}
+
+impl Shot {
+    pub fn by_player(&self) -> bool {
+        self.shooter.is_none()
+    }
+
+    pub fn by_enemy(shooter: Entity, crew: Option<Crew>, muzzle: Vec2, target: Vec3) -> Self {
+        let from = muzzle.extend(23.0);
+        let (speed, damage) = match crew {
+            None | Some(Crew::Cop) => (28.0, 7.0),
+            Some(Crew::Fbi | Crew::Army) => (25.0, 12.0),
+        };
+        Self {
+            from,
+            way: (target - from).normalize_or(Vec3::X),
+            speed,
+            range: 400.0,
+            load: Load::Law(damage),
+            shooter: Some(shooter),
+        }
+    }
+
+    /// Whether the shot goes at somebody who stands there, hit or miss.
+    pub fn threatens(&self, position: Vec2) -> bool {
+        let way = self.way.truncate().normalize_or_zero();
+        let offset = position - self.from.truncate();
+        (0.0..self.range).contains(&offset.dot(way)) && offset.perp_dot(way).abs() < NEAR_MISS
+    }
+
+    fn sound(&self) -> Sfx {
+        match self.load {
+            Load::Law(damage) if damage < 10.0 => Sfx::PistolFire,
+            Load::Law(_) if self.shooter.is_some() => Sfx::ShotgunFire,
+            _ => Sfx::Ak47Fire,
+        }
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct Bullet {
+    shot: Shot,
+    at: Vec3,
+    flown: f32,
 }
 
 #[derive(Component)]
 pub(crate) struct WeaponPickup {
     kind: WeaponKind,
-    phase: f32,
-    base_height: f32,
+    turn: f32,
 }
 
+/// A gun, or the hand that grips it, hanging from the right arm.
 #[derive(Component)]
-pub(crate) struct HeldWeapon(WeaponKind);
+pub(crate) struct HandGun(Option<WeaponKind>);
 
+/// Upper body and gun of an aiming stance.
 #[derive(Component)]
-pub(crate) struct WeaponHud;
+pub(crate) struct Stance(WeaponKind);
 
-const PICKUPS: &[(&str, WeaponKind)] = &[
-    ("pick_gun", WeaponKind::Pistol),
-    ("pick_mk23gun", WeaponKind::Mk23),
-    ("pick_shotgun", WeaponKind::Shotgun),
-    ("pick_uzi", WeaponKind::Uzi),
-    ("pick_ak47", WeaponKind::Ak47),
-    ("pick_ak47_2", WeaponKind::Ak47),
-    ("pick_rpg", WeaponKind::Rpg),
-];
-
-pub(crate) fn setup_weapons(
-    mut commands: Commands,
-    cache: Res<ModelCache>,
-    asset_server: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    weapon_socket: Query<Entity, With<PlayerWeaponSocket>>,
-) {
-    let mut models = Vec::new();
-    for kind in WeaponKind::ALL {
-        let Some(mesh) = build_weapon_mesh(&cache, &mut meshes, kind) else {
-            warn!("missing weapon model {}", kind.model());
-            continue;
-        };
-        let image = asset_server.load(format!(
-            "textures/s_tex_weapons_{}.png",
-            kind.texture_frame()
-        ));
-        let material = materials.add(StandardMaterial {
-            base_color_texture: Some(image),
-            unlit: true,
-            cull_mode: None,
-            alpha_mode: AlphaMode::Mask(0.25),
-            perceptual_roughness: 1.0,
-            ..default()
-        });
-        models.push((kind, mesh, material));
-    }
-
-    if let Ok(socket) = weapon_socket.single() {
-        commands.entity(socket).with_children(|children| {
-            for (kind, mesh, material) in &models {
-                children.spawn((
-                    HeldWeapon(*kind),
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation(gm_to_bevy([-0.04, 0.81, 0.05])),
-                    Visibility::Hidden,
-                ));
-            }
-        });
-    }
-
-    let room = include_str!("../assets/room399.tsv");
-    for (index, line) in room.lines().enumerate() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 3 {
-            continue;
-        }
-        let Some((_, kind)) = PICKUPS.iter().find(|(name, _)| *name == fields[0]) else {
-            continue;
-        };
-        let Some((_, mesh, material)) = models.iter().find(|(model_kind, _, _)| model_kind == kind)
-        else {
-            continue;
-        };
-        let x = fields[1].parse::<f32>().unwrap_or(0.0);
-        let y = fields[2].parse::<f32>().unwrap_or(0.0);
-        commands
-            .spawn((
-                WeaponPickup {
-                    kind: *kind,
-                    phase: index as f32 * 0.91,
-                    base_height: 9.0,
-                },
-                Transform::from_translation(gm_to_bevy([x, y, 0.0])),
-                Visibility::default(),
-            ))
-            .with_children(|children| {
-                children.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation(gm_to_bevy([0.0, 0.0, 1.0])),
-                ));
-            });
-    }
-
-    commands.spawn((
-        WeaponHud,
-        Text::new("WEAPON: NONE  |  1-4, 8-9 SELECT  |  WHEEL SWITCH  |  LMB FIRE"),
-        TextFont {
-            font_size: FontSize::Px(15.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.93, 0.88, 0.72)),
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(20.0),
-            top: Val::Px(20.0),
-            ..default()
-        },
-        ZIndex(10),
-    ));
+pub(crate) fn setup_weapons(mut commands: Commands, mut library: Library, body: Res<PlayerBody>) {
     commands.insert_resource(WeaponState::default());
+    let forearm = [SCALE, SCALE, 5.6];
+    if let Some(hand) = body.sockets.hand {
+        commands.spawn((
+            HandGun(None),
+            Mesh3d(library.part("rlowarmgun", forearm, [-0.04, 0.81, 0.06])),
+            MeshMaterial3d(library.solid("s_tex_plbody_0")),
+            Transform::default(),
+            Visibility::Hidden,
+            ChildOf(hand),
+        ));
+        for kind in WeaponKind::ALL.into_iter().filter(|kind| !kind.two_handed()) {
+            commands.spawn((
+                HandGun(Some(kind)),
+                Mesh3d(library.part(kind.model(), forearm, [-0.04, kind.grip(), 0.05])),
+                MeshMaterial3d(library.solid(kind.texture())),
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(hand),
+            ));
+        }
+    }
+    for kind in WeaponKind::ALL {
+        let stance = commands
+            .spawn((
+                Stance(kind),
+                Stepped::new(Transform::default()),
+                ChildOf(body.sockets.body),
+            ))
+            .insert(Visibility::Hidden)
+            .id();
+        let shapes = kind
+            .aiming_body()
+            .iter()
+            .map(|model| (*model, "s_tex_plbody_0"))
+            .chain([(kind.aimed_model(), kind.texture())]);
+        for (model, texture) in shapes {
+            commands.spawn((
+                Mesh3d(library.part(model, [SCALE; 3], [0.1, 0.0, 0.0])),
+                MeshMaterial3d(library.solid(texture)),
+                Transform::default(),
+                ChildOf(stance),
+            ));
+        }
+    }
+
+    for (name, x, y) in room_objects(include_str!("../assets/room399.tsv")) {
+        let kind = match name {
+            "pick_gun" => WeaponKind::Pistol,
+            "pick_mk23gun" => WeaponKind::Mk23,
+            "pick_shotgun" => WeaponKind::Shotgun,
+            "pick_uzi" => WeaponKind::Uzi,
+            "pick_ak47" | "pick_ak47_2" => WeaponKind::Ak47,
+            "pick_rpg" => WeaponKind::Rpg,
+            "pick_grenade" => WeaponKind::Grenade,
+            _ => continue,
+        };
+        spawn_pickup(&mut commands, &mut library, kind, Vec2::new(x, y));
+    }
 }
 
-fn build_weapon_mesh(
-    cache: &ModelCache,
-    meshes: &mut Assets<Mesh>,
-    kind: WeaponKind,
-) -> Option<Handle<Mesh>> {
-    let part = Part {
-        model: kind.model(),
-        scale: [6.4, 6.4, 6.4],
-        translation: [0.0, 0.0, 1.0],
-        rot_y: if kind == WeaponKind::Rpg { 0.0 } else { 90.0 },
-    };
-    build_parts_mesh(cache, &[part]).map(|mesh| meshes.add(mesh))
+pub fn spawn_pickup(commands: &mut Commands, library: &mut Library, kind: WeaponKind, at: Vec2) {
+    let start = Transform::from_translation(gm_to_bevy([at.x, at.y, 10.0]));
+    // Guns hang upright in their models; lay them on their side.
+    let lie = if kind == WeaponKind::Rpg { 0.0 } else { 90f32 };
+    let turn = Quat::from_rotation_z(lie.to_radians());
+    let middle = library.middle(kind.model()) * SCALE;
+    commands
+        .spawn((WeaponPickup { kind, turn: 0.0 }, Stepped::new(start), start))
+        .with_child((
+            Mesh3d(library.part(kind.model(), [SCALE; 3], [0.0; 3])),
+            MeshMaterial3d(library.solid(kind.texture())),
+            Transform::from_translation(-(turn * middle)).with_rotation(turn),
+        ));
 }
 
-pub(crate) fn update_weapons(
+pub(crate) fn collect_weapons(
     mut commands: Commands,
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut wheel: MessageReader<MouseWheel>,
-    player: Res<PlayerState>,
+    audio: Res<GameAudio>,
+    crime: Res<Crime>,
     driving: Res<DrivingState>,
-    collision: Res<CollisionWorld>,
-    sounds: Res<GameSounds>,
+    player: Res<PlayerState>,
     mut state: ResMut<WeaponState>,
-    mut pickups: Query<(Entity, &Transform, &mut WeaponPickup)>,
-    targets: Query<(Entity, &Transform), With<Pedestrian>>,
-    mut target_states: Query<&mut Pedestrian>,
-    mut hud: Query<&mut Text, With<WeaponHud>>,
+    mut pickups: Query<(Entity, &mut WeaponPickup, &mut Stepped)>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.05);
-    state.cooldown = (state.cooldown - dt).max(0.0);
-    let wheel_steps: i32 = wheel.read().map(|event| event.y.round() as i32).sum();
-    if let Some((_, remaining)) = &mut state.notice {
-        *remaining = (*remaining - dt).max(0.0);
-        if *remaining == 0.0 {
-            state.notice = None;
+    for (entity, mut pickup, mut stepped) in &mut pickups {
+        pickup.turn += 4.0;
+        let mut to = *stepped.target();
+        to.rotation = Quat::from_rotation_y(pickup.turn.to_radians());
+        stepped.set(to);
+        let spot = Vec2::new(to.translation.x, to.translation.z);
+        let close = spot.distance(player.position()) <= PICKUP_REACH;
+        if close && driving.active.is_none() && crime.alive() {
+            state.take(pickup.kind);
+            audio.play(Sfx::WeaponPickup);
+            commands.entity(entity).despawn();
         }
     }
+}
 
-    if driving.active.is_none() {
-        for (entity, transform, mut pickup) in &mut pickups {
-            let pickup_pos = Vec2::new(transform.translation.x, transform.translation.z);
-            if pickup_pos.distance(Vec2::new(player.x, player.y)) <= 28.0 {
-                let id = pickup.kind.id();
-                state.ammo[id] = state.ammo[id].saturating_add(pickup.kind.ammo_per_pickup());
-                state.selected = Some(pickup.kind);
-                state.notice = None;
-                play_sound(&mut commands, sounds.weapon_pickup.clone(), 0.8);
-                commands.entity(entity).despawn();
-                pickup.phase = -1.0;
-            }
+/// Number keys and the mouse wheel choose a gun; 0 puts it away.
+pub(crate) fn choose_weapon(
+    doing: Res<Doing>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut state: ResMut<WeaponState>,
+) {
+    let turned: f32 = wheel.read().map(|event| event.y).sum();
+    if doing.just_pressed(Action::PutAway) {
+        state.selected = None;
+    }
+    for kind in WeaponKind::ALL {
+        if doing.just_pressed(kind.action()) && state.has(kind) {
+            state.selected = Some(kind);
         }
-
-        for kind in WeaponKind::ALL {
-            let key = match kind {
-                WeaponKind::Pistol => KeyCode::Digit1,
-                WeaponKind::Mk23 => KeyCode::Digit2,
-                WeaponKind::Shotgun => KeyCode::Digit3,
-                WeaponKind::Uzi => KeyCode::Digit4,
-                WeaponKind::Ak47 => KeyCode::Digit8,
-                WeaponKind::Rpg => KeyCode::Digit9,
-            };
-            let numpad = match kind {
-                WeaponKind::Pistol => KeyCode::Numpad1,
-                WeaponKind::Mk23 => KeyCode::Numpad2,
-                WeaponKind::Shotgun => KeyCode::Numpad3,
-                WeaponKind::Uzi => KeyCode::Numpad4,
-                WeaponKind::Ak47 => KeyCode::Numpad8,
-                WeaponKind::Rpg => KeyCode::Numpad9,
-            };
-            if keys.just_pressed(key) || keys.just_pressed(numpad) {
-                state.selected = Some(kind);
-                state.notice = (state.ammo[kind.id()] == 0)
-                    .then(|| (format!("{}: NO AMMO", kind.name()), 1.4));
-            }
-        }
-
-        if wheel_steps != 0 {
-            let owned: Vec<WeaponKind> = WeaponKind::ALL
+    }
+    if turned == 0.0 {
+        return;
+    }
+    // The empty hand is one of the choices.
+    let choices: Vec<Option<WeaponKind>> = std::iter::once(None)
+        .chain(
+            WeaponKind::ALL
                 .into_iter()
-                .filter(|kind| state.ammo[kind.id()] > 0)
-                .collect();
-            if !owned.is_empty() {
-                let current = state
-                    .selected
-                    .and_then(|selected| owned.iter().position(|kind| *kind == selected));
-                let start = current.unwrap_or(if wheel_steps > 0 { 0 } else { owned.len() - 1 });
-                let direction = if wheel_steps > 0 { -1 } else { 1 };
-                let next = (start as i32 + direction * wheel_steps.abs())
-                    .rem_euclid(owned.len() as i32) as usize;
-                state.selected = Some(owned[next]);
-                state.notice = None;
-            }
-        }
+                .filter(|kind| state.has(*kind))
+                .map(Some),
+        )
+        .collect();
+    let current = choices
+        .iter()
+        .position(|choice| *choice == state.selected)
+        .unwrap_or(0) as i32;
+    let next = (current - turned.signum() as i32).rem_euclid(choices.len() as i32);
+    state.selected = choices[next as usize];
+}
 
-        if let Some(kind) = state.selected {
-            let firing = if kind.automatic() {
-                mouse.pressed(MouseButton::Left)
-            } else {
-                mouse.just_pressed(MouseButton::Left)
-            };
-            if firing && state.ammo[kind.id()] == 0 {
-                state.notice = Some(("OUT OF AMMO".to_string(), 1.2));
-            } else if firing && state.cooldown <= 0.0 {
-                fire_weapon(
-                    kind,
-                    &player,
-                    &collision,
-                    &mut state,
-                    &targets,
-                    &mut target_states,
-                    &mut commands,
-                    &sounds,
-                );
-            }
-        }
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn use_weapon(
+    mut presses: ResMut<Presses>,
+    doing: Res<Doing>,
+    audio: Res<GameAudio>,
+    collision: Res<CollisionWorld>,
+    crime: Res<Crime>,
+    driving: Res<DrivingState>,
+    mut player: ResMut<PlayerState>,
+    mut camera: ResMut<CameraRig>,
+    mut state: ResMut<WeaponState>,
+    mut shots: MessageWriter<Shot>,
+    mut throws: MessageWriter<Throw>,
+    mut grapple: ResMut<Grapple>,
+    mut effects: MessageWriter<Effect>,
+    peds: Query<&Ped>,
+    vehicles: Query<&Vehicle>,
+) {
+    // A click lets go of the rope; the fire engine sprays with the same button.
+    if grapple.towing() {
+        state.put_away();
+        return;
+    }
+    if driving.active.is_some() {
+        state.targeting = false;
+        state.shooting = 0;
+        return;
+    }
+    let clicked = std::mem::take(&mut presses.fire);
+    state.reload = state.reload.saturating_sub(1);
+    state.shooting = state.shooting.saturating_sub(1);
+    state.kick = (state.kick - 0.25).max(0.0);
+    let ready = driving.active.is_none() && crime.alive();
+    let Some(kind) = state.selected.filter(|_| ready) else {
+        state.targeting = false;
+        state.shooting = 0;
+        return;
+    };
+    state.targeting = doing.pressed(Action::Aim);
+    let trigger = clicked || kind.automatic() && doing.pressed(Action::Fire);
+    if !trigger || state.reload > 0 {
+        return;
+    }
+    if !state.has(kind) {
+        state.selected = None;
+        return;
     }
 
-    if let Ok(mut text) = hud.single_mut() {
-        let status = state.selected.map_or_else(
-            || "WEAPON: NONE".to_string(),
-            |kind| format!("WEAPON: {}  AMMO: {}", kind.name(), state.ammo[kind.id()]),
-        );
-        let notice = state
-            .notice
-            .as_ref()
-            .map_or_else(String::new, |(text, _)| format!("  |  {text}"));
-        *text = Text::new(format!(
-            "{status}{notice}\n1-4, 8-9 SELECT  |  WHEEL SWITCH  |  LMB FIRE"
+    state.reload = kind.reload_steps();
+    state.shooting = SHOOTING_STEPS;
+    state.kick = 1.0;
+    player.dir = camera.yaw;
+    let from = muzzle(&player, camera.yaw, kind);
+    let target = aim_point(&player, &camera, &collision, &peds, &vehicles);
+    camera.kick(kind.recoil());
+    if let Some(sound) = kind.sound() {
+        audio.play(sound);
+    }
+    let way = (target - from).normalize_or(direction_vector(camera.yaw).extend(0.0));
+    match kind {
+        WeaponKind::Grappler => {
+            grapple.fire(from, way);
+            return;
+        }
+        WeaponKind::Grenade | WeaponKind::Molotov => {
+            state.ammo[kind.id()] -= 1;
+            throws.write(Throw {
+                from,
+                direction: camera.yaw,
+                pitch: camera.pitch,
+                burns: kind == WeaponKind::Molotov,
+            });
+            return;
+        }
+        _ => {}
+    }
+    effects.write(Effect::Muzzle {
+        at: from.truncate(),
+        z: from.z,
+    });
+    let (load, speed, range) = match kind {
+        WeaponKind::Sniper => (Load::Shell, 90.0, 2600.0),
+        WeaponKind::Shotgun => (Load::Shell, 54.0, 450.0),
+        WeaponKind::Rpg => (Load::Rocket, 28.0, 1400.0),
+        _ => (Load::Bullet, 54.0, 999.0),
+    };
+    // The AK fires two at a time.
+    let count = if kind == WeaponKind::Ak47 { 2 } else { 1 };
+    for number in 0..count {
+        if !state.has(kind) {
+            break;
+        }
+        state.ammo[kind.id()] -= 1;
+        let side = direction_vector(camera.yaw - 90.0).extend(0.0) * number as f32 * 1.5;
+        shots.write(Shot {
+            from: from + side,
+            way,
+            speed,
+            range,
+            load,
+            shooter: None,
+        });
+    }
+}
+
+fn muzzle(player: &PlayerState, yaw: f32, kind: WeaponKind) -> Vec3 {
+    let tip = kind.muzzle() * SCALE;
+    let flat = player.position()
+        + direction_vector(yaw) * tip.x
+        + direction_vector(yaw - 90.0) * tip.y;
+    flat.extend(player.z + BODY_HEIGHT + STANDING_WAIST + tip.z)
+}
+
+/// What the middle of the screen points at.
+fn aim_point(
+    player: &PlayerState,
+    camera: &CameraRig,
+    world: &CollisionWorld,
+    peds: &Query<&Ped>,
+    vehicles: &Query<&Vehicle>,
+) -> Vec3 {
+    let at = player.position().extend(player.z);
+    let (eye, way) = camera.sight(at);
+    // Ignore everything between the eye and the player.
+    let mut along = (at - eye).dot(way).max(0.0) + 24.0;
+    let reach = if camera.scoped { 2600.0 } else { 1100.0 };
+    while along < reach {
+        let point = eye + way * along;
+        let flat = point.truncate();
+        let hit = point.z < 0.0
+            || world.blocked(flat.x, flat.y) && point.z < world.height_at(flat)
+            || peds.iter().any(|ped| ped.covers(flat, point.z))
+            || point.z < 30.0 && vehicles.iter().any(|vehicle| vehicle.covers(flat, 0.0));
+        if hit {
+            return point;
+        }
+        along += 5.0;
+    }
+    eye + way * along
+}
+
+pub(crate) fn launch_bullets(
+    mut commands: Commands,
+    mut library: Library,
+    audio: Res<GameAudio>,
+    player: Res<PlayerState>,
+    mut effects: MessageWriter<Effect>,
+    mut shots: MessageReader<Shot>,
+) {
+    for shot in shots.read() {
+        if !shot.by_player() {
+            let distance = shot.from.truncate().distance(player.position());
+            audio.play_at(shot.sound(), distance);
+            effects.write(Effect::Muzzle {
+                at: shot.from.truncate(),
+                z: shot.from.z,
+            });
+        }
+        let start = flying(shot.from, shot.way);
+        let rocket = shot.load == Load::Rocket;
+        let shape = if rocket { [12.0, 2.0, 2.0] } else { [14.0, 0.35, 0.35] };
+        commands.spawn((
+            Bullet {
+                shot: *shot,
+                at: shot.from,
+                flown: 0.0,
+            },
+            Mesh3d(library.block(shape)),
+            MeshMaterial3d(if rocket {
+                library.solid("s_tex_weapons_8")
+            } else {
+                library.glowing("s_sprite14_0")
+            }),
+            Stepped::new(start),
+            start,
         ));
     }
 }
 
-fn fire_weapon(
-    kind: WeaponKind,
-    player: &PlayerState,
-    collision: &CollisionWorld,
-    state: &mut WeaponState,
-    targets: &Query<(Entity, &Transform), With<Pedestrian>>,
-    target_states: &mut Query<&mut Pedestrian>,
-    commands: &mut Commands,
-    sounds: &GameSounds,
-) {
-    state.cooldown = kind.fire_interval();
-    state.ammo[kind.id()] -= 1;
-    state.shot_counter = state.shot_counter.wrapping_add(1);
-
-    let sound = match kind {
-        WeaponKind::Shotgun => sounds.shotgun_fire.clone(),
-        WeaponKind::Ak47 | WeaponKind::Uzi => sounds.rifle_fire.clone(),
-        _ => sounds.pistol_fire.clone(),
-    };
-    play_sound(commands, sound, 0.72);
-
-    let origin = Vec2::new(player.x, player.y);
-    let base_angle = player.dir.to_radians();
-    let pellets = kind.pellets();
-    for pellet in 0..pellets {
-        let spread_sample =
-            ((state.shot_counter.wrapping_mul(37) + pellet as u32 * 67) % 1001) as f32 / 1000.0
-                - 0.5;
-        let angle = base_angle + spread_sample * kind.spread_degrees().to_radians();
-        let direction = Vec2::new(angle.cos(), -angle.sin());
-        let Some((target, distance)) =
-            nearest_target(origin, direction, kind.range(), collision, targets)
-        else {
-            continue;
-        };
-        let force = match kind {
-            WeaponKind::Shotgun | WeaponKind::Rpg => 34.0,
-            _ => 18.0,
-        };
-        let distance_falloff = if kind == WeaponKind::Shotgun {
-            (1.0 - distance / kind.range() * 0.55).max(0.45)
-        } else {
-            1.0
-        };
-        if let Ok(mut pedestrian) = target_states.get_mut(target) {
-            let _ = pedestrian.apply_weapon_hit(direction, kind.damage() * distance_falloff, force);
-        }
-    }
+fn flying(at: Vec3, way: Vec3) -> Transform {
+    Transform::from_translation(gm_to_bevy(at.to_array())).with_rotation(Quat::from_rotation_arc(
+        Vec3::X,
+        gm_to_bevy(way.to_array()).normalize_or(Vec3::X),
+    ))
 }
 
-fn nearest_target(
-    origin: Vec2,
-    direction: Vec2,
-    range: f32,
-    collision: &CollisionWorld,
-    targets: &Query<(Entity, &Transform), With<Pedestrian>>,
-) -> Option<(Entity, f32)> {
-    let mut nearest: Option<(Entity, f32)> = None;
-    for (entity, transform) in targets.iter() {
-        let position = Vec2::new(transform.translation.x, transform.translation.z);
-        let relative = position - origin;
-        let along = relative.dot(direction);
-        let across = relative.perp_dot(direction).abs();
-        if !(12.0..=range).contains(&along) || across > 10.0 {
-            continue;
-        }
-        if nearest.is_some_and(|(_, best)| best <= along) {
-            continue;
-        }
-        let mut blocked = false;
-        let mut distance = 24.0;
-        while distance < along {
-            let point = origin + direction * distance;
-            if collision.blocked(point.x, point.y) {
-                blocked = true;
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fly_bullets(
+    mut commands: Commands,
+    audio: Res<GameAudio>,
+    collision: Res<CollisionWorld>,
+    driving: Res<DrivingState>,
+    player: Res<PlayerState>,
+    mut crime: ResMut<Crime>,
+    mut harm: MessageWriter<Harm>,
+    mut effects: MessageWriter<Effect>,
+    mut leavers: MessageWriter<NewPed>,
+    mut bullets: Query<(Entity, &mut Bullet, &mut Stepped)>,
+    peds: Query<(Entity, &Ped)>,
+    mut actors: Query<&mut Actor>,
+    mut vehicles: Query<(Entity, &mut Vehicle)>,
+) {
+    for (entity, mut bullet, mut stepped) in &mut bullets {
+        let shot = bullet.shot;
+        let by_player = shot.by_player();
+        let rocket = shot.load == Load::Rocket;
+        let pieces = (shot.speed / 4.0).ceil();
+        let mut spent = false;
+        for _ in 0..pieces as u32 {
+            bullet.at += shot.way * shot.speed / pieces;
+            let (flat, z) = (bullet.at.truncate(), bullet.at.z);
+
+            if let Some(mut actor) = actors.iter_mut().find(|actor| actor.covers(flat, z)) {
+                spent = true;
+                actor.harm();
+                effects.write(Effect::Blood { at: flat, z });
+            }
+            if by_player && !spent {
+                if let Some((target, _)) = peds.iter().find(|(_, ped)| ped.covers(flat, z)) {
+                    spent = true;
+                    if !rocket {
+                        let (cause, push) = match shot.load {
+                            Load::Shell => (Cause::Shotgun, 4.0),
+                            _ => (Cause::Bullet, 0.0),
+                        };
+                        harm.write(Harm {
+                            target,
+                            cause,
+                            push: shot.way.truncate().normalize_or_zero() * push,
+                            by_player,
+                        });
+                    }
+                }
+            } else if driving.active.is_none()
+                && flat.distance(player.position()) < 7.0
+                && (player.z..player.z + 36.0).contains(&z)
+            {
+                spent = true;
+                if let Load::Law(damage) = shot.load {
+                    crime.hurt(damage);
+                    effects.write(Effect::Blood { at: flat, z });
+                }
+            }
+
+            let struck = vehicles
+                .iter_mut()
+                .find(|(_, vehicle)| z < 30.0 && vehicle.covers(flat, 0.0));
+            if let Some((_, mut vehicle)) = struck.filter(|_| !spent) {
+                spent = true;
+                vehicle.hit_by_player |= by_player;
+                vehicle.health -= match shot.load {
+                    Load::Rocket => vehicle.health,
+                    Load::Shell => 10.0,
+                    // Officers do not shoot their own cars to pieces.
+                    Load::Law(_) if !vehicle.driven_by_player() => 0.0,
+                    _ => 4.0,
+                };
+                audio.play_at(Sfx::BulletInCar, flat.distance(player.position()));
+                // Now and then the driver has had enough.
+                let flees = by_player && rand::random::<f32>() < 1.0 / 6.0;
+                if flees && matches!(vehicle.driver, Driver::Autopilot(_)) {
+                    let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
+                    leavers.write(NewPed::driver_of(vehicle.spec, spot));
+                    vehicle.driver = Driver::Nobody;
+                }
+            }
+            let wall = collision.blocked(flat.x, flat.y) && z < collision.height_at(flat);
+            if !spent && (z < 0.0 || wall) {
+                spent = true;
+                if !rocket {
+                    effects.write(Effect::Smoke {
+                        at: flat - shot.way.truncate() * 3.0,
+                        z: z.max(1.0),
+                        size: 2.0,
+                    });
+                }
+            }
+            if spent {
                 break;
             }
-            distance += 24.0;
         }
-        if !blocked {
-            nearest = Some((entity, along));
+        bullet.flown += shot.speed;
+        if spent && rocket {
+            effects.write(Effect::Explosion {
+                at: bullet.at.truncate(),
+                by_player,
+            });
         }
-    }
-    nearest
-}
-
-pub(crate) fn update_held_weapons(
-    state: Res<WeaponState>,
-    driving: Res<DrivingState>,
-    mut weapons: Query<(&HeldWeapon, &mut Visibility)>,
-) {
-    for (weapon, mut visibility) in &mut weapons {
-        *visibility = if driving.active.is_none() && state.selected == Some(weapon.0) {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-    }
-}
-
-pub(crate) fn animate_pickups(
-    time: Res<Time>,
-    mut pickups: Query<(&mut Transform, &mut WeaponPickup)>,
-) {
-    let dt = time.delta_secs().clamp(0.0, 0.05);
-    for (mut transform, mut pickup) in &mut pickups {
-        if pickup.phase < 0.0 {
+        if spent || bullet.flown > shot.range {
+            commands.entity(entity).despawn();
             continue;
         }
-        pickup.phase += dt * 1.3;
-        transform.translation.y = pickup.base_height + pickup.phase.sin() * 2.0;
-        transform.rotation = Quat::from_rotation_y(pickup.phase * 0.75);
+        if rocket {
+            effects.write(Effect::Smoke {
+                at: bullet.at.truncate() - shot.way.truncate() * 14.0,
+                z: bullet.at.z,
+                size: 6.0,
+            });
+        }
+        stepped.set(flying(bullet.at, shot.way));
+    }
+}
+
+/// Arms, hands and guns of the player.
+pub(crate) fn hold_weapon(
+    state: Res<WeaponState>,
+    crime: Res<Crime>,
+    driving: Res<DrivingState>,
+    body: Res<PlayerBody>,
+    camera: Res<CameraRig>,
+    mut parts: Query<(&BodyPart, &mut Visibility), (Without<HandGun>, Without<Stance>)>,
+    mut guns: Query<(&HandGun, &mut Visibility), Without<Stance>>,
+    mut stances: Query<(&Stance, &mut Visibility, &mut Stepped), Without<HandGun>>,
+    mut head: Query<&mut Stepped, (With<Head>, Without<Stance>)>,
+) {
+    let mut head_at = Transform::default();
+    let show = |visible| {
+        if visible {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
+    let held = state
+        .selected
+        .filter(|_| driving.active.is_none() && crime.alive());
+    let raised = held.filter(|kind| kind.two_handed() || state.aiming());
+    for (part, mut visibility) in &mut parts {
+        if part.owner == body.root {
+            let replaced = raised.is_some() || part.gun_hand && held.is_some();
+            visibility.set_if_neq(show(!replaced));
+        }
+    }
+    for (gun, mut visibility) in &mut guns {
+        let in_hand = held.is_some() && raised.is_none();
+        let shown = in_hand && (gun.0.is_none() || gun.0 == held);
+        visibility.set_if_neq(show(shown));
+    }
+    for (stance, mut visibility, mut stepped) in &mut stances {
+        visibility.set_if_neq(show(raised == Some(stance.0)));
+        // Long guns are held a little across the body.
+        let across = match stance.0 {
+            WeaponKind::Shotgun | WeaponKind::Ak47 => -5f32,
+            _ => 0.0,
+        };
+        let up = if state.aiming() {
+            camera.pitch.clamp(-30.0, 35.0) * 0.7
+        } else {
+            0.0
+        };
+        let up = up + state.kick * 5.0;
+        let at = Transform::from_xyz(-state.kick * 1.2, 0.0, 0.0).with_rotation(
+            Quat::from_rotation_y(across.to_radians()) * Quat::from_rotation_z(up.to_radians()),
+        );
+        stepped.set(at);
+        if raised == Some(stance.0) {
+            head_at = at * stance.0.aiming_head();
+        }
+    }
+    // Hats and glasses stay on the head that is shown.
+    if let Ok(mut head) = head.single_mut() {
+        head.set(head_at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_gun_can_be_held_and_aimed() {
+        let cache = crate::modelfmt::load_model_cache();
+        for kind in WeaponKind::ALL {
+            let models = [kind.model(), kind.aimed_model(), "rlowarmgun"];
+            for model in models.iter().chain(kind.aiming_body()) {
+                assert!(cache.models.contains_key(*model), "{kind:?}: {model}");
+            }
+            // The flash belongs at the end of the barrel.
+            let gun = &cache.models[kind.aimed_model()];
+            let front = gun.verts.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
+            assert!((kind.muzzle().x - front).abs() < 0.4, "{kind:?}: {front}");
+        }
+    }
+
+    #[test]
+    fn picking_up_a_gun_loads_and_draws_it() {
+        let mut state = WeaponState::default();
+        assert!(state.loaded().is_none() && !state.aiming());
+        state.take(WeaponKind::Uzi);
+        state.take(WeaponKind::Uzi);
+        assert_eq!(state.loaded(), Some((WeaponKind::Uzi, 160)));
+        assert!(!state.has(WeaponKind::Pistol));
+    }
+
+    #[test]
+    fn police_bullets_fly_at_the_player() {
+        let target = Vec3::new(100.0, 50.0, 20.0);
+        let shot = Shot::by_enemy(Entity::PLACEHOLDER, Some(Crew::Cop), Vec2::ZERO, target);
+        let steps = (target - shot.from).length();
+        assert!((shot.from + shot.way * steps).distance(target) < 0.01);
+        assert!(!shot.by_player());
     }
 }

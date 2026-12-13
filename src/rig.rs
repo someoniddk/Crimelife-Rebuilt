@@ -1,0 +1,363 @@
+//! The walking figure that the player and everybody else in town share.
+//!
+//! The original draws each limb from its own chain of transforms; the joints
+//! here are the same chains. `Pose::rot` holds its `rot1` to `rot9`.
+
+use bevy::prelude::*;
+
+use crate::modelfmt::gm_to_bevy;
+use crate::steps::Stepped;
+
+pub const RIGHT_THIGH: usize = 0;
+pub const RIGHT_SHIN: usize = 1;
+pub const LEFT_THIGH: usize = 2;
+pub const LEFT_SHIN: usize = 3;
+pub const RIGHT_ARM: usize = 4;
+pub const RIGHT_FOREARM: usize = 5;
+pub const LEFT_ARM: usize = 6;
+pub const LEFT_FOREARM: usize = 7;
+pub const LEAN: usize = 8;
+
+const LIMB_LENGTH: f32 = 7.0;
+const SHOULDER_HEIGHT: f32 = 10.0;
+pub const STANDING_WAIST: f32 = 14.0;
+pub const BODY_HEIGHT: f32 = 3.8;
+const HIP_HEIGHT: f32 = 1.0;
+const ARM_HEIGHT: f32 = 1.2;
+const FOREARM_HEIGHT: f32 = 2.0;
+
+/// Joint angles over one walk cycle: `sin(phase) * swing + rest`.
+pub struct Stride {
+    swing: [f32; 8],
+    rest: [f32; 8],
+}
+
+pub const PLAYER_WALK: Stride = Stride {
+    swing: [20.0, 20.0, -20.0, -20.0, -25.0, -10.0, 25.0, 10.0],
+    rest: [5.0, -20.0, 5.0, -20.0, 0.0, 20.0, 0.0, 20.0],
+};
+pub const PLAYER_RUN: Stride = Stride {
+    swing: [50.0, 40.0, -50.0, -40.0, -40.0, -25.0, 40.0, 25.0],
+    rest: [0.0, -38.0, 0.0, -38.0, 0.0, 25.0, 0.0, 25.0],
+};
+pub const PED_WALK: Stride = Stride {
+    swing: [20.0, -20.0, -20.0, 20.0, 25.0, -10.0, -25.0, 10.0],
+    rest: [5.0, -20.0, 5.0, -20.0, 0.0, 20.0, 0.0, 20.0],
+};
+pub const PED_RUN: Stride = Stride {
+    swing: [50.0, -40.0, -50.0, 40.0, 38.0, -10.0, -38.0, 10.0],
+    rest: [0.0, -40.0, 0.0, -40.0, 0.0, 40.0, 0.0, 40.0],
+};
+
+#[derive(Component)]
+pub struct Pose {
+    pub rot: [f32; 9],
+    pub goal: [f32; 9],
+    /// Furthest a joint turns in one step, `max_change`.
+    pub max_change: f32,
+    /// Furthest the waist moves in one step.
+    pub waist_change: f32,
+    pub waist: f32,
+    pub phase: f32,
+    /// Running legs of the player are spread by this many degrees.
+    pub leg_spread: f32,
+    /// The player's forearms turn inwards while leaning.
+    pub forearm_roll: f32,
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self {
+            rot: [0.0; 9],
+            goal: [0.0; 9],
+            max_change: 5.0,
+            waist_change: 1.0,
+            waist: STANDING_WAIST,
+            phase: 0.0,
+            leg_spread: 0.0,
+            forearm_roll: 0.0,
+        }
+    }
+}
+
+pub fn approach(current: f32, goal: f32, most: f32) -> f32 {
+    current + (goal - current).clamp(-most, most)
+}
+
+impl Pose {
+    pub fn stand(&mut self) {
+        self.phase = 0.0;
+        self.goal = [0.0; 9];
+    }
+
+    pub fn stride(&mut self, stride: &Stride, advance: f32, lean: f32) {
+        self.phase += advance;
+        let sin = self.phase.sin();
+        for joint in 0..8 {
+            self.goal[joint] = sin * stride.swing[joint] + stride.rest[joint];
+        }
+        self.goal[LEAN] = lean;
+    }
+
+    /// Ease every joint towards its goal and stand on the lower foot.
+    pub fn step(&mut self) {
+        for joint in 0..9 {
+            let most = if joint == LEAN {
+                self.max_change / 2.0
+            } else {
+                self.max_change
+            };
+            self.rot[joint] = approach(self.rot[joint], self.goal[joint], most);
+        }
+        let leg = |thigh: f32, shin: f32| {
+            (thigh.to_radians().cos() + (thigh + shin).to_radians().cos()) * LIMB_LENGTH
+        };
+        let standing = leg(self.rot[RIGHT_THIGH], self.rot[RIGHT_SHIN])
+            .max(leg(self.rot[LEFT_THIGH], self.rot[LEFT_SHIN]));
+        self.waist = approach(self.waist, standing, self.waist_change);
+    }
+}
+
+#[derive(Component)]
+pub struct Joint {
+    owner: Entity,
+    kind: JointKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JointKind {
+    /// Torso and pelvis.
+    Body,
+    ArmBase,
+    ForearmBase,
+    Shoulder(usize),
+    Elbow(usize),
+    /// Spread of the right (1) or left (-1) leg.
+    Hip(i8),
+    Thigh(usize),
+    Knee(usize),
+}
+
+impl JointKind {
+    fn place(self, pose: &Pose) -> Transform {
+        // GameMaker's `rotation_y` is Bevy's z axis; see `world.rs`.
+        let swing = |degrees: f32| Quat::from_rotation_z(degrees.to_radians());
+        let roll = |degrees: f32| Quat::from_rotation_x(degrees.to_radians());
+        let side = |joint: usize| if joint < LEFT_ARM { 1.0 } else { -1.0 };
+        let lean = swing(pose.rot[LEAN]);
+        let (height, rotation) = match self {
+            Self::Body => (BODY_HEIGHT + pose.waist, lean),
+            Self::ArmBase => (ARM_HEIGHT + pose.waist, lean),
+            // Leaning lifts the forearms a little.
+            Self::ForearmBase => (
+                FOREARM_HEIGHT + pose.waist + pose.forearm_roll / 6.0,
+                lean,
+            ),
+            Self::Shoulder(joint) => (SHOULDER_HEIGHT, swing(pose.rot[joint])),
+            Self::Elbow(joint) => (
+                -LIMB_LENGTH,
+                swing(pose.rot[joint]) * roll(side(joint) * pose.forearm_roll),
+            ),
+            Self::Hip(side) => (
+                HIP_HEIGHT + pose.waist,
+                roll(side as f32 * pose.leg_spread),
+            ),
+            Self::Thigh(joint) => (0.0, swing(pose.rot[joint])),
+            Self::Knee(joint) => (-LIMB_LENGTH, swing(pose.rot[joint])),
+        };
+        Transform::from_xyz(0.0, height, 0.0).with_rotation(rotation)
+    }
+}
+
+pub fn pose_joints(poses: Query<&Pose>, mut joints: Query<(&Joint, &mut Stepped)>) {
+    for (joint, mut stepped) in &mut joints {
+        if let Ok(pose) = poses.get(joint.owner) {
+            stepped.set(joint.kind.place(pose));
+        }
+    }
+}
+
+pub type Shape = (Handle<Mesh>, Handle<StandardMaterial>);
+
+/// What a figure wears; every list may hold several meshes.
+#[derive(Default)]
+pub struct Outfit {
+    /// Torso, hidden while flinching or aiming.
+    pub torso: Vec<Shape>,
+    pub pelvis: Vec<Shape>,
+    pub arms: [Option<Shape>; 2],
+    pub forearms: [Option<Shape>; 2],
+    pub thighs: [Option<Shape>; 2],
+    pub shins: [Option<Shape>; 2],
+}
+
+/// Parts of a figure that can be swapped for an aiming or flinching pose.
+#[derive(Component)]
+#[require(Visibility)]
+pub struct BodyPart {
+    /// The entity with the `Pose`.
+    pub owner: Entity,
+    /// The player's right forearm, which has a second shape that grips a gun.
+    pub gun_hand: bool,
+}
+
+/// Where extra meshes are attached.
+pub struct Sockets {
+    /// Torso, at `3.8 + waist`.
+    pub body: Entity,
+    /// Right elbow; only figures with separate forearms have one.
+    pub hand: Option<Entity>,
+}
+
+fn joint(
+    commands: &mut Commands,
+    owner: Entity,
+    parent: Entity,
+    kind: JointKind,
+) -> Entity {
+    let at = kind.place(&Pose::default());
+    commands
+        .spawn((Joint { owner, kind }, Stepped::new(at), at, ChildOf(parent)))
+        .id()
+}
+
+fn attach(commands: &mut Commands, parent: Entity, shape: &Shape) -> Entity {
+    commands
+        .spawn((
+            Mesh3d(shape.0.clone()),
+            MeshMaterial3d(shape.1.clone()),
+            Transform::default(),
+            Visibility::default(),
+            ChildOf(parent),
+        ))
+        .id()
+}
+
+/// Build the joints of a figure below `owner`, which also carries the `Pose`.
+pub fn spawn_figure(commands: &mut Commands, owner: Entity, outfit: &Outfit) -> Sockets {
+    let soft = |gun_hand| BodyPart { owner, gun_hand };
+    let body = joint(commands, owner, owner, JointKind::Body);
+    for shape in &outfit.torso {
+        let part = attach(commands, body, shape);
+        commands.entity(part).insert(soft(false));
+    }
+    for shape in &outfit.pelvis {
+        attach(commands, body, shape);
+    }
+
+    let mut hand = None;
+    for (side, [arm, forearm]) in [[RIGHT_ARM, RIGHT_FOREARM], [LEFT_ARM, LEFT_FOREARM]]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(shape) = &outfit.arms[side] {
+            let base = joint(commands, owner, owner, JointKind::ArmBase);
+            let shoulder = joint(commands, owner, base, JointKind::Shoulder(arm));
+            let part = attach(commands, shoulder, shape);
+            commands.entity(part).insert(soft(false));
+        }
+        if let Some(shape) = &outfit.forearms[side] {
+            let base = joint(commands, owner, owner, JointKind::ForearmBase);
+            let shoulder = joint(commands, owner, base, JointKind::Shoulder(arm));
+            let elbow = joint(commands, owner, shoulder, JointKind::Elbow(forearm));
+            let part = attach(commands, elbow, shape);
+            if side == 0 {
+                hand = Some(elbow);
+                commands.entity(part).insert(soft(true));
+            } else {
+                commands.entity(part).insert(soft(false));
+            }
+        }
+    }
+
+    for (side, [thigh, shin]) in [[RIGHT_THIGH, RIGHT_SHIN], [LEFT_THIGH, LEFT_SHIN]]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(shape) = &outfit.thighs[side] {
+            let spread = if side == 0 { 1 } else { -1 };
+            let hip = joint(commands, owner, owner, JointKind::Hip(spread));
+            let leg = joint(commands, owner, hip, JointKind::Thigh(thigh));
+            attach(commands, leg, shape);
+        }
+        if let Some(shape) = &outfit.shins[side] {
+            // The shin is drawn from the hip again, without the spread.
+            let hip = joint(commands, owner, owner, JointKind::Hip(0));
+            let leg = joint(commands, owner, hip, JointKind::Thigh(thigh));
+            let knee = joint(commands, owner, leg, JointKind::Knee(shin));
+            attach(commands, knee, shape);
+        }
+    }
+    Sockets { body, hand }
+}
+
+/// Root transform of a figure standing at a room position.
+pub fn figure_at(position: Vec2, z: f32, direction: f32) -> Transform {
+    Transform::from_translation(gm_to_bevy([position.x, position.y, z]))
+        .with_rotation(Quat::from_rotation_y(direction.to_radians()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standing_figure_touches_the_ground() {
+        // The shin model reaches 1.37 below the knee and is scaled by 5.5.
+        let sole = HIP_HEIGHT + STANDING_WAIST - LIMB_LENGTH - 1.37 * 5.5;
+        assert!((0.0..1.0).contains(&sole), "soles are {sole} high");
+    }
+
+    #[test]
+    fn every_joint_follows_the_pose_and_inherits_visibility() {
+        let mut app = App::new();
+        let shape = || Some((Handle::default(), Handle::default()));
+        let outfit = Outfit {
+            torso: vec![shape().unwrap()],
+            arms: [shape(), shape()],
+            forearms: [shape(), shape()],
+            thighs: [shape(), shape()],
+            shins: [shape(), shape()],
+            ..default()
+        };
+        let owner = app
+            .world_mut()
+            .spawn((
+                Pose {
+                    rot: [20.0; 9],
+                    leg_spread: 3.0,
+                    ..default()
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        let sockets = spawn_figure(&mut app.world_mut().commands(), owner, &outfit);
+        app.world_mut().flush();
+        assert!(sockets.hand.is_some());
+        app.add_systems(Update, pose_joints);
+        app.update();
+        let mut joints = app.world_mut().query::<(&Joint, &Stepped)>();
+        for (joint, stepped) in joints.iter(app.world()) {
+            if joint.kind != JointKind::Hip(0) {
+                let turned = stepped.target().rotation;
+                assert!(turned.angle_between(Quat::IDENTITY) > 0.01, "{:?}", joint.kind);
+            }
+        }
+        let mut hidden = app
+            .world_mut()
+            .query_filtered::<Entity, (With<Transform>, Without<Visibility>)>();
+        assert_eq!(hidden.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn dropping_to_the_knees_lowers_the_waist() {
+        let mut pose = Pose::default();
+        pose.goal[RIGHT_SHIN] = -90.0;
+        pose.goal[LEFT_SHIN] = -90.0;
+        for _ in 0..60 {
+            pose.step();
+        }
+        assert!((pose.waist - 7.0).abs() < 0.01);
+    }
+}

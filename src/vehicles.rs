@@ -1,1077 +1,1386 @@
+//! Cars, bikes and everything else that can be driven.
+//!
+//! `physics.rs` moves them the way the original does; this module knows the
+//! individual vehicles, what they bump into and what is left of them.
+
 use bevy::prelude::*;
-use std::collections::HashMap;
+use rand::Rng;
 
-use crate::modelfmt::{build_mesh, gm_to_bevy, ModelCache};
-use crate::player::{blocked_at, CameraRig, Player, PlayerState, SPAWN_X, SPAWN_Y};
-use crate::world::CollisionWorld;
+use crate::audio::{GameAudio, Sfx};
+use crate::controls::{Action, Doing};
+use crate::crime::Crime;
+use crate::effects::Effect;
+use crate::library::Library;
+use crate::modelfmt::{gm_to_bevy, ModelCache};
+use crate::npcs::{Crew, NewPed};
+use crate::physics::{self, direction_vector, CarMotion, Controls, Handling};
+use crate::player::{blocked_at, CameraRig, Player, PlayerState, HATS, SPAWN_X, SPAWN_Y};
+use crate::progress::Progress;
+use crate::roads::Lane;
+use crate::steps::{Presses, Stepped};
+use crate::world::{room_objects, CollisionWorld};
 
-const ENTER_DISTANCE: f32 = 76.0;
-const STANDARD_WHEELS: [[f32; 3]; 4] = [
+/// How far from the side of a vehicle the player can still get in.
+const REACH: f32 = 34.0;
+/// The model of the headlights is a thin sheet this far ahead.
+const BEAM_REACH: f32 = 12.4;
+/// Slower bumps leave no dent.
+const DENT_SPEED: f32 = 3.0;
+pub const FULL_HEALTH: f32 = 100.0;
+
+// Wheel anchor points are the original GameMaker room-space offsets
+// (`w1_x = x+17`, etc.).  They are expressed in a frame rotated by
+// `lDirection + 90` by the original draw code, so `wheel_position` maps them
+// into the car's local Bevy frame as (-dy, z, -dx).
+const STANDARD_WHEELS: &[[f32; 3]] = &[
     [17.0, -28.0, 7.0],
     [-13.0, -28.0, 7.0],
     [17.0, 25.0, 7.0],
     [-13.0, 25.0, 7.0],
 ];
-const LOWRIDER_WHEELS: [[f32; 3]; 4] = [
+const LOWRIDER_WHEELS: &[[f32; 3]] = &[
     [20.0, -28.0, 7.0],
     [-15.5, -28.0, 7.0],
     [18.0, 25.0, 7.0],
     [-14.0, 25.0, 7.0],
 ];
-const H2_WHEELS: [[f32; 3]; 4] = [
+const H2_WHEELS: &[[f32; 3]] = &[
     [19.0, -30.0, 9.0],
     [-13.0, -30.0, 9.0],
     [19.0, 28.0, 9.0],
     [-13.0, 28.0, 9.0],
 ];
-const AMBULANCE_WHEELS: [[f32; 3]; 4] = [
+const GOLF_WHEELS: &[[f32; 3]] = &[
+    [16.5, -23.0, 7.0],
+    [-12.0, -23.0, 7.0],
+    [16.5, 24.0, 7.0],
+    [-12.0, 24.0, 7.0],
+];
+const PROBE_WHEELS: &[[f32; 3]] = &[
+    [15.0, -26.0, 7.0],
+    [-11.0, -26.0, 7.0],
+    [15.0, 23.0, 7.0],
+    [-11.0, 23.0, 7.0],
+];
+const SMART_WHEELS: &[[f32; 3]] = &[
+    [14.5, -20.0, 7.0],
+    [-10.0, -20.0, 7.0],
+    [14.5, 21.0, 7.0],
+    [-10.0, 21.0, 7.0],
+];
+const VAN_WHEELS: &[[f32; 3]] = &[
+    [19.0, -36.0, 7.0],
+    [-14.0, -36.0, 7.0],
+    [19.0, 27.0, 7.0],
+    [-14.0, 27.0, 7.0],
+];
+const R8_WHEELS: &[[f32; 3]] = &[
+    [19.0, -21.0, 7.0],
+    [-15.0, -21.0, 7.0],
+    [19.0, 25.0, 7.0],
+    [-15.0, 25.0, 7.0],
+];
+const GALLARDO_WHEELS: &[[f32; 3]] = &[
+    [17.0, -22.0, 7.0],
+    [-13.0, -22.0, 7.0],
+    [19.0, 26.0, 7.0],
+    [-15.0, 26.0, 7.0],
+];
+const MERCURY_WHEELS: &[[f32; 3]] = &[
+    [17.0, -28.0, 7.0],
+    [-13.0, -28.0, 7.0],
+    [17.0, 27.0, 7.0],
+    [-13.0, 27.0, 7.0],
+];
+const RAM_WHEELS: &[[f32; 3]] = &[
+    [14.5, -28.0, 7.0],
+    [-10.0, -28.0, 7.0],
+    [14.5, 28.0, 7.0],
+    [-10.0, 28.0, 7.0],
+];
+const TAXI_WHEELS: &[[f32; 3]] = &[
+    [15.0, -26.0, 7.0],
+    [-11.0, -26.0, 7.0],
+    [15.0, 24.0, 7.0],
+    [-11.0, 24.0, 7.0],
+];
+const COP_WHEELS: &[[f32; 3]] = &[
+    [15.0, -27.0, 7.0],
+    [-11.0, -27.0, 7.0],
+    [15.0, 24.0, 7.0],
+    [-11.0, 24.0, 7.0],
+];
+const AMBULANCE_WHEELS: &[[f32; 3]] = &[
     [17.0, -26.0, 7.0],
     [-12.0, -26.0, 7.0],
     [17.0, 28.0, 7.0],
     [-12.0, 28.0, 7.0],
 ];
-const BIKE_WHEELS: [[f32; 3]; 4] = [
-    [14.0, 0.0, 6.0],
-    [-14.0, 0.0, 6.0],
-    [0.0, 0.0, 0.0],
-    [0.0, 0.0, 0.0],
+const STREETBIKE_WHEELS: &[[f32; 3]] = &[
+    [0.0, -15.0, 6.5],
+    [0.0, 11.0, 7.0],
 ];
-const NO_WHEELS: [[f32; 3]; 4] = [[0.0; 3]; 4];
+const CROSSBIKE_WHEELS: &[[f32; 3]] = &[
+    [0.0, -16.0, 6.5],
+    [0.0, 14.0, 7.0],
+];
+const VESPA_WHEELS: &[[f32; 3]] = &[
+    [1.2, -13.0, 4.0],
+    [1.7, 11.0, 5.0],
+];
 
-#[derive(Clone, Copy)]
-struct VehicleSpec {
-    name: &'static str,
+struct Wheels {
+    model: &'static str,
+    texture: &'static str,
+    scale: f32,
+    offsets: &'static [[f32; 3]],
+    /// Degrees a front wheel turns for each degree of `dir_speed`.
+    steer: f32,
+}
+
+/// How the player looks on a two-wheeler.
+struct Ride {
+    legs: &'static str,
+    legs_offset: [f32; 3],
+    body: &'static str,
+    body_offset: [f32; 3],
+    /// Where the head is, compared to a standing player: forwards and up in
+    /// model units, and how many degrees the nose points up. Measured from the
+    /// corners both models have in common.
+    head: ([f32; 2], f32),
+    /// Bikes lean into the corner by this multiple of the body roll.
+    lean: f32,
+}
+
+pub struct VehicleSpec {
+    pub name: &'static str,
     model: &'static str,
     second_model: Option<&'static str>,
     texture: &'static str,
+    /// Number of paint jobs the original has for it.
+    paints: usize,
     scale: f32,
+    /// Some models point sideways.
     model_rotation: f32,
     body_height: f32,
-    wheel_model: Option<&'static str>,
-    wheel_texture: Option<&'static str>,
-    wheel_scale: f32,
-    wheel_offsets: [[f32; 3]; 4],
-    wheel_count: usize,
-    collision_radius: f32,
-    max_forward_speed: f32,
-    max_reverse_speed: f32,
-    acceleration: f32,
-    braking: f32,
-    turn_rate: f32,
+    wheels: Option<Wheels>,
+    handling: &'static Handling,
+    ride: Option<Ride>,
+    /// Who sits in it when it belongs to the law.
+    pub crew: Option<Crew>,
+    /// Something mounted on it: model, texture.
+    cargo: Option<(&'static str, &'static str)>,
+}
+
+impl VehicleSpec {
+    pub fn top_speed(&self) -> f32 {
+        self.handling.top_speed
+    }
+
+    pub fn paints(&self) -> usize {
+        self.paints
+    }
+
+    /// Texture of one of its paint jobs.
+    pub fn paint(&self, number: usize) -> String {
+        format!("s_tex_{}_{number}", self.texture)
+    }
+
+    /// Keeps one wheel in the air with a little practice.
+    pub fn can_wheelie(&self) -> bool {
+        self.ride.is_some()
+    }
+
+    pub fn is_tall(&self) -> bool {
+        matches!(self.name, "Fire truck" | "Tank")
+    }
+}
+
+const fn wheels(
+    texture: &'static str,
+    scale: f32,
+    offsets: &'static [[f32; 3]],
+) -> Option<Wheels> {
+    Some(Wheels {
+        model: "wheel",
+        texture,
+        scale,
+        offsets,
+        steer: 4.0,
+    })
 }
 
 const fn car(
     name: &'static str,
     model: &'static str,
     texture: &'static str,
+    paints: usize,
     scale: f32,
-    model_rotation: f32,
     body_height: f32,
-    wheel_offsets: [[f32; 3]; 4],
-    wheel_scale: f32,
-    collision_radius: f32,
-    max_forward_speed: f32,
-    max_reverse_speed: f32,
-    acceleration: f32,
-    braking: f32,
-    turn_rate: f32,
+    wheels: Option<Wheels>,
 ) -> VehicleSpec {
     VehicleSpec {
         name,
         model,
         second_model: None,
         texture,
-        scale,
-        model_rotation,
-        body_height,
-        wheel_model: Some("wheel"),
-        wheel_texture: Some("s_tx_wheel_0"),
-        wheel_scale,
-        wheel_offsets,
-        wheel_count: 4,
-        collision_radius,
-        max_forward_speed,
-        max_reverse_speed,
-        acceleration,
-        braking,
-        turn_rate,
-    }
-}
-
-const fn bike(
-    name: &'static str,
-    model: &'static str,
-    texture: &'static str,
-    wheel_texture: &'static str,
-    scale: f32,
-    wheel_scale: f32,
-    body_height: f32,
-    max_forward_speed: f32,
-    max_reverse_speed: f32,
-    acceleration: f32,
-    braking: f32,
-    turn_rate: f32,
-) -> VehicleSpec {
-    VehicleSpec {
-        name,
-        model,
-        second_model: None,
-        texture,
+        paints,
         scale,
         model_rotation: 0.0,
         body_height,
-        wheel_model: Some("bkwheel"),
-        wheel_texture: Some(wheel_texture),
-        wheel_scale,
-        wheel_offsets: BIKE_WHEELS,
-        wheel_count: 2,
-        collision_radius: 10.0,
-        max_forward_speed,
-        max_reverse_speed,
-        acceleration,
-        braking,
-        turn_rate,
+        wheels,
+        handling: &physics::CAR,
+        ride: None,
+        crew: None,
+        cargo: None,
     }
 }
 
-const MUSTANG: VehicleSpec = VehicleSpec {
-    name: "Mustang",
-    model: "mustng",
-    second_model: None,
-    texture: "s_tex_mustang_0",
-    scale: 3.6,
-    model_rotation: 0.0,
-    body_height: 9.0,
-    wheel_model: Some("wheel"),
-    wheel_texture: Some("s_tx_wheel_0"),
-    wheel_scale: 1.4,
-    wheel_offsets: STANDARD_WHEELS,
-    wheel_count: 4,
-    collision_radius: 16.0,
-    max_forward_speed: 150.0,
-    max_reverse_speed: 42.0,
-    acceleration: 62.0,
-    braking: 100.0,
-    turn_rate: 86.0,
-};
+/// `tx_wheel`, numbered by the `rims` of each car.
+const RIMS: [&str; 5] = [
+    "s_tx_wheel_0",
+    "s_tx_wheel_1",
+    "s_tx_wheel_2",
+    "s_tx_wheel_3",
+    "s_tx_wheel_4",
+];
 
-const LOWRIDER: VehicleSpec = car(
-    "Lowrider",
-    "low",
-    "s_tex_lowrider_0",
-    11.0,
-    0.0,
-    8.0,
-    LOWRIDER_WHEELS,
-    1.4,
-    15.0,
-    112.0,
-    34.0,
-    50.0,
-    88.0,
-    80.0,
+pub const MUSTANG: VehicleSpec = car(
+    "Mustang", "mustng", "mustang", 3, 3.6, 9.0, wheels(RIMS[0], 1.4, STANDARD_WHEELS),
 );
-const GOLF: VehicleSpec = car(
-    "Golf",
-    "golf",
-    "s_tex_golf_0",
-    11.0,
-    0.0,
-    8.0,
-    STANDARD_WHEELS,
-    1.4,
-    14.0,
-    98.0,
-    30.0,
-    48.0,
-    86.0,
-    78.0,
+pub const LOWRIDER: VehicleSpec = VehicleSpec {
+    handling: &physics::LOWRIDER,
+    ..car("Lowrider", "low", "lowrider", 3, 11.0, 8.0, wheels(RIMS[1], 1.4, LOWRIDER_WHEELS))
+};
+pub const GOLF: VehicleSpec = car(
+    "Golf", "golf", "golf", 3, 11.0, 8.5, wheels(RIMS[0], 1.4, GOLF_WHEELS),
 );
-const PROBE: VehicleSpec = car(
-    "Probe",
-    "probe",
-    "s_tex_probe_0",
-    3.6,
-    0.0,
-    9.0,
-    STANDARD_WHEELS,
-    1.4,
-    16.0,
-    138.0,
-    38.0,
-    58.0,
-    100.0,
-    84.0,
+pub const PROBE: VehicleSpec = car(
+    "Probe", "probe", "probe", 4, 3.6, 11.0, wheels(RIMS[0], 1.4, PROBE_WHEELS),
 );
-const MERCURY: VehicleSpec = car(
-    "Mercury",
-    "mercury",
-    "s_tex_mercury_0",
-    3.6,
-    0.0,
-    9.0,
-    STANDARD_WHEELS,
-    1.4,
-    16.0,
-    120.0,
-    36.0,
-    54.0,
-    96.0,
-    78.0,
+pub const MERCURY: VehicleSpec = car(
+    "Mercury", "mercury", "mercury", 2, 3.6, 9.0, wheels(RIMS[1], 1.4, MERCURY_WHEELS),
 );
-const RAM: VehicleSpec = car(
-    "Ram",
-    "ram",
-    "s_tex_ram_0",
-    3.7,
-    0.0,
-    10.0,
-    H2_WHEELS,
-    1.8,
-    20.0,
-    100.0,
-    32.0,
-    42.0,
-    105.0,
-    60.0,
+pub const TAXI: VehicleSpec = car(
+    "Taxi", "taxi", "taxi", 1, 3.6, 10.0, wheels(RIMS[1], 1.4, TAXI_WHEELS),
 );
-const FATHER_RAM: VehicleSpec = VehicleSpec {
+pub const RAM: VehicleSpec = car(
+    "Ram", "ram", "ram", 2, 3.7, 12.0, wheels(RIMS[1], 1.4, RAM_WHEELS),
+);
+pub const FATHER_RAM: VehicleSpec = VehicleSpec {
     name: "Father's old Ram",
-    texture: "s_tex_ram_2",
     ..RAM
 };
-const SMART: VehicleSpec = car(
-    "Smart",
-    "smart",
-    "s_tex_smart_0",
-    3.6,
-    -90.0,
-    8.0,
-    STANDARD_WHEELS,
-    1.4,
-    12.0,
-    108.0,
-    30.0,
-    52.0,
-    90.0,
-    82.0,
-);
-const H2: VehicleSpec = car(
-    "H2",
-    "h2",
-    "s_tex_h2_0",
-    3.6,
-    -90.0,
-    10.0,
-    H2_WHEELS,
-    1.8,
-    21.0,
-    118.0,
-    34.0,
-    48.0,
-    108.0,
-    60.0,
-);
-const VAN: VehicleSpec = car(
-    "Van",
-    "van",
-    "s_tex_van_0",
-    3.6,
-    0.0,
-    9.0,
-    AMBULANCE_WHEELS,
-    1.4,
-    18.0,
-    98.0,
-    32.0,
-    44.0,
-    90.0,
-    62.0,
-);
-const FIRE_TRUCK: VehicleSpec = car(
-    "Fire truck",
-    "frtruck",
-    "s_tex_frtruck_0",
-    11.0,
-    0.0,
-    10.0,
-    AMBULANCE_WHEELS,
-    1.8,
-    28.0,
-    88.0,
-    28.0,
-    34.0,
-    85.0,
-    52.0,
-);
-const AMBULANCE: VehicleSpec = car(
-    "Ambulance",
-    "ambul",
-    "s_tex_ambul_0",
-    3.6,
-    0.0,
-    9.0,
-    AMBULANCE_WHEELS,
-    1.4,
-    20.0,
-    112.0,
-    32.0,
-    42.0,
-    92.0,
-    60.0,
-);
-const CROSSBIKE: VehicleSpec = bike(
-    "Cross bike",
-    "crossbike",
-    "s_tex_crossbike_0",
-    "s_tx_crosswheel_0",
-    6.5,
-    6.0,
-    12.0,
-    132.0,
-    22.0,
-    70.0,
-    125.0,
-    112.0,
-);
-const STREET_BIKE: VehicleSpec = bike(
-    "Street bike",
-    "sbbike",
-    "s_tex_sbbike_0",
-    "s_tx_bikewheel_0",
-    6.5,
-    6.0,
-    11.0,
-    145.0,
-    24.0,
-    72.0,
-    128.0,
-    118.0,
-);
-const VESPA: VehicleSpec = VehicleSpec {
-    name: "Vespa",
-    model: "vespa",
-    second_model: None,
-    texture: "s_tex_vespa_0",
-    scale: 6.5,
-    model_rotation: 0.0,
-    body_height: 7.0,
-    wheel_model: Some("wheel"),
-    wheel_texture: Some("s_tx_wheel_0"),
-    wheel_scale: 0.9,
-    wheel_offsets: [[12.0, -3.0, 3.0], [-12.0, -3.0, 3.0], [0.0; 3], [0.0; 3]],
-    wheel_count: 2,
-    collision_radius: 11.0,
-    max_forward_speed: 92.0,
-    max_reverse_speed: 18.0,
-    acceleration: 52.0,
-    braking: 110.0,
-    turn_rate: 108.0,
+pub const SMART: VehicleSpec = VehicleSpec {
+    model_rotation: -90.0,
+    handling: &physics::SMART,
+    ..car("Smart", "smart", "smart", 3, 3.6, 8.5, wheels(RIMS[0], 1.4, SMART_WHEELS))
 };
+pub const H2: VehicleSpec = VehicleSpec {
+    model_rotation: -90.0,
+    ..car("H2", "h2", "h2", 3, 3.6, 10.0, wheels(RIMS[4], 1.8, H2_WHEELS))
+};
+pub const VAN: VehicleSpec = VehicleSpec {
+    handling: &physics::VAN,
+    ..car("Van", "van", "van", 3, 3.6, 11.0, wheels(RIMS[2], 1.5, VAN_WHEELS))
+};
+pub const FIRE_TRUCK: VehicleSpec = VehicleSpec {
+    handling: &physics::FIRE_TRUCK,
+    ..car("Fire truck", "frtruck", "frtruck", 1, 11.0, 10.0, wheels(RIMS[2], 1.8, AMBULANCE_WHEELS))
+};
+const AMBULANCE: VehicleSpec = VehicleSpec {
+    handling: &physics::VAN,
+    ..car("Ambulance", "ambul", "ambul", 1, 3.6, 9.0, wheels(RIMS[2], 1.4, AMBULANCE_WHEELS))
+};
+pub const POLICE_CAR: VehicleSpec = VehicleSpec {
+    crew: Some(Crew::Cop),
+    ..car("Police car", "copcar", "copcar", 1, 3.7, 10.0, wheels(RIMS[1], 1.4, COP_WHEELS))
+};
+pub const FBI_TRUCK: VehicleSpec = VehicleSpec {
+    handling: &physics::VAN,
+    crew: Some(Crew::Fbi),
+    ..car("FBI truck", "ambul", "fbitruck", 1, 3.6, 11.0, wheels(RIMS[2], 1.5, AMBULANCE_WHEELS))
+};
+pub const CROSSBIKE: VehicleSpec = VehicleSpec {
+    wheels: Some(Wheels {
+        model: "bkwheel",
+        texture: "s_tx_crosswheel_0",
+        scale: 6.0,
+        offsets: CROSSBIKE_WHEELS,
+        steer: 2.0,
+    }),
+    handling: &physics::CROSS_BIKE,
+    ride: Some(Ride {
+        legs: "legsoncrossbike",
+        legs_offset: [0.0; 3],
+        body: "bdyoncrossbike",
+        body_offset: [0.0; 3],
+        head: ([-0.475, 1.581], 0.2),
+        lean: 4.0,
+    }),
+    ..car("Cross bike", "crossbike", "crossbike", 3, 6.5, 12.0, None)
+};
+pub const STREET_BIKE: VehicleSpec = VehicleSpec {
+    wheels: Some(Wheels {
+        model: "bkwheel",
+        texture: "s_tx_bikewheel_0",
+        scale: 6.0,
+        offsets: STREETBIKE_WHEELS,
+        steer: 2.0,
+    }),
+    handling: &physics::STREET_BIKE,
+    ride: Some(Ride {
+        legs: "lgsonsbbike",
+        legs_offset: [0.0; 3],
+        body: "bdyonsbbike",
+        body_offset: [0.0; 3],
+        head: ([-0.173, 0.826], -24.7),
+        lean: 4.0,
+    }),
+    ..car("Street bike", "sbbike", "sbbike", 3, 6.5, 11.0, None)
+};
+pub const VESPA: VehicleSpec = VehicleSpec {
+    wheels: Some(Wheels {
+        model: "wheel",
+        texture: RIMS[0],
+        scale: 0.9,
+        offsets: VESPA_WHEELS,
+        steer: 3.0,
+    }),
+    handling: &physics::VESPA,
+    ride: Some(Ride {
+        legs: "lgsonvespa",
+        legs_offset: [0.0, 0.0, 0.07],
+        body: "bdyonvespa",
+        body_offset: [-0.1, 0.0, 0.03],
+        head: ([-0.872, 1.001], -9.8),
+        lean: 2.0,
+    }),
+    ..car("Vespa", "vespa", "vespa", 5, 6.5, 12.0, None)
+};
+pub const DELIVERY_VESPA: VehicleSpec = VehicleSpec {
+    name: "Delivery Vespa",
+    cargo: Some(("delivbox", "b_background1982")),
+    ..VESPA
+};
+pub const R8: VehicleSpec = car(
+    "R8", "scar", "r8", 3, 11.0, 8.0, wheels(RIMS[3], 1.4, R8_WHEELS),
+);
+pub const GALLARDO: VehicleSpec = car(
+    "Gallardo", "lamb", "lamb", 2, 11.0, 8.0, wheels(RIMS[3], 1.4, GALLARDO_WHEELS),
+);
 const JETSKI: VehicleSpec = VehicleSpec {
-    name: "Jet ski",
-    model: "jetski",
-    second_model: None,
-    texture: "s_tex_jetski_0",
-    scale: 6.5,
-    model_rotation: 0.0,
-    body_height: 5.0,
-    wheel_model: None,
-    wheel_texture: None,
-    wheel_scale: 1.0,
-    wheel_offsets: NO_WHEELS,
-    wheel_count: 0,
-    collision_radius: 12.0,
-    max_forward_speed: 90.0,
-    max_reverse_speed: 18.0,
-    acceleration: 45.0,
-    braking: 82.0,
-    turn_rate: 68.0,
+    handling: &physics::VESPA,
+    ..car("Jet ski", "jetski", "jetski", 5, 6.5, 5.0, None)
 };
-
-const TANK: VehicleSpec = VehicleSpec {
-    name: "Tank",
-    model: "tank1",
+pub const TANK: VehicleSpec = VehicleSpec {
     second_model: Some("tank2"),
-    texture: "s_tex_tank_0",
-    scale: 4.0,
-    model_rotation: 0.0,
-    body_height: 25.0,
-    wheel_model: None,
-    wheel_texture: None,
-    wheel_scale: 1.0,
-    wheel_offsets: NO_WHEELS,
-    wheel_count: 0,
-    collision_radius: 42.0,
-    max_forward_speed: 52.0,
-    max_reverse_speed: 18.0,
-    acceleration: 22.0,
-    braking: 72.0,
-    turn_rate: 36.0,
+    handling: &physics::TANK,
+    crew: Some(Crew::Army),
+    ..car("Tank", "tank1", "tank", 1, 4.0, 25.0, None)
 };
 
-#[derive(Component)]
-pub struct DrivableVehicle {
-    name: &'static str,
-    max_forward_speed: f32,
-    max_reverse_speed: f32,
-    acceleration: f32,
-    braking: f32,
-    turn_rate: f32,
-    collision_radius: f32,
-    enter_distance: f32,
+/// What the townspeople drive.
+pub const TRAFFIC_ROSTER: [&VehicleSpec; 15] = [
+    &MUSTANG, &H2, &GOLF, &LOWRIDER, &STREET_BIKE, &VESPA, &CROSSBIKE, &PROBE, &SMART, &VAN,
+    &MERCURY, &RAM, &TAXI, &R8, &GALLARDO,
+];
+/// Parking spots, and the way the cars on them face.
+/// For tests that look vehicles up by their names.
+#[cfg(test)]
+pub const ALL_VEHICLES: [&VehicleSpec; 22] = [
+    &MUSTANG, &LOWRIDER, &GOLF, &PROBE, &MERCURY, &TAXI, &RAM, &FATHER_RAM, &SMART, &H2, &VAN,
+    &FIRE_TRUCK, &AMBULANCE, &POLICE_CAR, &FBI_TRUCK, &CROSSBIKE, &STREET_BIKE, &VESPA,
+    &DELIVERY_VESPA, &R8, &GALLARDO, &TANK,
+];
+
+const PARKING_SPOTS: [(&str, f32); 4] = [
+    ("object7458", 0.0),
+    ("object7459", 90.0),
+    ("object7460", 180.0),
+    ("object7461", 270.0),
+];
+const FIXED_VEHICLES: [(&str, &VehicleSpec); 4] = [
+    ("object7462crossbk", &CROSSBIKE),
+    ("object7471firetruck", &FIRE_TRUCK),
+    ("object7472ambul", &AMBULANCE),
+    ("object5580jetski", &JETSKI),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Driver {
+    Nobody,
+    Player,
+    /// Follows the streets, or the player if it is the police.
+    Autopilot(Autopilot),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Autopilot {
+    pub lane: Lane,
+    pub speed: f32,
+    /// Steps left to stand still after a bump.
+    pub wait: u32,
+    /// Steps spent behind an obstacle.
+    pub patience: u32,
 }
 
 #[derive(Component)]
-pub(crate) struct VehicleDynamics {
-    pub(crate) direction: f32,
-    pub(crate) speed: f32,
+pub struct Vehicle {
+    pub spec: &'static VehicleSpec,
+    pub position: Vec2,
+    pub motion: CarMotion,
+    /// Half the length and half the width.
+    pub half: Vec2,
+    /// Height of the roof.
+    pub roof: f32,
+    pub health: f32,
+    pub driver: Driver,
+    /// Came with the traffic and may leave again.
+    pub passing: bool,
+    /// The player set it on fire, rammed it or shot it last.
+    pub hit_by_player: bool,
+    /// Where the autopilot is going; without it, anywhere.
+    pub destination: Option<Vec2>,
+    /// Nobody but its driver gets in.
+    pub locked: bool,
+    /// Degrees the front of a bike is up in the air, `souza`.
+    pub wheelie: f32,
+    /// Kept on the spot until a race starts.
+    pub held: bool,
+    bump_pause: u32,
+}
+
+impl Vehicle {
+    pub fn driven_by_player(&self) -> bool {
+        self.driver == Driver::Player
+    }
+
+    /// Whether a point lies within `margin` of the bodywork.
+    pub fn covers(&self, point: Vec2, margin: f32) -> bool {
+        let ahead = direction_vector(self.motion.heading);
+        let offset = point - self.position;
+        offset.dot(ahead).abs() <= self.half.x + margin
+            && offset.perp_dot(ahead).abs() <= self.half.y + margin
+    }
+
+    /// Points on the outline at a given place.
+    fn outline(&self, position: Vec2, heading: f32) -> [Vec2; 12] {
+        let ahead = direction_vector(heading);
+        let side = Vec2::new(-ahead.y, ahead.x);
+        [
+            (1.0, 1.0),
+            (1.0, 0.0),
+            (1.0, -1.0),
+            (0.5, 1.0),
+            (0.5, -1.0),
+            (0.0, 1.0),
+            (0.0, -1.0),
+            (-0.5, 1.0),
+            (-0.5, -1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+        ]
+        .map(|(x, y)| position + ahead * self.half.x * x + side * self.half.y * y)
+    }
+
+    fn contacts(&self, world: &CollisionWorld, position: Vec2, heading: f32) -> Vec<Vec2> {
+        let mut points = self.outline(position, heading).to_vec();
+        points.retain(|point| world.blocked(point.x, point.y));
+        points
+    }
+
+    /// Move one step; walls stop and turn the car. Returns the speed it hit with.
+    fn advance(&mut self, world: &CollisionWorld, old_heading: f32) -> Option<f32> {
+        // A car that already touches something may always move out of it.
+        let mut touching = self.contacts(world, self.position, old_heading).len();
+        if self.contacts(world, self.position, self.motion.heading).len() > touching {
+            self.motion.heading = old_heading;
+            self.motion.rotation = 0.0;
+        }
+        let pieces = (self.motion.speed() / 4.0).ceil().max(1.0);
+        for _ in 0..pieces as u32 {
+            let next = self.position + self.motion.velocity / pieces;
+            let contacts = self.contacts(world, next, self.motion.heading);
+            if contacts.len() > touching {
+                let normal = wall_normal(world, &contacts, self.motion.velocity);
+                let impact = -self.motion.velocity.dot(normal);
+                self.motion.bounce(normal);
+                return Some(impact.max(0.0));
+            }
+            touching = contacts.len();
+            self.position = next;
+        }
+        self.position = self
+            .position
+            .clamp(Vec2::splat(80.0), Vec2::new(12220.0, 9920.0));
+        None
+    }
+
+    /// Circles that fill the outline, for bumps between vehicles.
+    fn circles(&self) -> impl Iterator<Item = Vec2> {
+        let reach = (self.half.x - self.half.y).max(0.0);
+        let count = (self.half.x / self.half.y).ceil().max(2.0) as i32;
+        let (middle, ahead) = (self.position, direction_vector(self.motion.heading));
+        (0..count).map(move |index| {
+            let along = index as f32 / (count - 1) as f32 * 2.0 - 1.0;
+            middle + ahead * along * reach
+        })
+    }
+
+    /// A dent as deep as the original's.
+    fn dent(&mut self, impact: f32) -> bool {
+        if impact < DENT_SPEED || self.bump_pause > 0 {
+            return false;
+        }
+        self.bump_pause = 8;
+        self.health -= 4.0 + impact / 2.5;
+        true
+    }
+
+    pub fn root(&self) -> Transform {
+        Transform::from_translation(gm_to_bevy([self.position.x, self.position.y, 0.0]))
+            .with_rotation(Quat::from_rotation_y(self.motion.heading.to_radians()))
+    }
+}
+
+/// Which way is out of the wall, judged by the free space around each contact.
+fn wall_normal(world: &CollisionWorld, contacts: &[Vec2], velocity: Vec2) -> Vec2 {
+    const PROBES: usize = 16;
+    let back = -velocity.normalize_or(Vec2::X);
+    let mut free = Vec2::ZERO;
+    // Doubled angles of the blocked directions; opposite ones add up.
+    let mut along = Vec2::ZERO;
+    for contact in contacts {
+        for probe in 0..PROBES {
+            let way = direction_vector(probe as f32 * 360.0 / PROBES as f32);
+            let spot = *contact + way * 12.0;
+            if world.blocked(spot.x, spot.y) {
+                along += Vec2::new(way.x * way.x - way.y * way.y, 2.0 * way.x * way.y);
+            } else {
+                free += way;
+            }
+        }
+    }
+    let normal = if free.length() > 2.5 * contacts.len() as f32 {
+        free.normalize()
+    } else if along.length() > 0.5 * contacts.len() as f32 {
+        // As much space behind it as before it: a fence.
+        Vec2::from_angle(along.to_angle() / 2.0).perp()
+    } else {
+        back
+    };
+    if normal.dot(back) >= 0.0 { normal } else { -normal }
 }
 
 #[derive(Resource, Default)]
 pub struct DrivingState {
     pub(crate) active: Option<Entity>,
-    nearby_name: Option<&'static str>,
+    pub(crate) nearby_name: Option<&'static str>,
+    /// The grappling gun has pulled the player into this one.
+    pub(crate) board: Option<Entity>,
+    /// Pixels per step, as in the original.
     pub(crate) speed: f32,
+    /// How much the tyres are sliding, 0 to 1.
+    pub(crate) skid: f32,
+    pub(crate) health: f32,
     pub(crate) active_name: Option<&'static str>,
 }
 
 #[derive(Component)]
-pub(crate) struct VehicleHud;
+pub(crate) struct Chassis(Entity);
+
+/// Beams that shine at night.
+#[derive(Component)]
+#[require(Visibility)]
+pub(crate) struct Headlights(pub Entity);
+
+/// Painted parts of a vehicle.
+#[derive(Component)]
+pub struct Bodywork(pub Entity);
 
 #[derive(Component)]
-pub(crate) struct MiniMapImage;
-
-#[derive(Clone, Copy)]
-struct VehicleSpawn {
-    object_name: &'static str,
-    spec: VehicleSpec,
+pub(crate) struct Wheel {
+    vehicle: Entity,
+    offset: [f32; 3],
 }
 
-const TRAFFIC_GENERATORS: &[&str] = &["object7458", "object7459", "object7460", "object7461"];
-const TRAFFIC_ROSTER: &[VehicleSpec] = &[
-    MUSTANG,
-    H2,
-    GOLF,
-    LOWRIDER,
-    STREET_BIKE,
-    VESPA,
-    CROSSBIKE,
-    PROBE,
-    SMART,
-    VAN,
-    MERCURY,
-    RAM,
-];
-const FIXED_VEHICLES: &[VehicleSpawn] = &[
-    VehicleSpawn {
-        object_name: "object7462crossbk",
-        spec: CROSSBIKE,
-    },
-    VehicleSpawn {
-        object_name: "object7471firetruck",
-        spec: FIRE_TRUCK,
-    },
-    VehicleSpawn {
-        object_name: "object7472ambul",
-        spec: AMBULANCE,
-    },
-    VehicleSpawn {
-        object_name: "object5580jetski",
-        spec: JETSKI,
-    },
-];
+#[derive(Component)]
+#[require(Visibility)]
+pub(crate) struct Rider(pub Entity);
+
+/// What a rider may have on the head: the helmet (0), or something from the
+/// player's wardrobe.
+#[derive(Component)]
+pub(crate) struct RiderGear {
+    vehicle: Entity,
+    gear: usize,
+}
+
+/// A hat the player has chosen to wear takes the place of the helmet.
+pub(crate) fn dress_riders(
+    progress: Res<Progress>,
+    vehicles: Query<&Vehicle>,
+    mut gear: Query<(&RiderGear, &mut Visibility)>,
+) {
+    for (item, mut visibility) in &mut gear {
+        let player = vehicles.get(item.vehicle).is_ok_and(Vehicle::driven_by_player);
+        let worn = if player { progress.clothes[2] } else { 0 };
+        visibility.set_if_neq(if item.gear == worn {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
 
 pub fn setup_vehicles(
     mut commands: Commands,
+    mut library: Library,
     cache: Res<ModelCache>,
-    asset_server: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    collision: Res<CollisionWorld>,
 ) {
-    let mut mesh_cache: HashMap<&'static str, Option<Handle<Mesh>>> = HashMap::new();
-    let mut wheel_mesh_cache: HashMap<(&'static str, u32), Option<Handle<Mesh>>> = HashMap::new();
-    let mut material_cache: HashMap<&'static str, Handle<StandardMaterial>> = HashMap::new();
+    commands.insert_resource(DrivingState::default());
+    let mut rng = rand::thread_rng();
 
-    // Keep a starter car close, but out of the camera's immediate foreground.
-    spawn_vehicle(
-        &mut commands,
-        &cache,
-        &asset_server,
-        &mut meshes,
-        &mut materials,
-        &mut mesh_cache,
-        &mut wheel_mesh_cache,
-        &mut material_cache,
-        MUSTANG,
-        SPAWN_X + 140.0,
-        SPAWN_Y - 50.0,
-        0.0,
-    );
-
-    let room = include_str!("../assets/room399.tsv");
-    let mut spawned = 1;
-    let mut traffic_count = 0;
-    for line in room.lines() {
-        let fields: Vec<&str> = line.split('\t').collect();
-        if fields.len() < 3 {
-            continue;
+    // Have every mesh and texture ready before traffic needs it.
+    for spec in TRAFFIC_ROSTER
+        .into_iter()
+        .chain([&POLICE_CAR, &FBI_TRUCK, &TANK])
+    {
+        for paint in 0..spec.paints {
+            library.solid(&spec.paint(paint));
         }
-        let vehicle_spec = if TRAFFIC_GENERATORS.contains(&fields[0]) {
-            let spec = TRAFFIC_ROSTER[traffic_count % TRAFFIC_ROSTER.len()];
-            traffic_count += 1;
-            Some(spec)
-        } else {
-            FIXED_VEHICLES
-                .iter()
-                .find(|spawn| spawn.object_name == fields[0])
-                .map(|spawn| spawn.spec)
-        };
-        let Some(spec) = vehicle_spec else { continue };
-        let (Ok(x), Ok(y)) = (fields[1].parse::<f32>(), fields[2].parse::<f32>()) else {
-            continue;
-        };
-        let direction = if TRAFFIC_GENERATORS.contains(&fields[0]) {
-            (traffic_count as f32 * 90.0).rem_euclid(360.0)
-        } else {
-            0.0
-        };
-        spawn_vehicle(
-            &mut commands,
-            &cache,
-            &asset_server,
-            &mut meshes,
-            &mut materials,
-            &mut mesh_cache,
-            &mut wheel_mesh_cache,
-            &mut material_cache,
-            spec,
-            x,
-            y,
-            direction,
-        );
-        spawned += 1;
+        library.part(spec.model, [spec.scale; 3], [0.0; 3]);
     }
 
-    // Mission 1 places the father's Dodge Ram at this exact GameMaker room location.
-    spawn_vehicle(
-        &mut commands,
-        &cache,
-        &asset_server,
-        &mut meshes,
-        &mut materials,
-        &mut mesh_cache,
-        &mut wheel_mesh_cache,
-        &mut material_cache,
-        FATHER_RAM,
-        4816.0,
-        4736.0,
-        270.0,
-    );
-    spawned += 1;
+    let mut park = |spec, x: f32, y: f32, direction, paint| {
+        let spot = Vec2::new(x, y);
+        spawn_vehicle(&mut commands, &mut library, &cache, spec, spot, direction, paint)
+    };
+    // Keep a starter car close, but leave the taxi of the intro room to pull out.
+    park(&MUSTANG, SPAWN_X + 260.0, SPAWN_Y - 50.0, 0.0, 0);
+    // Mission 1 places the father's Dodge Ram at this exact room location.
+    park(&FATHER_RAM, 4816.0, 4736.0, 270.0, 2);
+    // Park the tank at the far edge of town near the weapon pickup.
+    park(&TANK, 9744.0, 1120.0, 180.0, 0);
 
-    // The tank model is part of the supplied vehicle set. Park it at the far edge of town
-    // near the weapon pickup so it is available for play without crowding the starting block.
-    spawn_vehicle(
-        &mut commands,
-        &cache,
-        &asset_server,
-        &mut meshes,
-        &mut materials,
-        &mut mesh_cache,
-        &mut wheel_mesh_cache,
-        &mut material_cache,
-        TANK,
-        9744.0,
-        1120.0,
-        180.0,
-    );
-
-    info!("spawned {} driveable vehicles", spawned + 1);
+    let mut count = 3;
+    let mut parked = 0;
+    for (name, x, y) in room_objects(include_str!("../assets/room399.tsv")) {
+        if let Some((_, spec)) = FIXED_VEHICLES.iter().find(|fixed| fixed.0 == name) {
+            park(spec, x, y, 0.0, 0);
+        } else if let Some((_, direction)) = PARKING_SPOTS.iter().find(|spot| spot.0 == name) {
+            let spec = TRAFFIC_ROSTER[parked % TRAFFIC_ROSTER.len()];
+            parked += 1;
+            park(spec, x, y, *direction, rng.gen_range(0..spec.paints));
+        } else {
+            continue;
+        }
+        count += 1;
+        if blocked_at(&collision, x, y, 4.0) && name != "object5580jetski" {
+            warn!("{name} at {x}, {y} is parked inside a wall");
+        }
+    }
+    info!("spawned {count} driveable vehicles");
 }
 
-fn spawn_vehicle(
+pub fn spawn_vehicle(
     commands: &mut Commands,
+    library: &mut Library,
     cache: &ModelCache,
-    asset_server: &AssetServer,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-    mesh_cache: &mut HashMap<&'static str, Option<Handle<Mesh>>>,
-    wheel_mesh_cache: &mut HashMap<(&'static str, u32), Option<Handle<Mesh>>>,
-    material_cache: &mut HashMap<&'static str, Handle<StandardMaterial>>,
-    spec: VehicleSpec,
-    x: f32,
-    y: f32,
+    spec: &'static VehicleSpec,
+    position: Vec2,
     direction: f32,
+    paint: usize,
+) -> Entity {
+    let material = library.solid(&spec.paint(paint));
+    let vehicle = Vehicle {
+        spec,
+        position,
+        motion: CarMotion {
+            heading: direction,
+            ..default()
+        },
+        half: half_size(cache, spec),
+        roof: roof_height(cache, spec),
+        health: FULL_HEALTH,
+        driver: Driver::Nobody,
+        passing: false,
+        hit_by_player: false,
+        destination: None,
+        locked: false,
+        wheelie: 0.0,
+        held: false,
+        bump_pause: 0,
+    };
+    let root = vehicle.root();
+    let vehicle_half = vehicle.half;
+    let shadow = if spec.ride.is_some() {
+        [24.0, 4.0]
+    } else {
+        [vehicle.half.x * 1.3, vehicle.half.y * 1.3]
+    };
+    let entity = commands.spawn((vehicle, Stepped::new(root), root)).id();
+    commands.spawn((
+        Mesh3d(library.floor([-shadow[0], -shadow[1]], shadow)),
+        MeshMaterial3d(library.blended("s_spr_carshadow_0")),
+        Transform::from_xyz(0.0, 0.45, 0.0),
+        ChildOf(entity),
+    ));
+
+    let turn = Transform::from_rotation(Quat::from_rotation_y(spec.model_rotation.to_radians()));
+    let at = Transform::from_xyz(0.0, spec.body_height, 0.0);
+    let chassis = commands
+        .spawn((Chassis(entity), Stepped::new(at), at, ChildOf(entity)))
+        .id();
+    for model in [Some(spec.model), spec.second_model].into_iter().flatten() {
+        commands.spawn((
+            Bodywork(entity),
+            Mesh3d(library.part(model, [spec.scale; 3], [0.0; 3])),
+            MeshMaterial3d(material.clone()),
+            turn,
+            ChildOf(chassis),
+        ));
+    }
+    if let Some((model, texture)) = spec.cargo {
+        commands.spawn((
+            Mesh3d(library.part(model, [spec.scale; 3], [0.0; 3])),
+            MeshMaterial3d(library.solid(texture)),
+            turn,
+            ChildOf(chassis),
+        ));
+    }
+    if spec.wheels.is_some() {
+        // The lights were made to fit the Mustang and the street bike.
+        let (model, scale, offset) = if spec.ride.is_some() {
+            ("bikelights", [spec.scale; 3], [0.9, 0.0, -0.2])
+        } else {
+            ("carlights", [vehicle_half.x / BEAM_REACH, 3.6, 3.6], [0.0; 3])
+        };
+        commands.spawn((
+            Headlights(entity),
+            Mesh3d(library.part(model, scale, offset)),
+            MeshMaterial3d(library.beaming("s_sprite2565_0", 6)),
+            Transform::default(),
+            Visibility::Hidden,
+            ChildOf(chassis),
+        ));
+    }
+    if let Some(ride) = &spec.ride {
+        let rider = commands
+            .spawn((
+                Rider(entity),
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(chassis),
+            ))
+            .id();
+        let mut add = |model: &str, offset, texture| {
+            commands.spawn((
+                Mesh3d(library.part(model, [spec.scale; 3], offset)),
+                MeshMaterial3d(library.solid(texture)),
+                Transform::default(),
+                ChildOf(rider),
+            ));
+        };
+        add(ride.legs, ride.legs_offset, "s_tex_pllegs_0");
+        for piece in 0..4 {
+            let model = format!("{}_{piece}", ride.body);
+            add(&model, ride.body_offset, "s_tex_plbody_0");
+        }
+        let ([ahead, up], nose) = ride.head;
+        let head = Transform::from_xyz(ahead * spec.scale, up * spec.scale, 0.0)
+            .with_rotation(Quat::from_rotation_z(nose.to_radians()));
+        let hats = HATS.into_iter().enumerate();
+        let hats = hats.map(|(number, model)| (model, format!("s_tex_hats_{number}")));
+        let worn = std::iter::once(("helmet", "s_sprite2560_0".to_string())).chain(hats);
+        for (gear, (model, texture)) in worn.enumerate() {
+            commands.spawn((
+                RiderGear { vehicle: entity, gear },
+                Mesh3d(library.part(model, [spec.scale; 3], [0.0; 3])),
+                MeshMaterial3d(library.solid(&texture)),
+                head,
+                Visibility::Hidden,
+                ChildOf(rider),
+            ));
+        }
+    }
+    if let Some(wheels) = &spec.wheels {
+        let mesh = library.part(wheels.model, [wheels.scale; 3], [0.0; 3]);
+        for offset in wheels.offsets {
+            let at = wheel_place(*offset, 0.0, 0.0);
+            commands.spawn((
+                Wheel {
+                    vehicle: entity,
+                    offset: *offset,
+                },
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(library.solid(wheels.texture)),
+                Stepped::new(at),
+                at,
+                ChildOf(entity),
+            ));
+        }
+    }
+    entity
+}
+
+fn half_size(cache: &ModelCache, spec: &VehicleSpec) -> Vec2 {
+    let mut half = Vec2::splat(1.0);
+    if let Some(model) = cache.models.get(spec.model) {
+        for vertex in &model.verts {
+            half = half.max(Vec2::new(vertex[0].abs(), vertex[1].abs()) * spec.scale);
+        }
+    }
+    if spec.model_rotation != 0.0 {
+        half = half.yx();
+    }
+    // Mirrors and handlebars do not count.
+    Vec2::new(half.x, (half.y * 0.92).max(5.0))
+}
+
+fn roof_height(cache: &ModelCache, spec: &VehicleSpec) -> f32 {
+    let top = cache.models.get(spec.model).map_or(0.0, |model| {
+        model.verts.iter().map(|vertex| vertex[2]).fold(0.0, f32::max)
+    });
+    spec.body_height + top * spec.scale
+}
+
+fn wheel_position([dx, dy, z]: [f32; 3]) -> Vec3 {
+    Vec3::new(-dy, z, -dx)
+}
+
+/// `rot_x(90 + spin)`, `rot_y(180)`, `rot_z(90 + steering)`.
+fn wheel_place(offset: [f32; 3], spin: f32, steering: f32) -> Transform {
+    Transform::from_translation(wheel_position(offset)).with_rotation(
+        Quat::from_rotation_y((90.0 + steering).to_radians())
+            * Quat::from_rotation_z(180f32.to_radians())
+            * Quat::from_rotation_x((90.0 + spin).to_radians()),
+    )
+}
+
+fn held_controls(doing: &Doing, bike: bool) -> Controls {
+    Controls {
+        throttle: doing.pressed(Action::Accelerate),
+        reverse: doing.pressed(if bike { Action::BikeReverse } else { Action::Reverse }),
+        handbrake: doing.pressed(Action::Handbrake),
+        steer: doing.pressed(Action::SteerLeft) as i32 as f32
+            - doing.pressed(Action::SteerRight) as i32 as f32,
+    }
+}
+
+/// Getting in and out.
+#[allow(clippy::too_many_arguments)]
+pub fn enter_and_leave(
+    mut presses: ResMut<Presses>,
+    collision: Res<CollisionWorld>,
+    crime: Res<Crime>,
+    mut driving: ResMut<DrivingState>,
+    mut player: ResMut<PlayerState>,
+    mut camera: ResMut<CameraRig>,
+    mut peds: MessageWriter<NewPed>,
+    mut vehicles: Query<(Entity, &mut Vehicle)>,
+    mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
 ) {
-    let Some(mesh) = mesh_cache
-        .entry(spec.model)
-        .or_insert_with(|| build_vehicle_mesh(cache, spec, spec.model, meshes))
-        .clone()
+    let pulled_in = driving.board.take().filter(|_| crime.alive());
+    let pressed = std::mem::take(&mut presses.enter) && crime.alive();
+    let Ok((mut stepped, mut visibility)) = body.single_mut() else {
+        return;
+    };
+
+    if let Some(active) = driving.active {
+        let Ok((_, mut vehicle)) = vehicles.get_mut(active) else {
+            driving.active = None;
+            driving.active_name = None;
+            *visibility = Visibility::Inherited;
+            return;
+        };
+        if pressed || !crime.alive() {
+            let Some(spot) = way_out(&vehicle, &collision) else {
+                return;
+            };
+            vehicle.driver = Driver::Nobody;
+            player.place(spot, vehicle.motion.heading);
+            stepped.jump(player.root());
+            camera.yaw = vehicle.motion.heading;
+            *visibility = Visibility::Inherited;
+            driving.active = None;
+            driving.active_name = None;
+        }
+        return;
+    }
+
+    let here = player.position();
+    let within_reach = vehicles
+        .iter()
+        .filter(|(_, vehicle)| vehicle.covers(here, REACH) && !vehicle.locked)
+        .min_by(|a, b| {
+            let distance = |vehicle: &Vehicle| vehicle.position.distance(here);
+            distance(a.1).total_cmp(&distance(b.1))
+        })
+        .map(|(entity, _)| entity);
+    let nearest = pulled_in.or(within_reach);
+    driving.nearby_name = None;
+    let Some((entity, mut vehicle)) = nearest.and_then(|entity| vehicles.get_mut(entity).ok())
     else {
         return;
     };
-    let material = material_cache
-        .entry(spec.texture)
-        .or_insert_with(|| {
-            let image = asset_server.load(format!("textures/{}.png", spec.texture));
-            materials.add(StandardMaterial {
-                base_color_texture: Some(image),
-                unlit: true,
-                cull_mode: None,
-                alpha_mode: AlphaMode::Mask(0.25),
-                perceptual_roughness: 1.0,
-                ..default()
-            })
-        })
-        .clone();
+    driving.nearby_name = Some(vehicle.spec.name);
+    if !pressed && pulled_in.is_none() {
+        return;
+    }
+    if let Driver::Autopilot(_) = vehicle.driver {
+        // The driver is thrown out on the far side.
+        let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
+        peds.write(NewPed::driver_of(vehicle.spec, spot));
+    }
+    vehicle.driver = Driver::Player;
+    vehicle.motion.velocity = Vec2::ZERO;
+    vehicle.hit_by_player = true;
+    *visibility = Visibility::Hidden;
+    driving.active = Some(entity);
+    driving.active_name = Some(vehicle.spec.name);
+    driving.nearby_name = None;
+}
 
-    let extra_mesh = spec.second_model.and_then(|model| {
-        mesh_cache
-            .entry(model)
-            .or_insert_with(|| build_vehicle_mesh(cache, spec, model, meshes))
-            .clone()
-    });
+/// A free spot beside or behind the vehicle.
+pub fn way_out(vehicle: &Vehicle, collision: &CollisionWorld) -> Option<Vec2> {
+    let ahead = direction_vector(vehicle.motion.heading);
+    let left = Vec2::new(ahead.y, -ahead.x);
+    let (side, end) = (vehicle.half.y + 12.0, vehicle.half.x + 12.0);
+    [left * side, -left * side, -ahead * end, ahead * end]
+        .into_iter()
+        .map(|offset| vehicle.position + offset)
+        .find(|spot| !blocked_at(collision, spot.x, spot.y, 7.0))
+}
 
-    let wheel_parts = match (spec.wheel_model, spec.wheel_texture) {
-        (Some(model), Some(texture)) => {
-            let key = (model, spec.wheel_scale.to_bits());
-            let mesh = wheel_mesh_cache
-                .entry(key)
-                .or_insert_with(|| build_wheel_mesh(cache, model, spec.wheel_scale, meshes))
-                .clone();
-            let material = material_cache
-                .entry(texture)
-                .or_insert_with(|| {
-                    let image = asset_server.load(format!("textures/{}.png", texture));
-                    materials.add(StandardMaterial {
-                        base_color_texture: Some(image),
-                        unlit: true,
-                        cull_mode: None,
-                        alpha_mode: AlphaMode::Mask(0.25),
-                        perceptual_roughness: 1.0,
-                        ..default()
-                    })
-                })
-                .clone();
-            mesh.map(|mesh| (mesh, material))
+/// Holding the down arrow at speed lifts the front wheel of a bike.
+fn pull_up(vehicle: &mut Vehicle, held: bool) {
+    let speed = vehicle.motion.speed();
+    if held && vehicle.spec.can_wheelie() && speed > 5.0 {
+        vehicle.wheelie = (vehicle.wheelie + 2.0).min(30.0);
+    } else {
+        vehicle.wheelie = (vehicle.wheelie - 5.0).max(0.0);
+    }
+}
+
+/// Roll every vehicle on by one step and settle what it runs into.
+#[allow(clippy::too_many_arguments)]
+pub fn move_vehicles(
+    doing: Res<Doing>,
+    collision: Res<CollisionWorld>,
+    audio: Res<GameAudio>,
+    mut driving: ResMut<DrivingState>,
+    mut player: ResMut<PlayerState>,
+    mut effects: MessageWriter<Effect>,
+    mut vehicles: Query<(Entity, &mut Vehicle, &mut Stepped)>,
+) {
+    let mut crash = |vehicle: &mut Vehicle, impact: f32, sound: Sfx, listener: Vec2| {
+        if vehicle.dent(impact) {
+            let distance = vehicle.position.distance(listener);
+            audio.play_at(sound, distance);
+            audio.play_at(Sfx::SmallHit, distance);
+            if vehicle.spec.ride.is_some() && vehicle.driven_by_player() {
+                audio.play(Sfx::BikeCrash);
+            }
+            let nose = direction_vector(vehicle.motion.heading) * vehicle.half.x;
+            effects.write(Effect::Smoke {
+                at: vehicle.position + nose,
+                z: 12.0,
+                size: 6.0,
+            });
         }
-        _ => None,
     };
 
-    let entity = commands
-        .spawn((
-            DrivableVehicle {
-                name: spec.name,
-                max_forward_speed: spec.max_forward_speed,
-                max_reverse_speed: spec.max_reverse_speed,
-                acceleration: spec.acceleration,
-                braking: spec.braking,
-                turn_rate: spec.turn_rate,
-                collision_radius: spec.collision_radius,
-                enter_distance: ENTER_DISTANCE,
-            },
-            VehicleDynamics {
-                direction,
-                speed: 0.0,
-            },
-            Transform::from_translation(gm_to_bevy([x, y, 0.0]))
-                .with_rotation(Quat::from_rotation_y(direction.to_radians())),
-            Visibility::default(),
-        ))
-        .id();
-    commands.entity(entity).with_children(|children| {
-        children.spawn((Mesh3d(mesh), MeshMaterial3d(material.clone())));
-        if let Some(mesh) = extra_mesh {
-            children.spawn((Mesh3d(mesh), MeshMaterial3d(material.clone())));
+    for (_, mut vehicle, _) in &mut vehicles {
+        let vehicle = &mut *vehicle;
+        vehicle.bump_pause = vehicle.bump_pause.saturating_sub(1);
+        let old_heading = vehicle.motion.heading;
+        let handling = vehicle.spec.handling;
+        if vehicle.held {
+            vehicle.motion.velocity = Vec2::ZERO;
+            vehicle.motion.rotation = 0.0;
+            continue;
         }
-        if let Some((wheel_mesh, wheel_material)) = wheel_parts {
-            for offset in spec.wheel_offsets.iter().take(spec.wheel_count) {
-                children.spawn((
-                    Mesh3d(wheel_mesh.clone()),
-                    MeshMaterial3d(wheel_material.clone()),
-                    Transform::from_translation(gm_to_bevy(*offset)),
-                ));
+        match vehicle.driver {
+            Driver::Player => {
+                let bike = vehicle.spec.can_wheelie();
+                // The down arrow brakes a car but lifts the front of a bike.
+                let lift = bike && doing.pressed(Action::Wheelie);
+                vehicle.motion.step(handling, held_controls(&doing, bike));
+                pull_up(vehicle, lift);
+            }
+            // `traffic.rs` has already chosen the motion.
+            Driver::Autopilot(pilot) if pilot.wait == 0 => {}
+            _ => {
+                // Whoever left it has put on the handbrake.
+                let parked = Controls {
+                    handbrake: true,
+                    ..default()
+                };
+                vehicle.motion.step(handling, parked);
             }
         }
-    });
-}
-
-fn build_vehicle_mesh(
-    cache: &ModelCache,
-    spec: VehicleSpec,
-    model_name: &'static str,
-    meshes: &mut Assets<Mesh>,
-) -> Option<Handle<Mesh>> {
-    let Some(model) = cache.models.get(model_name) else {
-        warn!("missing vehicle model {}", model_name);
-        return None;
-    };
-    if model.verts.is_empty() {
-        warn!("vehicle model {} has no vertices", model_name);
-        return None;
-    }
-
-    let (sin, cos) = spec.model_rotation.to_radians().sin_cos();
-    let positions = model
-        .verts
-        .iter()
-        .map(|vertex| {
-            let x = vertex[0] * spec.scale;
-            let y = vertex[1] * spec.scale;
-            let z = vertex[2] * spec.scale + spec.body_height;
-            gm_to_bevy([x * cos - y * sin, x * sin + y * cos, z]).to_array()
-        })
-        .collect();
-    let mut indices = Vec::with_capacity(model.verts.len());
-    for base in (0..model.verts.len() as u32).step_by(3) {
-        if base + 2 < model.verts.len() as u32 {
-            indices.extend([base, base + 1, base + 2]);
+        if vehicle.motion.speed() == 0.0 && vehicle.motion.rotation == 0.0 {
+            continue;
+        }
+        if let Some(impact) = vehicle.advance(&collision, old_heading) {
+            crash(vehicle, impact, Sfx::WallHit, player.position());
+            if let Driver::Autopilot(pilot) = &mut vehicle.driver {
+                pilot.speed = 0.0;
+                pilot.wait = 20;
+            }
         }
     }
 
-    Some(meshes.add(build_mesh(positions, model.uvs.clone(), indices)))
-}
-
-fn build_wheel_mesh(
-    cache: &ModelCache,
-    model_name: &'static str,
-    scale: f32,
-    meshes: &mut Assets<Mesh>,
-) -> Option<Handle<Mesh>> {
-    let Some(model) = cache.models.get(model_name) else {
-        warn!("missing wheel model {}", model_name);
-        return None;
-    };
-    let mut positions = Vec::with_capacity(model.verts.len());
-    for vertex in &model.verts {
-        let mut point = [vertex[0] * scale, vertex[1] * scale, vertex[2] * scale];
-        point = rotate_x(point, 90.0);
-        point = rotate_y(point, 180.0);
-        point = rotate_z(point, 90.0);
-        positions.push(gm_to_bevy(point).to_array());
-    }
-    let mut indices = Vec::with_capacity(model.verts.len());
-    for base in (0..model.verts.len() as u32).step_by(3) {
-        if base + 2 < model.verts.len() as u32 {
-            indices.extend([base, base + 1, base + 2]);
+    let mut pairs = vehicles.iter_combinations_mut::<2>();
+    while let Some([(_, mut a, _), (_, mut b, _)]) = pairs.fetch_next() {
+        if let Some(impact) = bump(&mut a, &mut b, &collision) {
+            let by_player = a.driven_by_player() || b.driven_by_player();
+            let listener = player.position();
+            for vehicle in [&mut *a, &mut *b] {
+                vehicle.hit_by_player |= by_player;
+                crash(vehicle, impact, Sfx::CarHit, listener);
+                if let Driver::Autopilot(pilot) = &mut vehicle.driver {
+                    if pilot.wait == 0 && impact > 1.0 {
+                        pilot.speed = 0.0;
+                        pilot.wait = 60;
+                        if vehicle.spec.crew.is_none() {
+                            audio.play_at(Sfx::Horn, vehicle.position.distance(listener));
+                        }
+                    }
+                }
+            }
         }
     }
-    let uvs = if model.uvs.iter().all(|uv| uv[0] == 0.0 && uv[1] == 0.0) {
-        model
-            .verts
-            .iter()
-            .map(|vertex| {
-                let radial_y = vertex[1] / 4.5;
-                let radial_z = vertex[2] / 4.5;
-                [0.34 + radial_y * 0.17, 0.66 + radial_z * 0.17]
-            })
-            .collect()
-    } else {
-        model.uvs.clone()
-    };
-    Some(meshes.add(build_mesh(positions, uvs, indices)))
+
+    for (entity, vehicle, mut stepped) in &mut vehicles {
+        stepped.set(vehicle.root());
+        if driving.active == Some(entity) {
+            player.ride(vehicle.position, vehicle.motion.heading, vehicle.motion.velocity);
+            driving.speed = vehicle.motion.speed();
+            driving.skid = if doing.pressed(Action::Handbrake) && driving.speed > 1.0 {
+                1.0
+            } else {
+                ((vehicle.motion.slide() - 0.25) * 2.0).clamp(0.0, 1.0)
+            };
+            driving.health = vehicle.health;
+        }
+    }
+    if driving.active.is_none() {
+        driving.speed = 0.0;
+        driving.skid = 0.0;
+    }
 }
 
-fn rotate_x(point: [f32; 3], degrees: f32) -> [f32; 3] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    [
-        point[0],
-        point[1] * cos - point[2] * sin,
-        point[1] * sin + point[2] * cos,
-    ]
+/// Push two overlapping vehicles apart. Returns how fast they met.
+fn bump(a: &mut Vehicle, b: &mut Vehicle, world: &CollisionWorld) -> Option<f32> {
+    if a.position.distance(b.position) > a.half.x + b.half.x {
+        return None;
+    }
+    let reach = a.half.y + b.half.y;
+    let (from, to) = a
+        .circles()
+        .flat_map(|from| b.circles().map(move |to| (from, to)))
+        .min_by(|x, y| x.0.distance(x.1).total_cmp(&y.0.distance(y.1)))?;
+    let overlap = reach - from.distance(to);
+    if overlap <= 0.0 {
+        return None;
+    }
+    let normal = (from - to).normalize_or(Vec2::X);
+    let weight = |vehicle: &Vehicle| vehicle.half.x * vehicle.half.y;
+    let share = weight(b) / (weight(a) + weight(b));
+    for (vehicle, push) in [
+        (&mut *a, normal * overlap * share),
+        (&mut *b, -normal * overlap * (1.0 - share)),
+    ] {
+        let heading = vehicle.motion.heading;
+        let touching = vehicle.contacts(world, vehicle.position, heading).len();
+        let moved = vehicle.position + push;
+        if vehicle.contacts(world, moved, heading).len() <= touching {
+            vehicle.position = moved;
+        }
+    }
+    let closing = -(a.motion.velocity - b.motion.velocity).dot(normal);
+    if closing <= 0.0 {
+        return Some(0.0);
+    }
+    let impulse = normal * closing * 1.2;
+    a.motion.velocity += impulse * share;
+    b.motion.velocity -= impulse * (1.0 - share);
+    Some(closing)
 }
 
-fn rotate_y(point: [f32; 3], degrees: f32) -> [f32; 3] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    [
-        point[0] * cos + point[2] * sin,
-        point[1],
-        -point[0] * sin + point[2] * cos,
-    ]
-}
-
-fn rotate_z(point: [f32; 3], degrees: f32) -> [f32; 3] {
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    [
-        point[0] * cos - point[1] * sin,
-        point[0] * sin + point[1] * cos,
-        point[2],
-    ]
-}
-
-pub fn setup_hud(mut commands: Commands, asset_server: Res<AssetServer>) {
-    commands.spawn((
-        VehicleHud,
-        Text::new(
-            "HEALTH 100      $0      ☆☆☆☆☆\nWASD MOVE   SHIFT RUN   SPACE JUMP   E ENTER VEHICLE",
-        ),
-        TextFont {
-            font_size: FontSize::Px(18.0),
-            ..default()
-        },
-        TextColor(Color::srgb(1.0, 0.96, 0.80)),
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(24.0),
-            bottom: Val::Px(20.0),
-            ..default()
-        },
-        ZIndex(10),
-    ));
-
-    let map_texture = asset_server.load("textures/s_sprMinimap_0.png");
-    let mut map_image = ImageNode::new(map_texture);
-    map_image.rect = Some(Rect::new(0.0, 0.0, 110.0, 110.0));
-    let map_panel = commands
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                right: Val::Px(22.0),
-                bottom: Val::Px(22.0),
-                width: Val::Px(170.0),
-                height: Val::Px(170.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.06, 0.08, 0.09)),
-            ZIndex(10),
-        ))
-        .id();
-    commands.entity(map_panel).with_children(|children| {
-        children.spawn((
-            MiniMapImage,
-            map_image,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(5.0),
-                top: Val::Px(5.0),
-                width: Val::Px(160.0),
-                height: Val::Px(160.0),
-                ..default()
-            },
-        ));
-        children.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(82.0),
-                top: Val::Px(82.0),
-                width: Val::Px(6.0),
-                height: Val::Px(6.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.95, 0.95, 0.80)),
-        ));
-    });
-    commands.insert_resource(DrivingState::default());
-}
-
-pub fn vehicle_control(
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    collision: Res<CollisionWorld>,
+/// Smoke from wrecked engines, and the end of cars that took too much.
+#[allow(clippy::too_many_arguments)]
+pub fn burn_and_explode(
+    mut commands: Commands,
+    mut crime: ResMut<Crime>,
     mut driving: ResMut<DrivingState>,
-    mut player_state: ResMut<PlayerState>,
-    mut camera_rig: ResMut<CameraRig>,
-    mut vehicles: Query<(
-        Entity,
-        &mut Transform,
-        &DrivableVehicle,
-        &mut VehicleDynamics,
-    )>,
-    mut player_transform: Query<&mut Transform, (With<Player>, Without<DrivableVehicle>)>,
-    mut player_visibility: Query<&mut Visibility, With<Player>>,
+    mut player: ResMut<PlayerState>,
+    collision: Res<CollisionWorld>,
+    mut effects: MessageWriter<Effect>,
+    vehicles: Query<(Entity, &Vehicle)>,
+    mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.05);
-
-    if let Some(active) = driving.active {
-        let Ok((_, mut transform, vehicle, mut dynamics)) = vehicles.get_mut(active) else {
+    let mut rng = rand::thread_rng();
+    for (entity, vehicle) in &vehicles {
+        let pause = match vehicle.health {
+            health if health < 15.0 => 5.0,
+            health if health < 30.0 => 8.0,
+            _ => continue,
+        };
+        if rng.gen_range(0.0..pause) < 1.0 {
+            let nose = direction_vector(vehicle.motion.heading) * vehicle.half.x * 0.7;
+            effects.write(Effect::Smoke {
+                at: vehicle.position + nose,
+                z: 16.0,
+                size: 4.0 + rng.gen_range(0.0..12.0),
+            });
+        }
+        if vehicle.health >= 1.0 {
+            continue;
+        }
+        if driving.active == Some(entity) {
+            let spot = way_out(vehicle, &collision).unwrap_or(vehicle.position);
+            player.place(spot, vehicle.motion.heading);
+            if let Ok((mut stepped, mut visibility)) = body.single_mut() {
+                stepped.jump(player.root());
+                *visibility = Visibility::Inherited;
+            }
             driving.active = None;
             driving.active_name = None;
-            driving.speed = 0.0;
-            return;
-        };
-
-        driving.nearby_name = None;
-        if keys.just_pressed(KeyCode::KeyE) {
-            let (sin, cos) = dynamics.direction.to_radians().sin_cos();
-            let candidates = [
-                (
-                    transform.translation.x + sin * 28.0,
-                    transform.translation.z - cos * 28.0,
-                ),
-                (
-                    transform.translation.x - sin * 28.0,
-                    transform.translation.z + cos * 28.0,
-                ),
-                (
-                    transform.translation.x - cos * 38.0,
-                    transform.translation.z - sin * 38.0,
-                ),
-            ];
-            if let Some((x, y)) = candidates
-                .into_iter()
-                .find(|(x, y)| !blocked_at(&collision, *x, *y, 7.0))
-            {
-                player_state.x = x;
-                player_state.y = y;
-                player_state.z = 0.0;
-                player_state.dir = dynamics.direction;
-                player_state.vel = Vec2::ZERO;
-                player_state.vertical_vel = 0.0;
-                player_state.on_ground = true;
-                if let Ok(mut player) = player_transform.single_mut() {
-                    player.translation = gm_to_bevy([x, y, 0.0]);
-                    player.rotation = Quat::from_rotation_y(dynamics.direction.to_radians());
-                }
-                if let Ok(mut visibility) = player_visibility.single_mut() {
-                    *visibility = Visibility::Visible;
-                }
-                transform.translation.y = 0.0;
-                driving.active = None;
-                driving.active_name = None;
-                driving.speed = 0.0;
-                return;
-            }
+            crime.hurt(25.0);
         }
-
-        let throttle = keys.pressed(KeyCode::KeyW);
-        let reverse = keys.pressed(KeyCode::KeyS);
-        if throttle && !reverse {
-            dynamics.speed += vehicle.acceleration * dt;
-        } else if reverse && !throttle {
-            if dynamics.speed > 0.0 {
-                dynamics.speed = (dynamics.speed - vehicle.braking * dt).max(0.0);
-            } else {
-                dynamics.speed -= vehicle.acceleration * 0.75 * dt;
-            }
-        } else {
-            dynamics.speed *= (-1.4 * dt).exp();
-        }
-        dynamics.speed = dynamics
-            .speed
-            .clamp(-vehicle.max_reverse_speed, vehicle.max_forward_speed);
-
-        let steer = (if keys.pressed(KeyCode::KeyA) {
-            1.0
-        } else {
-            0.0
-        }) - (if keys.pressed(KeyCode::KeyD) {
-            1.0
-        } else {
-            0.0
+        effects.write(Effect::Explosion {
+            at: vehicle.position,
+            by_player: vehicle.hit_by_player,
         });
-        if steer != 0.0 && dynamics.speed.abs() > 0.5 {
-            let speed_factor = (dynamics.speed.abs() / 18.0).clamp(0.24, 1.0);
-            let reverse_factor = dynamics.speed.signum();
-            dynamics.direction = (dynamics.direction
-                + steer * vehicle.turn_rate * speed_factor * reverse_factor * dt)
-                .rem_euclid(360.0);
-        }
-
-        if keys.pressed(KeyCode::Space) {
-            dynamics.speed *= (-5.0 * dt).exp();
-        }
-
-        let angle = dynamics.direction.to_radians();
-        let next_x = transform.translation.x + angle.cos() * dynamics.speed * dt;
-        let next_y = transform.translation.z - angle.sin() * dynamics.speed * dt;
-        if !blocked_at(&collision, next_x, next_y, vehicle.collision_radius) {
-            transform.translation.x = next_x;
-            transform.translation.z = next_y;
-        } else {
-            dynamics.speed *= -0.12;
-        }
-        transform.rotation = Quat::from_rotation_y(dynamics.direction.to_radians());
-
-        player_state.x = transform.translation.x;
-        player_state.y = transform.translation.z;
-        player_state.z = 0.0;
-        player_state.dir = dynamics.direction;
-        player_state.vel = Vec2::new(angle.cos(), -angle.sin()) * dynamics.speed;
-        driving.speed = dynamics.speed;
-        driving.active_name = Some(vehicle.name);
-        return;
-    }
-
-    driving.speed = 0.0;
-    driving.active_name = None;
-    let nearest = vehicles
-        .iter_mut()
-        .map(|(entity, transform, vehicle, _)| {
-            let delta = Vec2::new(
-                transform.translation.x - player_state.x,
-                transform.translation.z - player_state.y,
-            );
-            (entity, vehicle.name, delta.length(), vehicle.enter_distance)
-        })
-        .filter(|(_, _, distance, limit)| *distance <= *limit)
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-
-    if let Some((entity, name, _, _)) = nearest {
-        driving.nearby_name = Some(name);
-        if keys.just_pressed(KeyCode::KeyE) {
-            if let Ok((_, mut transform, _, mut dynamics)) = vehicles.get_mut(entity) {
-                dynamics.speed = 0.0;
-                player_state.x = transform.translation.x;
-                player_state.y = transform.translation.z;
-                player_state.z = 0.0;
-                player_state.dir = dynamics.direction;
-                player_state.vel = Vec2::ZERO;
-                player_state.vertical_vel = 0.0;
-                player_state.on_ground = true;
-                camera_rig.yaw = dynamics.direction;
-                transform.translation.y = 0.0;
-                if let Ok(mut player) = player_transform.single_mut() {
-                    player.translation = gm_to_bevy([player_state.x, player_state.y, 0.0]);
-                    player.rotation = Quat::from_rotation_y(dynamics.direction.to_radians());
-                }
-                if let Ok(mut visibility) = player_visibility.single_mut() {
-                    *visibility = Visibility::Hidden;
-                }
-                driving.active = Some(entity);
-                driving.active_name = Some(name);
-                driving.nearby_name = None;
-            }
-        }
-    } else {
-        driving.nearby_name = None;
+        effects.write(Effect::Wreck {
+            at: vehicle.position,
+            direction: vehicle.motion.heading,
+            by_player: vehicle.hit_by_player,
+        });
+        commands.entity(entity).despawn();
     }
 }
 
-pub fn update_hud(
-    driving: Res<DrivingState>,
-    player: Res<PlayerState>,
-    mut hud: Query<&mut Text, With<VehicleHud>>,
-    mut minimap: Query<&mut ImageNode, With<MiniMapImage>>,
+/// Lean, squat and dive of the body, the wheels, and who sits on the bike.
+pub fn tilt_vehicles(
+    vehicles: Query<&Vehicle>,
+    mut bodies: Query<(&Chassis, &mut Stepped), Without<Wheel>>,
+    mut wheels: Query<(&Wheel, &mut Stepped), Without<Chassis>>,
+    mut riders: Query<(&Rider, &mut Visibility)>,
 ) {
-    let map_left = (player.x / 22.0 - 37.0).clamp(0.0, 456.0);
-    let map_top = (player.y / 22.0 - 37.0).clamp(0.0, 352.0);
-    if let Ok(mut image) = minimap.single_mut() {
-        image.rect = Some(Rect::new(
-            map_left,
-            map_top,
-            map_left + 110.0,
-            map_top + 110.0,
-        ));
+    for (chassis, mut stepped) in &mut bodies {
+        let Ok(vehicle) = vehicles.get(chassis.0) else {
+            continue;
+        };
+        // A bike on one wheel turns about that wheel.
+        let rise = vehicle.wheelie.to_radians().sin() * vehicle.half.x * 0.5;
+        let at = Transform::from_xyz(0.0, vehicle.spec.body_height + rise, 0.0);
+        stepped.set(at.with_rotation(body_tilt(vehicle)));
+    }
+    for (wheel, mut stepped) in &mut wheels {
+        let Ok(vehicle) = vehicles.get(wheel.vehicle) else {
+            continue;
+        };
+        let front = wheel.offset[1] < 0.0;
+        let turn = match &vehicle.spec.wheels {
+            Some(wheels) if front => vehicle.motion.steering * wheels.steer,
+            _ => 0.0,
+        };
+        let mut at = wheel_place(wheel.offset, vehicle.motion.wheel_spin, turn);
+        if vehicle.spec.ride.is_some() {
+            // The wheels of a bike lean with it.
+            let lean = body_tilt(vehicle);
+            at.translation = lean * at.translation;
+            at.translation.y += vehicle.wheelie.to_radians().sin() * vehicle.half.x * 0.5;
+            at.rotation = lean * at.rotation;
+        }
+        stepped.set(at);
+    }
+    for (rider, mut visibility) in &mut riders {
+        let ridden = vehicles
+            .get(rider.0)
+            .is_ok_and(|vehicle| vehicle.driver != Driver::Nobody);
+        visibility.set_if_neq(if ridden {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+fn body_tilt(vehicle: &Vehicle) -> Quat {
+    let motion = &vehicle.motion;
+    let roll = match &vehicle.spec.ride {
+        Some(ride) => -motion.roll * ride.lean,
+        None => motion.roll,
+    };
+    let pitch = motion.pitch + vehicle.wheelie;
+    Quat::from_rotation_z(pitch.to_radians()) * Quat::from_rotation_x(roll.to_radians())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hats_and_helmets_sit_on_the_riders_heads() {
+        let cache = crate::modelfmt::load_model_cache();
+        let corners = |model: &str| -> Vec<Vec3> {
+            cache.models[model].verts.iter().map(|vertex| Vec3::from(*vertex)).collect()
+        };
+        // Everything above the neck of the standing player.
+        let head: Vec<Vec3> = corners("body1").into_iter().filter(|at| at.z > 1.9).collect();
+        assert!(head.len() > 50);
+        for spec in [&CROSSBIKE, &STREET_BIKE, &VESPA, &DELIVERY_VESPA] {
+            let ride = spec.ride.as_ref().unwrap();
+            let rider: Vec<Vec3> = (0..4)
+                .flat_map(|piece| corners(&format!("{}_{piece}", ride.body)))
+                .map(|at| at + Vec3::from(ride.body_offset))
+                .collect();
+            let ([ahead, up], nose) = ride.head;
+            let (sin, cos) = nose.to_radians().sin_cos();
+            for at in &head {
+                let there = Vec3::new(at.x * cos - at.z * sin + ahead, at.y, at.x * sin + at.z * cos + up);
+                let off = rider.iter().map(|corner| corner.distance(there)).fold(9.0, f32::min);
+                assert!(off < 0.06, "{}: {off} away from the head", spec.name);
+            }
+        }
     }
 
-    let Ok(mut text) = hud.single_mut() else {
-        return;
-    };
-    let message = if let Some(name) = driving.active_name {
-        format!(
-            "HEALTH 100      $0      ☆☆☆☆☆\n{}   {:03} KM/H\nW/S DRIVE   A/D STEER   SPACE BRAKE   H HORN   E EXIT",
-            name.to_ascii_uppercase(),
-            (driving.speed.abs() * 1.8).round() as u32,
-        )
-    } else if let Some(name) = driving.nearby_name {
-        format!(
-            "HEALTH 100      $0      ☆☆☆☆☆\nWASD MOVE   SHIFT RUN   SPACE JUMP\nE ENTER {}",
-            name.to_ascii_uppercase(),
-        )
-    } else {
-        "HEALTH 100      $0      ☆☆☆☆☆\nWASD MOVE   SHIFT RUN   SPACE JUMP   E ENTER VEHICLE"
-            .to_string()
-    };
-    **text = message;
+    fn test_car(position: Vec2, velocity: Vec2) -> Vehicle {
+        Vehicle {
+            spec: &MUSTANG,
+            position,
+            motion: CarMotion {
+                velocity,
+                ..default()
+            },
+            half: Vec2::new(43.0, 17.0),
+            roof: 25.0,
+            health: FULL_HEALTH,
+            driver: Driver::Nobody,
+            passing: false,
+            hit_by_player: false,
+            destination: None,
+            locked: false,
+            wheelie: 0.0,
+            held: false,
+            bump_pause: 0,
+        }
+    }
+
+    /// The original's draw code for `lDirection = 0` puts a wheel at
+    /// `x - dy`, `y - dx`; cars are longer (x) than they are wide (z).
+    #[test]
+    fn wheels_sit_along_the_car() {
+        assert_eq!(
+            wheel_position([17.0, -28.0, 7.0]),
+            Vec3::new(28.0, 7.0, -17.0)
+        );
+        for spec in TRAFFIC_ROSTER {
+            for offset in spec.wheels.as_ref().unwrap().offsets {
+                let wheel = wheel_position(*offset);
+                assert!(wheel.x.abs() > wheel.z.abs(), "{} {wheel}", spec.name);
+            }
+        }
+    }
+
+    #[test]
+    fn cars_lean_out_of_a_corner_and_bikes_into_it() {
+        let mut car = test_car(Vec2::ZERO, Vec2::ZERO);
+        // Turning left while facing east; the right-hand side is +z.
+        car.motion.roll = 4.0;
+        assert!((body_tilt(&car) * Vec3::Y).z > 0.0);
+        car.spec = &STREET_BIKE;
+        assert!((body_tilt(&car) * Vec3::Y).z < -0.2);
+        car.motion.pitch = 2.0;
+        assert!((body_tilt(&car) * Vec3::X).y > 0.0, "power lifts the nose");
+    }
+
+    #[test]
+    fn every_model_and_texture_exists() {
+        let cache = crate::modelfmt::load_model_cache();
+        let textures = crate::modelfmt::asset_root().join("textures");
+        let specs = TRAFFIC_ROSTER
+            .into_iter()
+            .chain(FIXED_VEHICLES.map(|fixed| fixed.1))
+            .chain([&POLICE_CAR, &FBI_TRUCK, &TANK, &FATHER_RAM]);
+        for spec in specs {
+            let mut models = vec![spec.model.to_string()];
+            models.extend(spec.second_model.map(String::from));
+            models.extend(spec.wheels.as_ref().map(|wheels| wheels.model.to_string()));
+            if let Some(ride) = &spec.ride {
+                models.push(ride.legs.to_string());
+                models.extend((0..4).map(|piece| format!("{}_{piece}", ride.body)));
+            }
+            for model in models {
+                assert!(cache.models.contains_key(&model), "{}: {model}", spec.name);
+            }
+            for paint in 0..spec.paints {
+                let file = textures.join(format!("{}.png", spec.paint(paint)));
+                assert!(file.exists(), "{file:?}");
+            }
+            let half = half_size(&cache, spec);
+            assert!(half.x > half.y && half.x < 110.0, "{} {half}", spec.name);
+        }
+    }
+
+    #[test]
+    fn a_crash_passes_speed_on_and_parts_the_cars() {
+        let world = CollisionWorld::default();
+        let mut a = test_car(Vec2::ZERO, Vec2::new(10.0, 0.0));
+        let mut b = test_car(Vec2::new(80.0, 0.0), Vec2::ZERO);
+        let impact = bump(&mut a, &mut b, &world).unwrap();
+        assert_eq!(impact, 10.0);
+        assert!(b.motion.velocity.x > 5.0 && a.motion.velocity.x < 5.0);
+        assert!(b.position.x - a.position.x > 85.0);
+        assert!(a.dent(impact) && !a.dent(impact), "one dent per crash");
+    }
+
+    #[test]
+    fn thin_fences_push_back_square_on() {
+        let world = crate::world::town_collision();
+        // The fence along the railway, hit at an angle.
+        let mut car = test_car(Vec2::new(5500.0, 1250.0), Vec2::new(4.0, -10.0));
+        car.motion.heading = 68.0;
+        let impact = (0..60).find_map(|_| car.advance(&world, 68.0));
+        assert!(impact.is_some_and(|impact| impact > 8.0), "{impact:?}");
+        assert!(car.motion.velocity.y > 0.0 && car.motion.velocity.x > 0.0);
+    }
+
+    #[test]
+    fn walls_stop_cars_without_trapping_them() {
+        let world = crate::world::town_collision();
+        // Straight at the burger shop from the street to the south of it.
+        let mut car = test_car(Vec2::new(5856.0, 1650.0), Vec2::ZERO);
+        car.motion.heading = 90.0;
+        let gas = Controls {
+            throttle: true,
+            ..default()
+        };
+        let mut impacts = 0;
+        for _ in 0..200 {
+            let heading = car.motion.heading;
+            car.motion.step(&physics::CAR, gas);
+            impacts += car.advance(&world, heading).is_some() as u32;
+        }
+        assert!(impacts > 0 && car.position.y > 1510.0, "{}", car.position);
+        let stuck = car.position;
+        for _ in 0..90 {
+            let heading = car.motion.heading;
+            let back = Controls {
+                reverse: true,
+                ..default()
+            };
+            car.motion.step(&physics::CAR, back);
+            car.advance(&world, heading);
+        }
+        assert!(car.position.distance(stuck) > 60.0, "cannot back out");
+    }
 }

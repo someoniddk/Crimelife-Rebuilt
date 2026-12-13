@@ -1,18 +1,48 @@
-use bevy::audio::SpatialListener;
+//! The player on foot, and the camera.
+
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use std::f32::consts::PI;
 
-use crate::modelfmt::{asset_root, build_parts_mesh, gm_to_bevy, ModelCache, Part};
-use crate::vehicles::DrivingState;
-use crate::world::CollisionWorld;
-
-const ORIGINAL_ROOM_FPS: f32 = 30.0;
-const ON_FOOT_CAMERA_DISTANCE: f32 = 74.0;
+use crate::controls::{Action, Doing};
+use crate::crime::Crime;
+use crate::dialog::Dialogs;
+use crate::grapple::{Grapple, GrapplePart};
+use crate::library::Library;
+use crate::modelfmt::gm_to_bevy;
+use crate::npcs::fall_dead;
+use crate::physics::{direction_vector, turn_between, vector_direction};
+use crate::progress::Progress;
+use crate::rig::{
+    figure_at, spawn_figure, Outfit, Pose, Sockets, LEAN, PLAYER_RUN, PLAYER_WALK,
+};
+use crate::settings::Settings;
+use crate::steps::{Presses, Stepped};
+use crate::vehicles::{DrivingState, Rider, Vehicle};
+use crate::weapons::WeaponState;
+use crate::world::{CollisionWorld, INDOORS};
 
 pub const SPAWN_X: f32 = 3881.0;
 pub const SPAWN_Y: f32 = 6352.0;
+
+const WALK_SPEED: f32 = 3.0;
+const RUN_SPEED: f32 = 6.0;
+const JUMP_SPEED: f32 = 4.0;
+const GRAVITY: f32 = 0.5;
+const WIDTH: f32 = 5.0;
+
+/// Degrees the view turns per pixel of mouse movement.
+const MOUSE_TURN: f32 = 1.0 / 12.0;
+const EYE_HEIGHT: f32 = 32.0;
+const EYE_DISTANCE: f32 = 64.0;
+const AIM_SHOULDER: f32 = 10.0;
+const NORMAL_VIEW: f32 = 50.0;
+const AIM_VIEW: f32 = 38.0;
+const SCOPE_VIEW: f32 = 9.0;
+/// The eye at the telescope is this far ahead of the player's middle.
+const SCOPE_REACH: f32 = 8.0;
 
 #[derive(Resource)]
 pub struct PlayerState {
@@ -20,9 +50,14 @@ pub struct PlayerState {
     pub y: f32,
     pub z: f32,
     pub dir: f32,
+    /// Pixels per step.
     pub vel: Vec2,
-    pub on_ground: bool,
-    pub vertical_vel: f32,
+    on_ground: bool,
+    vertical_vel: f32,
+    dying_steps: u32,
+    /// Back on their feet, though the player cannot move them yet.
+    waking: bool,
+    driving: bool,
 }
 
 impl Default for PlayerState {
@@ -36,60 +71,100 @@ impl Default for PlayerState {
             vel: Vec2::ZERO,
             on_ground: true,
             vertical_vel: 0.0,
+            dying_steps: 0,
+            waking: false,
+            driving: false,
         }
+    }
+}
+
+impl PlayerState {
+    pub fn position(&self) -> Vec2 {
+        Vec2::new(self.x, self.y)
+    }
+
+    /// Where the police aim, in room coordinates.
+    pub fn chest(&self) -> Vec3 {
+        let height = if self.driving { 14.0 } else { 20.0 };
+        Vec3::new(self.x, self.y, self.z + height)
+    }
+
+    pub fn root(&self) -> Transform {
+        figure_at(self.position(), self.z, self.dir)
+    }
+
+    /// Stand somewhere else.
+    pub fn place(&mut self, position: Vec2, direction: f32) {
+        *self = Self {
+            x: position.x,
+            y: position.y,
+            dir: direction,
+            ..default()
+        };
+    }
+
+    /// Stand somewhere after having died.
+    pub fn wake(&mut self, position: Vec2, direction: f32) {
+        self.place(position, direction);
+        self.waking = true;
+    }
+
+    /// Sit in a moving vehicle.
+    pub fn ride(&mut self, position: Vec2, direction: f32, velocity: Vec2) {
+        self.place(position, direction);
+        self.vel = velocity;
+        self.driving = true;
     }
 }
 
 #[derive(Component)]
 pub struct Player;
 
+/// A part of the player's figure that shows clothes from the wardrobe.
+#[derive(Component, Clone, Copy)]
+pub enum Cloth {
+    Torso = 0,
+    Legs = 1,
+}
+
+/// A hat or glasses, with its number in the wardrobe.
+#[derive(Component)]
+pub struct Headgear(pub usize);
+
+/// Models and texture numbers of the hats and glasses, in wardrobe order.
+pub const HATS: [&str; 4] = ["hat1", "hat2", "glasses1", "spikes"];
+
+/// Carries what the player wears on the head. The head of an aiming body is
+/// part of that body, so this has to move along with it.
+#[derive(Component)]
+pub struct Head;
+
 #[derive(Component)]
 pub struct FollowCamera;
 
-#[derive(Component)]
-pub(crate) struct PlayerWeaponSocket;
+/// Entities that weapons attach to.
+#[derive(Resource)]
+pub struct PlayerBody {
+    pub root: Entity,
+    pub sockets: Sockets,
+}
 
 #[derive(Resource)]
 pub struct CameraRig {
     pub yaw: f32,
     pub pitch: f32,
-}
-
-#[derive(Component)]
-pub(crate) struct PlayerLimb {
-    joint: PlayerJoint,
-}
-
-#[derive(Clone, Copy)]
-enum PlayerJoint {
-    Torso,
-    RightThigh,
-    RightShin,
-    LeftThigh,
-    LeftShin,
-    RightUpperArm,
-    RightForearm,
-    LeftUpperArm,
-    LeftForearm,
-}
-
-#[derive(Resource)]
-pub(crate) struct PlayerAnimation {
-    phase: f32,
-    joints: [f32; 8],
-    torso: f32,
-    waist: f32,
-}
-
-impl Default for PlayerAnimation {
-    fn default() -> Self {
-        Self {
-            phase: 0.0,
-            joints: [0.0; 8],
-            torso: 0.0,
-            waist: 14.0,
-        }
-    }
+    /// Seconds since the mouse last moved.
+    idle: f32,
+    /// How far the eye is behind the player right now.
+    distance: f32,
+    /// 0 for the normal view, 1 while aiming.
+    aim: f32,
+    /// Part of the usual distance behind a car that is free.
+    drive_room: f32,
+    /// Looking through a telescope, out of the player's own eyes.
+    pub scoped: bool,
+    /// How far the eye is over the right (1) or left (-1) shoulder.
+    shoulder: f32,
 }
 
 impl Default for CameraRig {
@@ -98,194 +173,111 @@ impl Default for CameraRig {
             // The original GameMaker camera starts at 20 degrees.
             yaw: 20.0,
             pitch: -4.0,
+            idle: 10.0,
+            distance: EYE_DISTANCE,
+            aim: 0.0,
+            drive_room: 1.0,
+            scoped: false,
+            shoulder: 0.0,
         }
     }
 }
 
-pub fn setup_player(
-    mut commands: Commands,
-    cache: Res<ModelCache>,
-    asset_server: Res<AssetServer>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    commands.insert_resource(CameraRig::default());
+impl CameraRig {
+    /// Eye and viewing direction on foot, in room coordinates.
+    pub fn sight(&self, at: Vec3) -> (Vec3, Vec3) {
+        let (sin, cos) = self.pitch.to_radians().sin_cos();
+        let way = (direction_vector(self.yaw) * cos).extend(sin);
+        let right = direction_vector(self.yaw - 90.0) * AIM_SHOULDER * self.shoulder;
+        let mut eye = at + Vec3::Z * EYE_HEIGHT - way * self.distance + right.extend(0.0);
+        eye.z = eye.z.max(1.5);
+        (eye, way)
+    }
 
-    let body_tex: Handle<Image> = asset_server.load("textures/skinfix/s_tex_plbody_0.png");
-    let legs_tex: Handle<Image> = asset_server.load("textures/s_tex_pllegs_0.png");
+    pub fn kick(&mut self, degrees: f32) {
+        self.pitch = (self.pitch + degrees).min(60.0);
+    }
+}
 
-    let body_mat = materials.add(StandardMaterial {
-        base_color_texture: Some(body_tex),
-        unlit: true,
-        cull_mode: None,
-        alpha_mode: AlphaMode::Mask(0.4),
-        perceptual_roughness: 1.0,
-        ..default()
-    });
-    let legs_mat = materials.add(StandardMaterial {
-        base_color_texture: Some(legs_tex),
-        unlit: true,
-        cull_mode: None,
-        alpha_mode: AlphaMode::Mask(0.4),
-        perceptual_roughness: 1.0,
-        ..default()
-    });
-
-    let body_parts = [
-        Part {
-            model: "body0",
-            scale: [6.4, 6.4, 6.4],
-            translation: [0.1, 0.0, 0.0],
-            rot_y: 0.0,
-        },
-        Part {
-            model: "body1",
-            scale: [6.4, 6.4, 6.4],
-            translation: [0.1, 0.0, 0.0],
-            rot_y: 0.0,
-        },
-        Part {
-            model: "body2",
-            scale: [6.4, 6.4, 6.4],
-            translation: [0.1, 0.0, 0.0],
-            rot_y: 0.0,
-        },
-    ];
-    let pelvis_part = [Part {
-        model: "lowbody",
-        scale: [6.4, 6.4, 6.4],
-        translation: [0.1, 0.0, -0.04],
-        rot_y: 0.0,
-    }];
-    let body_mesh = build_parts_mesh(&cache, &body_parts).map(|mesh| meshes.add(mesh));
-    let pelvis_mesh = build_parts_mesh(&cache, &pelvis_part).map(|mesh| meshes.add(mesh));
-    let mut make_part = |model, scale, translation| {
-        build_parts_mesh(
-            &cache,
-            &[Part {
-                model,
-                scale,
-                translation,
-                rot_y: 0.0,
-            }],
-        )
-        .map(|mesh| meshes.add(mesh))
+pub fn setup_player(mut commands: Commands, mut library: Library) {
+    let body = library.solid("s_tex_plbody_0");
+    let legs = library.solid("s_tex_pllegs_0");
+    const S: f32 = 6.4;
+    let mut part = |model: &str, height: f32, offset: [f32; 3], material: &Handle<_>| {
+        (library.part(model, [S, S, height], offset), material.clone())
     };
-    let right_upper_arm = make_part("ruparm", [6.4, 6.4, 6.6], [0.0, 0.7, 0.0]);
-    let left_upper_arm = make_part("luparm", [6.4, 6.4, 6.6], [0.0, -0.7, 0.0]);
-    let right_forearm = make_part("rlowarm", [6.4, 6.4, 5.6], [-0.04, 0.81, 0.05]);
-    let left_forearm = make_part("llowarm", [6.4, 6.4, 5.6], [-0.04, -0.81, 0.05]);
-    let right_thigh = make_part("rupleg", [6.4, 6.4, 6.0], [0.05, 0.27, 0.0]);
-    let left_thigh = make_part("lupleg", [6.4, 6.4, 6.0], [0.05, -0.27, 0.0]);
-    let right_shin = make_part("rlowleg", [6.4, 6.4, 5.5], [0.0, 0.4, 0.0]);
-    let left_shin = make_part("llowleg", [6.4, 6.4, 5.5], [0.0, -0.4, 0.0]);
+    let outfit = Outfit {
+        torso: ["body0", "body1", "body2"]
+            .map(|model| part(model, S, [0.1, 0.0, 0.0], &body))
+            .to_vec(),
+        pelvis: vec![part("lowbody", S, [0.1, 0.0, -0.04], &legs)],
+        arms: [
+            Some(part("ruparm", 6.6, [0.0, 0.7, 0.0], &body)),
+            Some(part("luparm", 6.6, [0.0, -0.7, 0.0], &body)),
+        ],
+        forearms: [
+            Some(part("rlowarm", 5.6, [-0.04, 0.81, 0.05], &body)),
+            Some(part("llowarm", 5.6, [-0.04, -0.81, 0.05], &body)),
+        ],
+        thighs: [
+            Some(part("rupleg", 6.0, [0.05, 0.27, 0.0], &legs)),
+            Some(part("lupleg", 6.0, [0.05, -0.27, 0.0], &legs)),
+        ],
+        shins: [
+            Some(part("rlowleg", 5.5, [0.0, 0.4, 0.0], &legs)),
+            Some(part("llowleg", 5.5, [0.0, -0.4, 0.0], &legs)),
+        ],
+    };
 
     let mut state = PlayerState::default();
-    if let Ok(d) = std::env::var("CL3_DIR") {
-        if let Ok(d) = d.parse::<f32>() {
-            state.dir = d;
-        }
+    if let Some(direction) = std::env::var("CL3_DIR").ok().and_then(|d| d.parse().ok()) {
+        state.dir = direction;
     }
-    commands.insert_resource(PlayerState {
-        dir: state.dir,
-        ..PlayerState::default()
-    });
-    commands.insert_resource(PlayerAnimation::default());
-    let mut parent = commands.spawn((
-        Player,
-        Transform::from_translation(gm_to_bevy([state.x, state.y, state.z]))
-            .with_rotation(Quat::from_rotation_y(state.dir.to_radians())),
-        GlobalTransform::default(),
-        Visibility::default(),
-    ));
-    parent.with_children(|children| {
-        children
-            .spawn((
-                PlayerLimb {
-                    joint: PlayerJoint::Torso,
-                },
-                Transform::from_translation(gm_to_bevy([0.0, 0.0, 17.8])),
-                GlobalTransform::default(),
-                Visibility::default(),
-            ))
-            .with_children(|torso| {
-                if let Some(mesh) = body_mesh {
-                    torso.spawn((Mesh3d(mesh), MeshMaterial3d(body_mat.clone())));
-                }
-                if let Some(mesh) = pelvis_mesh {
-                    torso.spawn((Mesh3d(mesh), MeshMaterial3d(legs_mat.clone())));
-                }
-                spawn_limb_chain(
-                    torso,
-                    right_upper_arm,
-                    right_forearm,
-                    body_mat.clone(),
-                    [0.0, 0.0, 7.4],
-                    [0.0, 0.0, -7.0],
-                    PlayerJoint::RightUpperArm,
-                    PlayerJoint::RightForearm,
-                );
-                spawn_limb_chain(
-                    torso,
-                    left_upper_arm,
-                    left_forearm,
-                    body_mat.clone(),
-                    [0.0, 0.0, 7.4],
-                    [0.0, 0.0, -7.0],
-                    PlayerJoint::LeftUpperArm,
-                    PlayerJoint::LeftForearm,
-                );
-            });
-        spawn_limb_chain(
-            children,
-            right_thigh,
-            right_shin,
-            legs_mat.clone(),
-            [0.0, 0.0, 15.0],
-            [0.0, 0.0, -7.0],
-            PlayerJoint::RightThigh,
-            PlayerJoint::RightShin,
-        );
-        spawn_limb_chain(
-            children,
-            left_thigh,
-            left_shin,
-            legs_mat.clone(),
-            [0.0, 0.0, 15.0],
-            [0.0, 0.0, -7.0],
-            PlayerJoint::LeftThigh,
-            PlayerJoint::LeftShin,
-        );
-    });
-    // Simple shadow quad under the player.
-    let shadow_tex: Handle<Image> = asset_server.load("textures/b_pl_shadow.png");
-    let shadow_mat = materials.add(StandardMaterial {
-        base_color_texture: Some(shadow_tex),
-        unlit: true,
-        cull_mode: None,
-        alpha_mode: AlphaMode::Blend,
-        ..default()
-    });
-    let shadow_mesh = meshes.add(make_shadow_mesh());
-    parent.with_children(|p| {
-        p.spawn((
-            Mesh3d(shadow_mesh),
-            MeshMaterial3d(shadow_mat),
-            Transform::from_xyz(0.0, 0.06, 0.0),
+    let at = state.root();
+    commands.insert_resource(state);
+    commands.insert_resource(CameraRig::default());
+    let root = commands
+        .spawn((
+            Player,
+            Pose {
+                waist_change: 0.5,
+                ..default()
+            },
+            Stepped::new(at),
+            at,
+        ))
+        .id();
+    if std::env::var_os("CL3_HIDE_PLAYER").is_some() {
+        commands.entity(root).insert(Visibility::Hidden);
+    }
+    let sockets = spawn_figure(&mut commands, root, &outfit);
+    let head = commands
+        .spawn((Head, Stepped::new(Transform::default()), ChildOf(sockets.body)))
+        .id();
+    for (number, model) in HATS.into_iter().enumerate() {
+        commands.spawn((
+            Headgear(number + 1),
+            Mesh3d(library.part(model, [S; 3], [0.1, 0.0, -0.01])),
+            MeshMaterial3d(library.solid(&format!("s_tex_hats_{number}"))),
+            Transform::default(),
+            Visibility::Hidden,
+            ChildOf(head),
         ));
-    });
+    }
+    commands.spawn((
+        Mesh3d(library.floor([-12.0; 2], [12.0; 2])),
+        MeshMaterial3d(library.blended("b_pl_shadow")),
+        Transform::from_xyz(0.0, 0.42, 0.0),
+        ChildOf(root),
+    ));
+    commands.insert_resource(PlayerBody { root, sockets });
 
-    // Camera.
-    let cam_state = CameraRig::default();
-    let eye = camera_eye(&state, &cam_state, ON_FOOT_CAMERA_DISTANCE);
-    let target = camera_target(&state, &cam_state);
     commands.spawn((
         FollowCamera,
         Camera3d::default(),
-        SpatialListener::default(),
         Tonemapping::None,
         Projection::Perspective(PerspectiveProjection {
-            fov: 50.0f32.to_radians(),
+            fov: NORMAL_VIEW.to_radians(),
             near: 1.0,
             far: 6000.0,
             ..default()
@@ -298,281 +290,180 @@ pub fn setup_player(
             },
             ..default()
         },
-        Transform::from_translation(gm_to_bevy(eye)).looking_at(gm_to_bevy(target), Vec3::Y),
+        Transform::default(),
     ));
-
-    let _ = asset_root();
 }
 
-fn spawn_limb_chain(
-    parent: &mut ChildSpawnerCommands,
-    upper_mesh: Option<Handle<Mesh>>,
-    lower_mesh: Option<Handle<Mesh>>,
-    material: Handle<StandardMaterial>,
-    upper_offset: [f32; 3],
-    lower_offset: [f32; 3],
-    upper_joint: PlayerJoint,
-    lower_joint: PlayerJoint,
+/// Find the jackets and trousers of the player among everything new.
+#[allow(clippy::type_complexity)]
+pub fn mark_clothes(
+    mut commands: Commands,
+    mut library: Library,
+    new: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<MeshMaterial3d<StandardMaterial>>>,
+    parents: Query<&ChildOf>,
+    owners: Query<(), Or<(With<Player>, With<GrapplePart>, With<Rider>)>>,
 ) {
-    let (Some(upper_mesh), Some(lower_mesh)) = (upper_mesh, lower_mesh) else {
+    let cloths = [
+        (library.solid("s_tex_plbody_0"), Cloth::Torso),
+        (library.solid("s_tex_pllegs_0"), Cloth::Legs),
+    ];
+    for (entity, material) in &new {
+        let Some((_, cloth)) = cloths.iter().find(|(handle, _)| *handle == material.0) else {
+            continue;
+        };
+        if parents.iter_ancestors(entity).any(|owner| owners.contains(owner)) {
+            commands.entity(entity).insert(*cloth);
+        }
+    }
+}
+
+fn frozen() -> bool {
+    // Deterministic screenshot mode: nothing moves.
+    std::env::var_os("CL3_FREEZE").is_some()
+}
+
+/// The mouse belongs to the game while it is played. The menu and other windows
+/// get it back.
+pub fn lock_mouse(
+    dialogs: Res<Dialogs>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
+    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
+    mut in_menu: Local<bool>,
+) {
+    let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
-    parent
-        .spawn((
-            PlayerLimb { joint: upper_joint },
-            Transform::from_translation(gm_to_bevy(upper_offset)),
-            GlobalTransform::default(),
-            Visibility::default(),
-        ))
-        .with_children(|upper| {
-            upper.spawn((Mesh3d(upper_mesh), MeshMaterial3d(material.clone())));
-            let mut lower_joint_entity = upper.spawn((
-                PlayerLimb { joint: lower_joint },
-                Transform::from_translation(gm_to_bevy(lower_offset)),
-                GlobalTransform::default(),
-                Visibility::default(),
-            ));
-            if matches!(lower_joint, PlayerJoint::RightForearm) {
-                lower_joint_entity.insert(PlayerWeaponSocket);
-            }
-            lower_joint_entity.with_children(|lower| {
-                lower.spawn((Mesh3d(lower_mesh), MeshMaterial3d(material)));
-            });
-        });
-}
-
-pub(crate) fn update_player_animation(
-    time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    player: Res<PlayerState>,
-    driving: Res<DrivingState>,
-    mut animation: ResMut<PlayerAnimation>,
-    mut limbs: Query<(&mut Transform, &PlayerLimb), Without<Player>>,
-) {
-    if driving.active.is_some() {
-        return;
+    let left_menu = std::mem::replace(&mut *in_menu, dialogs.menu_open()) && !*in_menu;
+    let locked = cursor.grab_mode != CursorGrabMode::None;
+    let mut lock = locked;
+    if *in_menu || !window.focused {
+        lock = false;
+    } else if left_menu {
+        lock = true;
+    } else if !locked && mouse.just_pressed(MouseButton::Left) {
+        // This click only takes the mouse back; it fires nothing.
+        mouse.reset(MouseButton::Left);
+        lock = true;
     }
-
-    let dt = time.delta_secs().clamp(0.0, 0.05);
-    let speed_per_room_step = player.vel.length() / ORIGINAL_ROOM_FPS;
-    let moving = speed_per_room_step > 0.08;
-    let running = moving && (keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight));
-    if moving {
-        let divisor = if running { 17.0 } else { 10.0 };
-        animation.phase += speed_per_room_step / divisor * ORIGINAL_ROOM_FPS * dt;
-    } else {
-        animation.phase = 0.0;
-    }
-
-    let swing = animation.phase.sin();
-    let mut target = [0.0; 8];
-    if running {
-        target = [
-            swing * 50.0,
-            swing * 40.0 - 38.0,
-            -swing * 50.0,
-            -swing * 40.0 - 38.0,
-            -swing * 40.0,
-            -swing * 25.0 + 25.0,
-            swing * 40.0,
-            swing * 25.0 + 25.0,
-        ];
-    } else if moving {
-        target = [
-            swing * 20.0 + 5.0,
-            swing * 20.0 - 20.0,
-            -swing * 20.0 + 5.0,
-            -swing * 20.0 - 20.0,
-            -swing * 25.0,
-            -swing * 10.0 + 20.0,
-            swing * 25.0,
-            swing * 10.0 + 20.0,
-        ];
-    }
-    if !player.on_ground {
-        target = [40.0, -70.0, 0.0, -50.0, 10.0, 60.0, 55.0, 40.0];
-    }
-
-    // The GameMaker scripts ease each joint toward its target by at most five
-    // degrees per 30 Hz room step. This keeps starts and stops from snapping.
-    let joint_step = 5.0 * ORIGINAL_ROOM_FPS * dt;
-    for (angle, goal) in animation.joints.iter_mut().zip(target) {
-        *angle = approach_angle(*angle, goal, joint_step);
-    }
-    let right_foot_height = animation.joints[0].to_radians().cos() * 7.0
-        + (animation.joints[0] + animation.joints[1])
-            .to_radians()
-            .cos()
-            * 7.0;
-    let left_foot_height = animation.joints[2].to_radians().cos() * 7.0
-        + (animation.joints[2] + animation.joints[3])
-            .to_radians()
-            .cos()
-            * 7.0;
-    let target_waist = right_foot_height.max(left_foot_height);
-    animation.waist = approach_angle(animation.waist, target_waist, 0.5 * ORIGINAL_ROOM_FPS * dt);
-    let torso_target = if moving { -speed_per_room_step } else { 0.0 };
-    animation.torso = approach_angle(animation.torso, torso_target, joint_step * 0.25);
-
-    for (mut transform, limb) in &mut limbs {
-        let (joint_index, extra_x_rotation) = match limb.joint {
-            PlayerJoint::Torso => {
-                transform.translation = gm_to_bevy([0.0, 0.0, animation.waist + 3.8]);
-                transform.rotation = Quat::from_rotation_z(animation.torso.to_radians());
-                continue;
-            }
-            PlayerJoint::RightThigh => {
-                transform.translation = gm_to_bevy([0.0, 0.0, animation.waist + 1.0]);
-                (0, 0.0)
-            }
-            PlayerJoint::RightShin => (1, 0.0),
-            PlayerJoint::LeftThigh => {
-                transform.translation = gm_to_bevy([0.0, 0.0, animation.waist + 1.0]);
-                (2, 0.0)
-            }
-            PlayerJoint::LeftShin => (3, 0.0),
-            PlayerJoint::RightUpperArm => (4, 0.0),
-            PlayerJoint::RightForearm => (5, -animation.torso * 1.25),
-            PlayerJoint::LeftUpperArm => (6, 0.0),
-            PlayerJoint::LeftForearm => (7, animation.torso * 1.25),
-        };
-        let swing = Quat::from_rotation_z(animation.joints[joint_index].to_radians());
-        transform.rotation = if extra_x_rotation.abs() > f32::EPSILON {
-            Quat::from_rotation_x(extra_x_rotation.to_radians()) * swing
+    // The menu draws a pointer of its own.
+    let visible = !lock && !*in_menu;
+    if lock != locked || cursor.visible != visible {
+        cursor.visible = visible;
+        cursor.grab_mode = if lock {
+            CursorGrabMode::Locked
         } else {
-            swing
+            CursorGrabMode::None
         };
     }
 }
 
-fn approach_angle(current: f32, target: f32, max_step: f32) -> f32 {
-    current + (target - current).clamp(-max_step, max_step)
-}
-
-fn make_shadow_mesh() -> Mesh {
-    use bevy::asset::RenderAssetUsages;
-    use bevy::mesh::{Indices, PrimitiveTopology};
-    let s = 12.0;
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[-s, 0.0, -s], [s, 0.0, -s], [s, 0.0, s], [-s, 0.0, s]],
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
-    )
-    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]))
-}
-
-fn camera_eye(state: &PlayerState, rig: &CameraRig, distance: f32) -> [f32; 3] {
-    let d = rig.yaw.to_radians();
-    let p = rig.pitch.to_radians();
-    [
-        state.x - d.cos() * distance,
-        state.y + d.sin() * distance,
-        state.z + 32.0 - p.sin() * distance,
-    ]
-}
-
-fn camera_target(state: &PlayerState, rig: &CameraRig) -> [f32; 3] {
-    let d = rig.yaw.to_radians();
-    let p = rig.pitch.to_radians();
-    [
-        state.x + d.cos() * 128.0,
-        state.y - d.sin() * 128.0,
-        state.z + 32.0 + p.sin() * 128.0,
-    ]
-}
-
-pub fn player_input(
+pub fn look_around(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
-    mouse_motion: Res<AccumulatedMouseMotion>,
-    mut rig: ResMut<CameraRig>,
-    mut state: ResMut<PlayerState>,
+    motion: Res<AccumulatedMouseMotion>,
     driving: Res<DrivingState>,
-    collision: Res<CollisionWorld>,
-    mut player: Query<&mut Transform, With<Player>>,
+    vehicles: Query<&Vehicle>,
+    windows: Query<&CursorOptions, With<PrimaryWindow>>,
+    dialogs: Res<Dialogs>,
+    settings: Res<Settings>,
+    mut rig: ResMut<CameraRig>,
 ) {
-    let dt = time.delta_secs().clamp(0.0, 0.1);
-
-    // Camera rotation: hold right mouse button and drag, or use arrow keys.
-    if mouse_buttons.pressed(MouseButton::Right) {
-        rig.yaw -= mouse_motion.delta.x * 0.25;
-        rig.pitch -= mouse_motion.delta.y * 0.25;
-    }
-    if keys.pressed(KeyCode::ArrowLeft) || keys.pressed(KeyCode::KeyQ) {
-        rig.yaw += 90.0 * dt;
-    }
-    if keys.pressed(KeyCode::ArrowRight) {
-        rig.yaw -= 90.0 * dt;
-    }
-    if keys.pressed(KeyCode::ArrowUp) {
-        rig.pitch += 60.0 * dt;
-    }
-    if keys.pressed(KeyCode::ArrowDown) {
-        rig.pitch -= 60.0 * dt;
-    }
-    rig.pitch = rig.pitch.clamp(-60.0, 45.0);
-    rig.yaw = rig.yaw.rem_euclid(360.0);
-
-    if driving.active.is_some() {
+    if dialogs.map || dialogs.menu_open() {
         return;
     }
+    let locked = windows
+        .single()
+        .is_ok_and(|cursor| cursor.grab_mode != CursorGrabMode::None);
+    rig.idle += time.delta_secs();
+    if locked && motion.delta != Vec2::ZERO && !frozen() {
+        let turn = if rig.scoped { MOUSE_TURN * SCOPE_VIEW / NORMAL_VIEW } else { MOUSE_TURN };
+        let turn = turn * settings.mouse as f32 / 100.0;
+        rig.yaw -= motion.delta.x * turn;
+        rig.pitch -= motion.delta.y * if settings.upside_down { -turn } else { turn };
+        rig.idle = 0.0;
+    }
+    if let Some(vehicle) = driving.active.and_then(|active| vehicles.get(active).ok()) {
+        // Once the mouse rests, the view swings back behind the moving car.
+        let speed = vehicle.motion.speed();
+        if speed > 1.0 && rig.idle > 0.7 {
+            let goal = if vehicle.motion.forward_speed() < 0.0 {
+                vehicle.motion.heading
+            } else {
+                vector_direction(vehicle.motion.velocity)
+            };
+            let ease = 1.0 - (-5.0 * time.delta_secs()).exp();
+            rig.yaw += turn_between(rig.yaw, goal) * ease;
+            rig.pitch += (-9.0 - rig.pitch) * ease;
+        }
+        rig.pitch = rig.pitch.clamp(-60.0, 8.0);
+    }
+    rig.pitch = rig.pitch.clamp(-80.0, 60.0);
+    rig.yaw = rig.yaw.rem_euclid(360.0);
+}
 
-    let yaw = rig.yaw.to_radians();
-    let forward = Vec2::new(yaw.cos(), -yaw.sin());
-    let right = Vec2::new(yaw.sin(), yaw.cos());
-    let mut input = Vec2::ZERO;
-    if keys.pressed(KeyCode::KeyW) {
-        input += forward;
+#[allow(clippy::too_many_arguments)]
+pub fn walk(
+    doing: Res<Doing>,
+    mut presses: ResMut<Presses>,
+    rig: Res<CameraRig>,
+    mut crime: ResMut<Crime>,
+    driving: Res<DrivingState>,
+    weapons: Res<WeaponState>,
+    grapple: Res<Grapple>,
+    mut progress: ResMut<Progress>,
+    collision: Res<CollisionWorld>,
+    vehicles: Query<&Vehicle>,
+    mut state: ResMut<PlayerState>,
+    mut body: Query<(&mut Stepped, &mut Pose), With<Player>>,
+) {
+    // On the rope the hook decides where the player goes.
+    if grapple.towing() {
+        return;
     }
-    if keys.pressed(KeyCode::KeyS) {
-        input -= forward;
+    let jump = std::mem::take(&mut presses.jump);
+    if frozen() || driving.active.is_some() {
+        return;
     }
-    if keys.pressed(KeyCode::KeyD) {
-        input += right;
+    let Ok((mut stepped, mut pose)) = body.single_mut() else {
+        return;
+    };
+    if !crime.alive() && state.waking {
+        pose.stand();
+        pose.step();
+        stepped.set(state.root());
+        return;
     }
-    if keys.pressed(KeyCode::KeyA) {
-        input -= right;
+    if !crime.alive() {
+        state.z = 0.0;
+        state.vel = Vec2::ZERO;
+        fall_dead(&mut pose, state.dying_steps);
+        state.dying_steps += 1;
+        stepped.set(state.root());
+        return;
     }
-    let has_input = input.length_squared() > 0.0001;
-    if has_input {
-        input = input.normalize();
-    }
+    pose.max_change = 5.0;
 
-    let running = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
-    // The original GameMaker project ran at 30 steps per second and capped walking
-    // at 3 units per step (6 while running). Convert those speeds to Bevy's units/sec.
-    let max_speed = if running { 6.0 } else { 3.0 } * ORIGINAL_ROOM_FPS;
-
-    if has_input {
-        // GameMaker's motion_add(..., 1) adds one unit of speed each room step.
-        state.vel += input * ORIGINAL_ROOM_FPS * ORIGINAL_ROOM_FPS * dt;
-    }
-    let damping = if has_input { 0.97f32 } else { 0.80f32 };
-    state.vel *= damping.powf(dt * ORIGINAL_ROOM_FPS);
-    if state.vel.length() > max_speed {
-        state.vel = state.vel.normalize() * max_speed;
-    }
-    if state.vel.length() < 0.02 {
+    let held = |action| doing.pressed(action) as i32 as f32;
+    let forward = direction_vector(rig.yaw);
+    let right = direction_vector(rig.yaw - 90.0);
+    let input = (forward * (held(Action::Forward) - held(Action::Back))
+        + right * (held(Action::Right) - held(Action::Left)))
+    .normalize_or_zero();
+    let running = doing.pressed(Action::Run) && !weapons.aiming();
+    let top = if running { RUN_SPEED } else { WALK_SPEED };
+    state.vel += input;
+    state.vel *= if input == Vec2::ZERO { 0.8 } else { 0.97 };
+    state.vel = state.vel.clamp_length_max(top);
+    if state.vel.length() < 0.05 {
         state.vel = Vec2::ZERO;
     }
 
-    // Jumping.
-    if keys.just_pressed(KeyCode::Space) && state.on_ground {
-        state.vertical_vel = 7.0;
+    if jump && state.on_ground {
+        state.vertical_vel = JUMP_SPEED;
         state.on_ground = false;
     }
     if !state.on_ground {
-        state.vertical_vel -= 25.0 * dt;
-        state.z += state.vertical_vel * dt;
+        state.z += state.vertical_vel;
+        state.vertical_vel -= GRAVITY;
         if state.z <= 0.0 {
             state.z = 0.0;
             state.vertical_vel = 0.0;
@@ -580,36 +471,102 @@ pub fn player_input(
         }
     }
 
-    if state.vel.length_squared() > 0.01 {
-        state.dir = (-state.vel.y)
-            .atan2(state.vel.x)
-            .to_degrees()
-            .rem_euclid(360.0);
+    if weapons.aiming() {
+        state.dir = rig.yaw;
+    } else if state.vel != Vec2::ZERO {
+        state.dir = vector_direction(state.vel);
     }
 
-    // Move with simple circle-vs-collision checks.
-    let dx = state.vel.x * dt;
-    let dy = state.vel.y * dt;
-    let radius = 5.0;
-    if !blocked_at(&collision, state.x + dx, state.y + dy, radius) {
-        state.x += dx;
-        state.y += dy;
-    } else if !blocked_at(&collision, state.x + dx, state.y, radius) {
-        state.x += dx;
-        state.vel.y = 0.0;
-    } else if !blocked_at(&collision, state.x, state.y + dy, radius) {
-        state.y += dy;
-        state.vel.x = 0.0;
+    let here = state.position();
+    let stuck = blocked_at(&collision, here.x, here.y, WIDTH);
+    let free = |to: Vec2| {
+        (stuck || !blocked_at(&collision, to.x, to.y, WIDTH))
+            && !vehicles
+                .iter()
+                .any(|vehicle| vehicle.covers(to, WIDTH) && !vehicle.covers(here, WIDTH))
+    };
+    let (dx, dy) = (Vec2::new(state.vel.x, 0.0), Vec2::new(0.0, state.vel.y));
+    let to = [here + state.vel, here + dx, here + dy]
+        .into_iter()
+        .find(|to| free(*to))
+        .unwrap_or(here);
+    state.vel = to - here;
+    // `global.playersteps`
+    progress.walked += match state.vel.length() {
+        speed if running && speed > 5.0 => 0.4,
+        speed if speed > 0.5 => 0.2,
+        _ => 0.0,
+    };
+    (state.x, state.y) = to.into();
+    if to.x < INDOORS {
+        state.x = to.x.clamp(80.0, 12220.0);
+        state.y = to.y.clamp(80.0, 9920.0);
+    }
+
+    // A vehicle that reaches the player shoves them aside.
+    for vehicle in &vehicles {
+        let here = state.position();
+        if !vehicle.covers(here, WIDTH) {
+            continue;
+        }
+        let speed = vehicle.motion.speed();
+        if speed > 4.0 && crime.pain < 0.3 {
+            crime.hurt(speed * 1.5);
+        }
+        let side = direction_vector(vehicle.motion.heading - 90.0);
+        let offset = here - vehicle.position;
+        let outwards = if offset.dot(side) < 0.0 { -side } else { side };
+        let to = here + outwards * 4.0 + vehicle.motion.velocity * 0.5;
+        if !blocked_at(&collision, to.x, to.y, WIDTH) {
+            (state.x, state.y) = to.into();
+        }
+    }
+
+    move_limbs(&state, &mut pose, running);
+    stepped.set(state.root());
+}
+
+/// Walk towards a place without being told to by the keys.
+pub fn stroll(state: &mut PlayerState, pose: &mut Pose, stepped: &mut Stepped, goal: Vec2) {
+    const PACE: f32 = 1.6;
+    state.vel = (goal - state.position()).clamp_length_max(PACE);
+    if state.vel.length() > 0.1 {
+        state.dir = vector_direction(state.vel);
+    }
+    (state.x, state.y) = (state.position() + state.vel).into();
+    move_limbs(state, pose, false);
+    stepped.set(state.root());
+}
+
+fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool) {
+    let speed = state.vel.length();
+    let moving = speed > 0.08;
+    if moving && running {
+        pose.stride(&PLAYER_RUN, speed / 17.0, -speed);
+    } else if moving {
+        pose.stride(&PLAYER_WALK, speed / 10.0, -speed);
     } else {
-        state.vel = Vec2::ZERO;
+        pose.stand();
     }
-    state.x = state.x.clamp(80.0, 12220.0);
-    state.y = state.y.clamp(80.0, 9920.0);
-
-    if let Ok(mut transform) = player.single_mut() {
-        transform.translation = gm_to_bevy([state.x, state.y, state.z]);
-        transform.rotation = Quat::from_rotation_y(state.dir.to_radians());
+    if !state.on_ground {
+        let z = state.z;
+        pose.goal = [
+            40.0 + z,
+            -70.0 - z,
+            z,
+            -50.0 - z,
+            10.0 + z / 2.0,
+            60.0 + z / 2.0,
+            55.0 + z / 2.0,
+            40.0 + z / 2.0,
+            pose.goal[LEAN],
+        ];
     }
+    pose.step();
+    // `fkxrot`: the forearms roll with the lean of the body.
+    let roll = -pose.rot[LEAN] * 1.25;
+    pose.forearm_roll = if moving && roll <= 24.0 { roll } else { 0.0 };
+    pose.leg_spread = if moving && running { 3.0 } else { 0.0 };
 }
 
 pub(crate) fn blocked_at(collision: &CollisionWorld, x: f32, y: f32, radius: f32) -> bool {
@@ -625,21 +582,111 @@ pub(crate) fn blocked_at(collision: &CollisionWorld, x: f32, y: f32, radius: f32
     false
 }
 
+#[allow(clippy::type_complexity)]
 pub fn camera_follow(
-    state: Res<PlayerState>,
-    rig: Res<CameraRig>,
+    time: Res<Time>,
+    mut rig: ResMut<CameraRig>,
     driving: Res<DrivingState>,
-    mut camera: Query<&mut Transform, (With<FollowCamera>, Without<Player>)>,
+    weapons: Res<WeaponState>,
+    collision: Res<CollisionWorld>,
+    vehicles: Query<(&Vehicle, &Transform), (Without<FollowCamera>, Without<Player>)>,
+    player: Query<&Transform, (With<Player>, Without<FollowCamera>)>,
+    mut camera: Query<(&mut Transform, &mut Projection), With<FollowCamera>>,
 ) {
-    let distance = if driving.active.is_some() {
-        180.0
-    } else {
-        ON_FOOT_CAMERA_DISTANCE
+    let Ok((mut transform, mut projection)) = camera.single_mut() else {
+        return;
     };
-    let eye = camera_eye(&state, &rig, distance);
-    let target = camera_target(&state, &rig);
-    if let Ok(mut transform) = camera.single_mut() {
-        transform.translation = gm_to_bevy(eye);
-        transform.look_at(gm_to_bevy(target), Vec3::Y);
+    let ease = 1.0 - (-12.0 * time.delta_secs()).exp();
+    let aiming = weapons.sighting() && driving.active.is_none();
+    rig.aim += (aiming as i32 as f32 - rig.aim) * ease;
+
+    rig.scoped = false;
+    let mut view = NORMAL_VIEW + (AIM_VIEW - NORMAL_VIEW) * rig.aim;
+    if let Some((vehicle, at)) = driving.active.and_then(|active| vehicles.get(active).ok()) {
+        let tall = vehicle.spec.is_tall();
+        let (distance, height) = if tall { (200.0, 42.0) } else { (110.0, 24.0) };
+        let (sin, cos) = rig.pitch.to_radians().sin_cos();
+        let way = gm_to_bevy((direction_vector(rig.yaw) * cos).extend(sin).to_array());
+        let target = at.translation + Vec3::Y * height;
+        // Stay out of buildings, looking down on the car if there is little room.
+        const PIECES: i32 = 16;
+        let free = (1..=PIECES)
+            .find(|piece| {
+                let point = target - way * distance * *piece as f32 / PIECES as f32;
+                collision.in_building(Vec2::new(point.x, point.z))
+            })
+            .map_or(1.0, |piece| ((piece - 2) as f32 / PIECES as f32).max(0.3));
+        rig.drive_room = free.min(rig.drive_room + (free - rig.drive_room) * ease);
+        let mut eye = target - way * distance * rig.drive_room;
+        eye.y = eye.y.max(6.0) + (1.0 - rig.drive_room) * 40.0;
+        *transform = Transform::from_translation(eye).looking_at(target + way * 20.0, Vec3::Y);
+        // Speed opens the view a little.
+        view += 10.0 * (driving.speed / 15.0).min(1.0);
+    } else if let Ok(player) = player.single() {
+        let at = player.translation;
+        let at = Vec3::new(at.x, at.z, at.y);
+        // Come closer rather than look at the player through a wall or a car.
+        const PIECES: i32 = 16;
+        let before = rig.distance.max(0.0);
+        rig.distance = EYE_DISTANCE;
+        rig.shoulder = 0.0;
+        let (eye, _) = rig.sight(at);
+        let pivot = at + Vec3::Z * EYE_HEIGHT;
+        let hidden = |point: Vec3| {
+            collision.hides(point)
+                || vehicles.iter().any(|(vehicle, _)| {
+                    point.z < vehicle.roof + 2.0 && vehicle.covers(point.truncate(), 3.0)
+                })
+        };
+        let free = (1..=PIECES)
+            .find(|piece| hidden(pivot.lerp(eye, *piece as f32 / PIECES as f32)))
+            .map_or(EYE_DISTANCE, |piece| {
+                (EYE_DISTANCE * (piece - 1) as f32 / PIECES as f32).max(12.0)
+            });
+        // Closer at once, back out gently.
+        rig.distance = free.min(before + (free - before) * ease);
+        // While aiming, or with little room behind the player, look over a
+        // shoulder: the right one if nothing is in the way there.
+        let shoulder = rig.aim.max(1.0 - rig.distance / EYE_DISTANCE);
+        for side in [shoulder, -shoulder, 0.0] {
+            rig.shoulder = side;
+            if !hidden(rig.sight(at).0) {
+                break;
+            }
+        }
+        rig.scoped = weapons.scoped();
+        if rig.scoped {
+            (rig.distance, rig.shoulder) = (-SCOPE_REACH, 0.0);
+            view = SCOPE_VIEW;
+        }
+        let (eye, way) = rig.sight(at);
+        let eye = gm_to_bevy(eye.to_array());
+        *transform = Transform::from_translation(eye)
+            .looking_at(eye + gm_to_bevy(way.to_array()), Vec3::Y);
+    }
+    if let Projection::Perspective(perspective) = &mut *projection {
+        perspective.fov = view.to_radians();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_view_is_behind_the_player_and_never_underground() {
+        let mut rig = CameraRig {
+            yaw: 90.0,
+            pitch: 0.0,
+            ..default()
+        };
+        let (eye, way) = rig.sight(Vec3::ZERO);
+        // Looking north, which is -y, from the south.
+        assert!(way.y < -0.99 && (eye.y - EYE_DISTANCE).abs() < 0.01);
+        rig.pitch = 60.0;
+        assert!(rig.sight(Vec3::ZERO).0.z >= 1.5);
+        rig.shoulder = 1.0;
+        rig.pitch = 0.0;
+        assert!(rig.sight(Vec3::ZERO).0.x > 9.0, "over the right shoulder");
     }
 }

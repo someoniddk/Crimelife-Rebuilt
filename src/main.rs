@@ -1,19 +1,53 @@
+mod achievements;
+mod actors;
+mod ambience;
 mod audio;
+mod balls;
+mod beacons;
+mod clock;
+mod controls;
+mod crime;
+mod dialog;
+mod effects;
+mod grapple;
+mod hud;
+mod interiors;
+mod intro;
+mod jobs;
+mod layers;
+mod library;
+mod menu;
 mod missions;
+mod mixer;
 mod modelfmt;
 mod npcs;
+mod physics;
 mod player;
+mod progress;
+mod rig;
+mod roads;
+mod scene;
+mod settings;
+mod steps;
+mod textures;
+mod thrown;
+mod townmap;
+mod traffic;
 mod vehicles;
+mod wasted;
 mod weapons;
 mod world;
 
 use bevy::asset::AssetPlugin;
+use bevy::input::InputSystems;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::WindowResolution;
 
 fn main() {
     let models = modelfmt::load_model_cache();
+    let settings = settings::load_settings();
+    let [width, height] = settings::SIZES[settings.size];
 
     App::new()
         .insert_resource(ClearColor(Color::srgb(0.68, 0.73, 0.70)))
@@ -21,7 +55,7 @@ fn main() {
         .insert_resource(models)
         .add_plugins(
             DefaultPlugins
-                .set(ImagePlugin::default())
+                .set(ImagePlugin::default_nearest())
                 .set(AssetPlugin {
                     file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").to_string(),
                     ..default()
@@ -29,57 +63,235 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Crimelife 3".to_string(),
-                        resolution: WindowResolution::new(960, 720),
+                        resolution: WindowResolution::new(width, height),
+                        mode: settings::window_mode(&settings),
+                        present_mode: settings::present_mode(&settings),
                         ..default()
                     }),
                     ..default()
                 }),
         )
+        .add_plugins(audio::GameAudioPlugin)
+        .insert_resource(Time::<Fixed>::from_hz(physics::STEPS_PER_SECOND as f64))
+        .insert_resource(settings)
+        .init_resource::<library::LibraryStore>()
+        .init_resource::<controls::Doing>()
+        .init_resource::<steps::Presses>()
+        .init_resource::<crime::Crime>()
+        .init_resource::<crime::PaintShop>()
+        .add_message::<effects::Effect>()
+        .add_message::<npcs::Harm>()
+        .add_message::<npcs::NewPed>()
+        .add_message::<weapons::Shot>()
+        .add_message::<thrown::Throw>()
+        .add_message::<progress::SaveGame>()
+        .add_message::<achievements::Achievement>()
+        .init_resource::<beacons::Beacons>()
+        .init_resource::<clock::Clock>()
+        .init_resource::<dialog::Dialogs>()
+        .init_resource::<grapple::Grapple>()
+        .init_resource::<hud::Notices>()
+        .init_resource::<interiors::Place>()
+        .init_resource::<intro::Intro>()
+        .init_resource::<jobs::Jobs>()
+        .init_resource::<menu::MainMenu>()
+        .init_resource::<missions::Story>()
+        .init_resource::<progress::Beginning>()
+        .init_resource::<progress::Progress>()
+        .init_resource::<textures::Tiles>()
+        .init_resource::<townmap::MapView>()
+        .init_resource::<wasted::Film>()
         .add_systems(
             Startup,
             (
-                world::setup_world,
-                player::setup_player,
-                vehicles::setup_vehicles,
-                npcs::setup_pedestrians,
-                weapons::setup_weapons,
-                missions::setup_story_mission,
-                vehicles::setup_hud,
-                audio::setup_audio,
+                (
+                    world::setup_world,
+                    player::setup_player,
+                    vehicles::setup_vehicles,
+                    npcs::setup_people,
+                    weapons::setup_weapons,
+                    effects::setup_effects,
+                    balls::setup_balls,
+                    grapple::setup_grapple,
+                    interiors::setup_interiors,
+                    missions::setup_missions,
+                )
+                    .chain(),
+                (
+                    clock::setup_clock,
+                    hud::setup_hud,
+                    dialog::setup_dialogs,
+                    townmap::setup_map,
+                    wasted::setup_film,
+                    intro::setup_intro,
+                    menu::setup_menu,
+                    audio::setup_audio,
+                )
+                    .chain(),
             )
                 .chain(),
         )
         .add_systems(
+            PreUpdate,
+            (
+                menu::use_menu,
+                player::lock_mouse,
+                controls::read_controls,
+                townmap::use_map,
+                steps::collect_presses,
+                dialog::read_keys,
+            )
+                .chain()
+                .after(InputSystems),
+        )
+        .add_systems(FixedFirst, steps::begin_step)
+        // One room step of the original.
+        .add_systems(
+            FixedUpdate,
+            (
+                (
+                    hud::begin_notices,
+                    progress::begin_game,
+                    intro::direct,
+                )
+                    .chain(),
+                (
+                    beacons::begin_beacons,
+                    interiors::use_doors,
+                    interiors::use_rooms,
+                    interiors::buy_cars,
+                    missions::play_story,
+                    missions::offer_retry,
+                    jobs::work,
+                )
+                    .chain()
+                    .run_if(intro::is_over),
+                (
+                    grapple::swing,
+                    vehicles::enter_and_leave,
+                    player::walk,
+                )
+                    .chain()
+                    .run_if(intro::is_over),
+                (
+                    traffic::renew_traffic,
+                    traffic::steer_traffic,
+                    vehicles::move_vehicles,
+                    balls::roll_balls,
+                    crime::visit_paint_shop,
+                    weapons::use_weapon.run_if(intro::is_over),
+                    weapons::launch_bullets,
+                    weapons::fly_bullets,
+                    weapons::collect_weapons.run_if(intro::is_over),
+                    thrown::throw_things,
+                    thrown::fly_thrown,
+                    thrown::burn,
+                    jobs::spray_water,
+                )
+                    .chain()
+                    .run_if(interiors::in_town),
+                (
+                    npcs::populate,
+                    npcs::spawn_arrivals,
+                    npcs::hear_shots,
+                    npcs::run_over,
+                    achievements::keep_count,
+                    npcs::suffer,
+                    npcs::live,
+                    actors::run_actors_over,
+                    vehicles::burn_and_explode,
+                    effects::show_effects,
+                    effects::move_effects,
+                    effects::collect_money,
+                )
+                    .chain()
+                    .run_if(interiors::in_town),
+                (
+                    actors::act,
+                    crime::keep_score,
+                    clock::tick,
+                    achievements::award,
+                    progress::save_game,
+                )
+                    .chain(),
+                (
+                    vehicles::tilt_vehicles,
+                    weapons::hold_weapon,
+                    npcs::swap_bodies,
+                    rig::pose_joints,
+                )
+                    .chain(),
+            )
+                .chain()
+                .run_if(not_frozen)
+                .run_if(dialog::playing),
+        )
+        .add_systems(
             Update,
             (
-                vehicles::vehicle_control,
-                audio::play_door_on_vehicle_change,
-                audio::update_vehicle_audio,
-                audio::play_vehicle_effects,
-                player::player_input,
-                weapons::update_weapons,
-                weapons::update_held_weapons,
-                weapons::animate_pickups,
-                player::update_player_animation,
-                missions::update_story_mission,
-                player::camera_follow,
-                world::follow_sky_dome,
-                npcs::hit_pedestrians_by_vehicles,
-                npcs::move_pedestrians,
-                vehicles::update_hud,
-                world::configure_sea_sampler,
-                debug_screenshot,
-                quit_on_escape,
+                (
+                    settings::apply_settings,
+                    menu::play_theme,
+                    wasted::play,
+                    intro::accompany,
+                    steps::show_steps,
+                    weapons::choose_weapon
+                        .run_if(interiors::in_town)
+                        .run_if(dialog::playing)
+                        .run_if(intro::is_over),
+                    interiors::use_menus,
+                    player::mark_clothes,
+                    interiors::wear_clothes,
+                    vehicles::dress_riders,
+                    ring_phone,
+                    audio::update_vehicle_audio,
+                    ambience::surround_player.run_if(menu::not_at_title),
+                    player::look_around,
+                    player::camera_follow,
+                    wasted::film_view,
+                    intro::watch,
+                    grapple::show_grapple,
+                    effects::face_camera,
+                    world::follow_sky_dome,
+                )
+                    .chain(),
+                (
+                    beacons::draw_beacons,
+                    beacons::draw_letters,
+                    clock::show_sky,
+                    clock::switch_headlights,
+                    hud::scale_hud,
+                    hud::update_hud,
+                    dialog::show_dialogs,
+                    townmap::show_map,
+                    wasted::show_film,
+                    intro::show_intro,
+                    hud::show_fps,
+                    menu::show_menu,
+                    menu::move_pictures,
+                    world::configure_sea_sampler,
+                    world::move_garage_doors,
+                    textures::add_mipmaps,
+                    debug_screenshot,
+                )
+                    .chain(),
             )
                 .chain(),
         )
         .run();
 }
 
-fn quit_on_escape(keys: Res<ButtonInput<KeyCode>>, mut exit: MessageWriter<AppExit>) {
-    if keys.just_pressed(KeyCode::Escape) {
-        exit.write(AppExit::Success);
-    }
+/// `CL3_FREEZE` holds everything still for comparable screenshots.
+fn not_frozen() -> bool {
+    std::env::var_os("CL3_FREEZE").is_none()
+}
+
+fn ring_phone(
+    story: Res<missions::Story>,
+    dialogs: Res<dialog::Dialogs>,
+    audio: Res<audio::GameAudio>,
+) {
+    audio.ring(story.ringing && !dialogs.busy());
 }
 
 fn debug_screenshot(
