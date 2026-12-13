@@ -14,6 +14,13 @@ the sound glitches badly. This project rebuilds the game with Rust and
 It is a port, not a remake: the town, missions, driving and weapons follow the
 original game's own code. Where the two disagree, the original wins.
 
+> [!NOTE]
+> **This project uses AI.** Much of the Rust code was written with AI tools
+> (GPT and Claude), and the main menu theme was made with Suno. The original
+> game, with its town, story and art, was made by Sakis25 Games.
+> If AI-assisted projects aren't your thing, that's fine: feel free to ignore
+> this one.
+
 ![The town](docs/town.png)
 
 | Main menu | Riding the street bike |
