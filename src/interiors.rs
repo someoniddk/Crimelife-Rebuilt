@@ -3,7 +3,6 @@
 //! lie far east of the town, and the town stands still while one is inside.
 
 use bevy::prelude::*;
-use std::collections::HashMap;
 
 use crate::achievements::{self, Achievement};
 use crate::actors::{roam, spawn_actor, Role};
@@ -12,6 +11,7 @@ use crate::beacons::{Beacons, Glow};
 use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::{close, Choice, Dialogs, Menu, MenuKind, Question, Row};
+use crate::heroes::{Hero, HEADGEAR, LEGS, SHOES, TORSO};
 use crate::hud::Notices;
 use crate::library::Library;
 use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy, ModelCache};
@@ -43,6 +43,9 @@ const fn room(number: u32, start: [f32; 2], exit: [f32; 2]) -> Plan {
 const GUN_SHOP: usize = 3;
 const BURGERS: usize = 4;
 const ONLINE: usize = 5;
+/// Rooms of Crimelife 2, in `buildings.rs`, are numbered from here on.
+pub const DEVIT_ROOMS: usize = ROOMS.len();
+
 /// The houses come first, in the order of `Progress::houses`.
 const ROOMS: [Plan; 6] = [
     room(790, [336.0, 64.0], [336.0, 40.0]),
@@ -170,10 +173,6 @@ const CARS: [(&str, u32, &VehicleSpec); 13] = [
     ("Dodge Ram 1600", 1600, &vehicles::RAM),
 ];
 
-/// How many of each piece of clothing there are: torso, legs, headgear.
-const CLOTHES: [usize; 3] = [9, 6, 5];
-const HEADGEAR: [&str; 5] = ["None", "Cap", "Hat", "Glasses", "Spikes"];
-
 /// The kinds of buildings one can enter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Room {
@@ -203,6 +202,29 @@ impl Place {
         self.inside.is_some()
     }
 
+    /// The number of the room the player is in.
+    pub fn inside(&self) -> Option<usize> {
+        self.inside.map(|inside| inside.room)
+    }
+
+    /// Walk through a door into a room; out again later at `back`.
+    pub fn enter(&mut self, room: usize, back: Vec2, facing: f32) {
+        self.inside = Some(Inside { room, back, facing });
+        self.fade = 1.0;
+    }
+
+    /// Leave the room: where to, and facing which way.
+    pub fn leave(&mut self) -> Option<(Vec2, f32)> {
+        let inside = self.inside.take()?;
+        self.fade = 1.0;
+        Some((inside.back, inside.facing))
+    }
+
+    /// Waking up in hospital ends a visit without a door.
+    pub fn forget(&mut self) {
+        self.inside = None;
+    }
+
     pub fn room(&self) -> Option<Room> {
         self.inside.as_ref().map(|inside| match inside.room {
             GUN_SHOP => Room::GunShop,
@@ -219,7 +241,7 @@ pub fn in_town(place: Res<Place>) -> bool {
 }
 
 /// North-west corner of a room.
-fn corner(room: usize) -> Vec2 {
+pub fn corner(room: usize) -> Vec2 {
     Vec2::new(INDOORS + 1500.0 + room as f32 * 4000.0, 4000.0)
 }
 
@@ -358,6 +380,8 @@ pub fn use_doors(
         // Waking up in hospital also ends a visit.
         if player.x < INDOORS {
             place.inside = None;
+        } else if inside.room >= DEVIT_ROOMS {
+            // `buildings.rs` shows the way out of those.
         } else if beacons.entered(spot(inside.room, ROOMS[inside.room].exit), Glow::Indoors) {
             go(&mut player, inside.back, inside.facing);
             match inside.room {
@@ -451,7 +475,7 @@ pub fn use_rooms(
     mut camera: ResMut<CameraRig>,
     (mut menu, mut saves): (ResMut<MainMenu>, MessageWriter<SaveGame>),
     mut achieved: MessageWriter<Achievement>,
-    audio: Res<GameAudio>,
+    (audio, progress): (Res<GameAudio>, Res<Progress>),
 ) {
     let Some(Inside { room, .. }) = place.inside else {
         return;
@@ -481,22 +505,7 @@ pub fn use_rooms(
             saves.write(SaveGame { slot: Some(slot) });
         }
         if dialogs.answer(Question::Dress) == Some(true) {
-            // Look at the player from the side with the most room.
-            let room_towards = |yaw: f32| {
-                let way = direction_vector(yaw);
-                (1..=10)
-                    .map(|step| here - way * step as f32 * 7.0)
-                    .take_while(|point| !world.hides(point.extend(30.0)))
-                    .count()
-            };
-            let yaw = (0..16)
-                .map(|step| step as f32 * 22.5)
-                .max_by_key(|yaw| room_towards(*yaw))
-                .unwrap_or(0.0);
-            player.place(here, yaw + 180.0);
-            camera.yaw = yaw;
-            camera.pitch = -12.0;
-            dialogs.open(wardrobe(&Progress::default()));
+            change_clothes(&world, &progress, &mut player, &mut camera, &mut dialogs);
         }
     }
 
@@ -609,11 +618,18 @@ fn clothes_rows(progress: &Progress) -> Vec<Row> {
         title: title.into(),
         detail,
     };
-    let [torso, legs, head] = progress.clothes;
+    let count = progress.hero.wardrobe();
+    let number = |piece: usize| format!("<  {} of {}  >", progress.clothes[piece] + 1, count[piece]);
     vec![
-        row("Jacket", format!("<  {} of {}  >", torso + 1, CLOTHES[0])),
-        row("Trousers", format!("<  {} of {}  >", legs + 1, CLOTHES[1])),
-        row("Headgear", format!("<  {}  >", HEADGEAR[head.min(HEADGEAR.len() - 1)])),
+        row("Jacket", number(TORSO)),
+        row("Trousers", number(LEGS)),
+        match progress.hero {
+            Hero::Franky => row("Shoes", number(SHOES)),
+            Hero::Eric => {
+                let head = progress.clothes[2].min(HEADGEAR.len() - 1);
+                row("Headgear", format!("<  {}  >", HEADGEAR[head]))
+            }
+        },
     ]
 }
 
@@ -624,6 +640,32 @@ fn wardrobe(progress: &Progress) -> Menu {
         rows: clothes_rows(progress),
         cursor: 0,
     }
+}
+
+/// Open the wardrobe, and look at the player from the side with the most room.
+pub fn change_clothes(
+    world: &CollisionWorld,
+    progress: &Progress,
+    player: &mut PlayerState,
+    camera: &mut CameraRig,
+    dialogs: &mut Dialogs,
+) {
+    let here = player.position();
+    let room_towards = |yaw: f32| {
+        let way = direction_vector(yaw);
+        (1..=10)
+            .map(|step| here - way * step as f32 * 7.0)
+            .take_while(|point| !world.hides(point.extend(30.0)))
+            .count()
+    };
+    let yaw = (0..16)
+        .map(|step| step as f32 * 22.5)
+        .max_by_key(|yaw| room_towards(*yaw))
+        .unwrap_or(0.0);
+    player.place(here, yaw + 180.0);
+    camera.yaw = yaw;
+    camera.pitch = -12.0;
+    dialogs.open(wardrobe(progress));
 }
 
 /// Runs also while a menu is open.
@@ -653,8 +695,9 @@ pub fn use_menus(
             Choice::Picked(piece) => (piece, 1),
             Choice::Closed => continue,
         };
+        let wardrobe = progress.hero.wardrobe();
         if let Some(worn) = progress.clothes.get_mut(piece) {
-            let count = CLOTHES[piece] as i32;
+            let count = wardrobe[piece] as i32;
             *worn = (*worn as i32 + way).rem_euclid(count) as usize;
         }
     }
@@ -739,39 +782,6 @@ pub fn buy_cars(
     }
     if beacons.entered(CAR_SHOP, Glow::Yellow) {
         dialogs.open(car_shop(0));
-    }
-}
-
-/// Dress the player in what is in the wardrobe. Every part of the figure that
-/// shows a jacket or trousers gets the chosen ones.
-pub fn wear_clothes(
-    progress: Res<Progress>,
-    mut library: Library,
-    mut worn: Local<HashMap<Entity, usize>>,
-    mut shown: Local<Option<[usize; 3]>>,
-    mut pieces: Query<(Entity, &crate::player::Cloth, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut hats: Query<(&crate::player::Headgear, &mut Visibility)>,
-) {
-    for (entity, cloth, mut material) in &mut pieces {
-        let piece = *cloth as usize;
-        let choice = progress.clothes[piece].min(CLOTHES[piece] - 1);
-        // Everything starts out in the first set of clothes.
-        if worn.get(&entity).copied().unwrap_or(0) == choice {
-            continue;
-        }
-        let name = ["plbody", "pllegs"][piece];
-        material.0 = library.solid(&format!("s_tex_{name}_{choice}"));
-        worn.insert(entity, choice);
-    }
-    if *shown != Some(progress.clothes) {
-        *shown = Some(progress.clothes);
-        for (hat, mut visibility) in &mut hats {
-            visibility.set_if_neq(if hat.0 == progress.clothes[2] {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
-        }
     }
 }
 

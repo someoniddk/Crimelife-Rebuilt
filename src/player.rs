@@ -6,22 +6,26 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use std::f32::consts::PI;
 
+use crate::actors::Actor;
+use crate::cities::City;
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
-use crate::grapple::{Grapple, GrapplePart};
+use crate::grapple::Grapple;
+use crate::heroes::{Hero, Look};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
-use crate::npcs::fall_dead;
+use crate::npcs::{fall_dead, Ped};
 use crate::pad::Pad;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::progress::Progress;
 use crate::rig::{
-    figure_at, spawn_figure, Outfit, Pose, Sockets, LEAN, PLAYER_RUN, PLAYER_WALK,
+    figure_at, spawn_look, Pose, Sockets, LEAN, LEFT_SHIN, LEFT_THIGH, PLAYER_RUN, PLAYER_WALK,
+    RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::settings::Settings;
 use crate::steps::{Presses, Stepped};
-use crate::vehicles::{DrivingState, Rider, Vehicle};
+use crate::vehicles::{DrivingState, Vehicle};
 use crate::weapons::WeaponState;
 use crate::world::{CollisionWorld, INDOORS};
 
@@ -33,6 +37,16 @@ const RUN_SPEED: f32 = 6.0;
 const JUMP_SPEED: f32 = 4.0;
 const GRAVITY: f32 = 0.5;
 const WIDTH: f32 = 5.0;
+/// The middles of two people never come closer than this. Less than any reach
+/// of beacons, doors and things on the ground.
+pub const BODIES: f32 = 14.0;
+
+/// Thrown off a bike: steps in the air, on the ground (`thrth`), and getting up.
+const FLIGHT_STEPS: u32 = 12;
+const LYING_STEPS: u32 = 30;
+const RISING_STEPS: u32 = 8;
+/// Highest point of the flight above the ground.
+const FLIGHT_HEIGHT: f32 = 20.0;
 
 /// Degrees the view turns per pixel of mouse movement.
 const MOUSE_TURN: f32 = 1.0 / 12.0;
@@ -61,6 +75,10 @@ pub struct PlayerState {
     /// Back on their feet, though the player cannot move them yet.
     waking: bool,
     driving: bool,
+    /// Thrown off a bike, from where to where, and for how many steps now.
+    tumble: Option<(Vec2, Vec2, u32)>,
+    /// Kept where the game wants them, out of sight, as while bowling.
+    held: bool,
 }
 
 impl Default for PlayerState {
@@ -77,6 +95,8 @@ impl Default for PlayerState {
             dying_steps: 0,
             waking: false,
             driving: false,
+            tumble: None,
+            held: false,
         }
     }
 }
@@ -112,6 +132,28 @@ impl PlayerState {
         self.waking = true;
     }
 
+    /// Fly off a bike from `from` and come down at `to`.
+    pub fn throw(&mut self, from: Vec2, to: Vec2, direction: f32) {
+        self.place(from, direction);
+        self.tumble = Some((from, to, 0));
+    }
+
+    /// Stand still somewhere for the length of a step, not moved by the keys.
+    pub fn hold(&mut self, position: Vec2, direction: f32) {
+        self.place(position, direction);
+        self.held = true;
+    }
+
+    /// Whether this step was held; the next one is not, unless held again.
+    fn let_go(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+
+    /// On the way down or lying after a fall; nothing can be done meanwhile.
+    pub fn down(&self) -> bool {
+        self.tumble.is_some()
+    }
+
     /// Sit in a moving vehicle.
     pub fn ride(&mut self, position: Vec2, direction: f32, velocity: Vec2) {
         self.place(position, direction);
@@ -122,13 +164,6 @@ impl PlayerState {
 
 #[derive(Component)]
 pub struct Player;
-
-/// A part of the player's figure that shows clothes from the wardrobe.
-#[derive(Component, Clone, Copy)]
-pub enum Cloth {
-    Torso = 0,
-    Legs = 1,
-}
 
 /// A hat or glasses, with its number in the wardrobe.
 #[derive(Component)]
@@ -149,7 +184,8 @@ pub struct FollowCamera;
 #[derive(Resource)]
 pub struct PlayerBody {
     pub root: Entity,
-    pub sockets: Sockets,
+    /// Of each of `Hero::ALL`.
+    pub sockets: [Sockets; 2],
 }
 
 #[derive(Resource)]
@@ -203,35 +239,6 @@ impl CameraRig {
 }
 
 pub fn setup_player(mut commands: Commands, mut library: Library) {
-    let body = library.solid("s_tex_plbody_0");
-    let legs = library.solid("s_tex_pllegs_0");
-    const S: f32 = 6.4;
-    let mut part = |model: &str, height: f32, offset: [f32; 3], material: &Handle<_>| {
-        (library.part(model, [S, S, height], offset), material.clone())
-    };
-    let outfit = Outfit {
-        torso: ["body0", "body1", "body2"]
-            .map(|model| part(model, S, [0.1, 0.0, 0.0], &body))
-            .to_vec(),
-        pelvis: vec![part("lowbody", S, [0.1, 0.0, -0.04], &legs)],
-        arms: [
-            Some(part("ruparm", 6.6, [0.0, 0.7, 0.0], &body)),
-            Some(part("luparm", 6.6, [0.0, -0.7, 0.0], &body)),
-        ],
-        forearms: [
-            Some(part("rlowarm", 5.6, [-0.04, 0.81, 0.05], &body)),
-            Some(part("llowarm", 5.6, [-0.04, -0.81, 0.05], &body)),
-        ],
-        thighs: [
-            Some(part("rupleg", 6.0, [0.05, 0.27, 0.0], &legs)),
-            Some(part("lupleg", 6.0, [0.05, -0.27, 0.0], &legs)),
-        ],
-        shins: [
-            Some(part("rlowleg", 5.5, [0.0, 0.4, 0.0], &legs)),
-            Some(part("llowleg", 5.5, [0.0, -0.4, 0.0], &legs)),
-        ],
-    };
-
     let mut state = PlayerState::default();
     if let Some(direction) = std::env::var("CL3_DIR").ok().and_then(|d| d.parse().ok()) {
         state.dir = direction;
@@ -253,14 +260,21 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
     if std::env::var_os("CL3_HIDE_PLAYER").is_some() {
         commands.entity(root).insert(Visibility::Hidden);
     }
-    let sockets = spawn_figure(&mut commands, root, &outfit);
+    let sockets = Hero::ALL.map(|hero| {
+        let look = commands.spawn((Look(hero), ChildOf(root))).id();
+        let outfit = hero.outfit(&mut library);
+        let sockets = spawn_look(&mut commands, root, look, &outfit);
+        hero.put_on_shoes(&mut commands, &mut library, &sockets);
+        sockets
+    });
+    // Only Eric has anything for it.
     let head = commands
-        .spawn((Head, Stepped::new(Transform::default()), ChildOf(sockets.body)))
+        .spawn((Head, Stepped::new(Transform::default()), ChildOf(sockets[Hero::Eric as usize].body)))
         .id();
     for (number, model) in HATS.into_iter().enumerate() {
         commands.spawn((
             Headgear(number + 1),
-            Mesh3d(library.part(model, [S; 3], [0.1, 0.0, -0.01])),
+            Mesh3d(library.part(model, [6.4; 3], [0.1, 0.0, -0.01])),
             MeshMaterial3d(library.solid(&format!("s_tex_hats_{number}"))),
             Transform::default(),
             Visibility::Hidden,
@@ -295,29 +309,6 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         },
         Transform::default(),
     ));
-}
-
-/// Find the jackets and trousers of the player among everything new.
-#[allow(clippy::type_complexity)]
-pub fn mark_clothes(
-    mut commands: Commands,
-    mut library: Library,
-    new: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<MeshMaterial3d<StandardMaterial>>>,
-    parents: Query<&ChildOf>,
-    owners: Query<(), Or<(With<Player>, With<GrapplePart>, With<Rider>)>>,
-) {
-    let cloths = [
-        (library.solid("s_tex_plbody_0"), Cloth::Torso),
-        (library.solid("s_tex_pllegs_0"), Cloth::Legs),
-    ];
-    for (entity, material) in &new {
-        let Some((_, cloth)) = cloths.iter().find(|(handle, _)| *handle == material.0) else {
-            continue;
-        };
-        if parents.iter_ancestors(entity).any(|owner| owners.contains(owner)) {
-            commands.entity(entity).insert(*cloth);
-        }
-    }
 }
 
 fn frozen() -> bool {
@@ -415,6 +406,33 @@ pub fn look_around(
     rig.yaw = rig.yaw.rem_euclid(360.0);
 }
 
+/// The place next to `to` that does not bring the player into anybody. Whoever
+/// walks into somebody slides past; whoever is too close already gets away.
+fn around_people(people: &[Vec2], here: Vec2, to: Vec2) -> Vec2 {
+    let room = |person: Vec2| BODIES.min(person.distance(here));
+    let mut spot = to;
+    for person in people {
+        if person.distance(spot) < room(*person) {
+            spot = person + (spot - person).normalize_or(here - person) * room(*person);
+        }
+    }
+    let clear = |spot: Vec2| people.iter().all(|at| at.distance(spot) > room(*at) - 0.01);
+    if clear(spot) { spot } else { here }
+}
+
+/// One step away from people who stand in the player.
+fn shoved_by(people: &[Vec2], here: Vec2) -> Vec2 {
+    people
+        .iter()
+        .filter(|person| person.distance(here) < BODIES - 0.1)
+        .map(|person| {
+            let away = (here - person).normalize_or(Vec2::X);
+            away * (BODIES - person.distance(here)).min(2.0)
+        })
+        .sum::<Vec2>()
+        .clamp_length_max(2.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn walk(
     (doing, pad): (Res<Doing>, Res<Pad>),
@@ -427,6 +445,7 @@ pub fn walk(
     mut progress: ResMut<Progress>,
     collision: Res<CollisionWorld>,
     vehicles: Query<&Vehicle>,
+    (peds, actors): (Query<&Ped>, Query<&Actor>),
     mut state: ResMut<PlayerState>,
     mut body: Query<(&mut Stepped, &mut Pose), With<Player>>,
 ) {
@@ -435,12 +454,17 @@ pub fn walk(
         return;
     }
     let jump = std::mem::take(&mut presses.jump);
-    if frozen() || driving.active.is_some() {
+    if state.let_go() || frozen() || driving.active.is_some() {
         return;
     }
     let Ok((mut stepped, mut pose)) = body.single_mut() else {
         return;
     };
+    if let Some((from, to, steps)) = state.tumble {
+        tumble(&mut state, &mut pose, from, to, steps + 1, crime.alive());
+        stepped.set(state.root());
+        return;
+    }
     if !crime.alive() && state.waking {
         pose.stand();
         pose.step();
@@ -508,11 +532,22 @@ pub fn walk(
                 .any(|vehicle| vehicle.covers(to, WIDTH) && !vehicle.covers(here, WIDTH))
     };
     let (dx, dy) = (Vec2::new(state.vel.x, 0.0), Vec2::new(0.0, state.vel.y));
-    let to = [here + state.vel, here + dx, here + dy]
+    let standing = peds.iter().filter(|ped| ped.alive()).map(|ped| ped.position);
+    let people: Vec<Vec2> = standing
+        .chain(actors.iter().filter(|actor| actor.unharmed()).map(|actor| actor.position))
+        .filter(|person| person.distance(here) < 4.0 * BODIES)
+        .collect();
+    let mut to = [here + state.vel, here + dx, here + dy]
         .into_iter()
+        .map(|to| around_people(&people, here, to))
         .find(|to| free(*to))
         .unwrap_or(here);
     state.vel = to - here;
+    // Those who come too close themselves make room.
+    let aside = to + shoved_by(&people, to);
+    if free(aside) {
+        to = aside;
+    }
     // `global.playersteps`
     progress.walked += match state.vel.length() {
         speed if running && speed > 5.0 => 0.4,
@@ -521,8 +556,8 @@ pub fn walk(
     };
     (state.x, state.y) = to.into();
     if to.x < INDOORS {
-        state.x = to.x.clamp(80.0, 12220.0);
-        state.y = to.y.clamp(80.0, 9920.0);
+        let [low, high] = City::at(here).bounds();
+        (state.x, state.y) = to.clamp(low, high).into();
     }
 
     // A vehicle that reaches the player shoves them aside.
@@ -546,6 +581,38 @@ pub fn walk(
 
     move_limbs(&state, &mut pose, running);
     stepped.set(state.root());
+}
+
+/// One step of a fall off a bike.
+fn tumble(state: &mut PlayerState, pose: &mut Pose, from: Vec2, to: Vec2, steps: u32, alive: bool) {
+    let flown = (steps as f32 / FLIGHT_STEPS as f32).min(1.0);
+    (state.x, state.y) = from.lerp(to, flown).into();
+    state.z = FLIGHT_HEIGHT * 4.0 * flown * (1.0 - flown);
+    state.vel = Vec2::ZERO;
+    let up = FLIGHT_STEPS + LYING_STEPS;
+    if steps == 1 {
+        // Flat on the ground, as `obj_plfallendown` lies.
+        pose.goal = [0.0; 9];
+        pose.goal[RIGHT_THIGH] = -90.0;
+        pose.goal[LEFT_THIGH] = -90.0;
+        pose.goal[RIGHT_SHIN] = 0.0;
+        pose.goal[LEFT_SHIN] = 0.0;
+        pose.goal[LEAN] = -90.0;
+        pose.max_change = 16.0;
+    } else if steps == up && alive {
+        pose.stand();
+        pose.max_change = 12.0;
+    }
+    pose.step();
+    state.tumble = if !alive && flown >= 1.0 {
+        // Whoever does not get up again stays where they are.
+        state.dying_steps = 31;
+        None
+    } else if steps >= up + RISING_STEPS {
+        None
+    } else {
+        Some((from, to, steps))
+    };
 }
 
 /// Walk towards a place without being told to by the keys.
@@ -592,7 +659,9 @@ fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool) {
 }
 
 pub(crate) fn blocked_at(collision: &CollisionWorld, x: f32, y: f32, radius: f32) -> bool {
-    if collision.blocked(x, y) {
+    let at = Vec2::new(x, y);
+    let mut standing = collision.posts.iter().filter(|post| post.standing);
+    if collision.blocked(x, y) || standing.any(|post| post.at.distance(at) < post.radius + radius) {
         return true;
     }
     for i in 0..8 {
@@ -694,6 +763,77 @@ pub fn camera_follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn being_held_lasts_one_step() {
+        let mut state = PlayerState::default();
+        assert!(!state.let_go());
+        state.hold(Vec2::new(10.0, 20.0), 90.0);
+        assert!(state.let_go(), "held in this step");
+        assert!(!state.let_go(), "free to walk in the next");
+    }
+
+    #[test]
+    fn a_thrown_rider_lands_lies_and_gets_up() {
+        let (from, to) = (Vec2::new(100.0, 100.0), Vec2::new(160.0, 100.0));
+        let mut state = PlayerState::default();
+        let mut pose = Pose::default();
+        state.throw(from, to, 0.0);
+        assert!(state.down());
+        let mut highest: f32 = 0.0;
+        for steps in 1..=FLIGHT_STEPS + LYING_STEPS + RISING_STEPS {
+            assert!(state.down(), "still down at {steps}");
+            tumble(&mut state, &mut pose, from, to, steps, true);
+            highest = highest.max(state.z);
+            if steps == FLIGHT_STEPS + LYING_STEPS - 1 {
+                assert!(pose.rot[LEAN] < -80.0, "lies flat");
+            }
+        }
+        assert!(!state.down());
+        assert_eq!((state.position(), state.z), (to, 0.0));
+        assert!(highest > 15.0 && highest <= FLIGHT_HEIGHT);
+
+        // Who dies of the fall stays down.
+        let mut state = PlayerState::default();
+        state.throw(from, to, 0.0);
+        for steps in 1..=FLIGHT_STEPS {
+            tumble(&mut state, &mut pose, from, to, steps, false);
+        }
+        assert!(!state.down() && state.dying_steps > 30 && state.position() == to);
+    }
+
+    #[test]
+    fn nobody_walks_through_people() {
+        let people = [Vec2::new(40.0, 0.5), Vec2::new(40.0, 25.0)];
+        let nearest = |at: Vec2| {
+            people.iter().map(|person| person.distance(at)).fold(f32::INFINITY, f32::min)
+        };
+        for angle in -30..30 {
+            let way = direction_vector(angle as f32) * 6.0;
+            let mut here = Vec2::ZERO;
+            for _ in 0..40 {
+                let to = around_people(&people, here, here + way);
+                assert!(to.distance(here) < 14.0 && nearest(to) > BODIES - 0.02, "{angle}: {to}");
+                here = to;
+            }
+        }
+        // A little to the side of somebody one slides past.
+        let mut here = Vec2::new(0.0, -3.0);
+        for _ in 0..60 {
+            here = around_people(&people[..1], here, here + Vec2::new(5.0, 0.0));
+        }
+        assert!(here.x > 60.0, "{here}");
+
+        // Whoever is in somebody else gets out, by walking or by standing still.
+        let inside = people[0] + Vec2::new(3.0, 0.0);
+        let out = around_people(&people[..1], inside, inside + Vec2::new(6.0, 0.0));
+        assert_eq!(out, inside + Vec2::new(6.0, 0.0));
+        let mut here = people[0];
+        for _ in 0..10 {
+            here += shoved_by(&people[..1], here);
+        }
+        assert!(nearest(here) > BODIES - 0.2);
+    }
 
     #[test]
     fn the_view_is_behind_the_player_and_never_underground() {

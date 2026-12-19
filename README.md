@@ -42,11 +42,26 @@ original game's own code. Where the two disagree, the original wins.
 
 ### New in this version
 
+- **Two characters**: play as Eric or as Franky, who now looks like the player of
+  Crimelife 2. With Franky the friends swap roles in the missions
+- **Two towns**: Seaside City from Crimelife 3 and **Devit City** from
+  Crimelife 2. Devit City is a sandbox without story missions. It has streets,
+  traffic, police, cars and guns. You can go inside your house (save by the bed),
+  your other house (the wardrobe), the art gallery and the bowling alley, where
+  a game costs $50 and a strike pays $100. Its side jobs are five races, taxi
+  driver, firefighter, a garage that buys stolen cars, and paramedic: take
+  patients to the hospital in the ambulance before time runs out.
+  Devit City is still a work in progress: it has no shops
+- Ride a bike into a wall too fast and you fly over the handlebars, as in the
+  original. You land on the far side of anything low, lie there for a moment and get up
+- **Main menu** in the pause menu, to start over or change towns
+- People are solid: you walk around them instead of through them
 - A taxi cutscene at the start and a darker "wasted" scene
 - Controller support: DualSense, Xbox and Joy-Con
 - Settings for controls, graphics and sound
 - A car radio you can tune, with your own music if you like
 - Tanks crush cars, and the army's tanks shoot at you at five stars
+- Light poles and phone booths that can be knocked over, as in the original
 - A main menu theme, "Livin' the Crime Life"
 - New ambience and shop voices, and a small park across from your house
 
@@ -132,7 +147,12 @@ now. Nintendo's Pro
 Controller has the same buttons. Controllers were tested with simulated devices,
 not with real ones yet, so reports are welcome.
 
-## Your own music
+## The radio
+
+When you get into a vehicle, the song is already past its intro. When it is
+over, the next one starts.
+
+### Your own music
 
 Under **Settings > Audio**, press **IMPORT FOLDER** and choose a folder with
 music. **Car radio plays** then switches between the music of Crimelife 3, your
@@ -148,7 +168,8 @@ own, and both mixed.
 
 Saves and settings are in `~/.local/share/crimelife3/`, or in
 `%APPDATA%\crimelife3` on Windows. The game saves by itself
-after each mission. To save into a slot, use the marker in one of your homes.
+after each mission. To save into a slot, use the marker in one of your homes;
+in Devit City, it is next to the bed.
 
 ## For developers
 
@@ -162,7 +183,7 @@ cargo test --offline
 | --- | --- |
 | `src/` | The game. Most files start with a short note on what they do |
 | `assets/` | Map, models, textures and sounds |
-| `tools/` | Scripts that prepared some of the assets |
+| `tools/` | Scripts that prepared some of the assets; those in `tools/crimelife2/` read the original Crimelife 2 |
 | `scripts/` | `run_game.sh`, which builds and starts the game |
 | `packaging/` | Texts that go with the test builds |
 

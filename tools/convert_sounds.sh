@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Convert the recordings in "Sounds must add" for the game: menu sounds, shop
+# Convert the recordings in "must add" for the game: menu sounds, shop
 # staff, the death scene and more places with a sound of their own.
 # The recordings are only read, never modified.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-source_dir="$root/../Sounds must add"
+source_dir="$root/../must add"
 audio="$root/assets/audio"
 mkdir -p "$audio"/{ui,wasted,voices,places}
 cd "$(mktemp -d)"

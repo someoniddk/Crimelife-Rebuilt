@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use rand::Rng;
 
+use crate::heroes::Hero;
 use crate::library::Library;
 use crate::npcs::{dress, fall_dead, spawn_shadow};
 use crate::physics::{direction_vector, turn_between, vector_direction};
@@ -14,12 +15,15 @@ use crate::world::CollisionWorld;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    Franky,
+    /// Whoever of the two is not played.
+    Friend(Hero),
     GunDealer,
     Waitress,
     WebDealer,
     /// Guests and taxi clients, by what they wear.
     Guest(usize),
+    /// A woman among the guests, `pedwoman1`.
+    Lady(usize),
 }
 
 #[derive(Component)]
@@ -58,16 +62,22 @@ pub fn spawn_actor(
     direction: f32,
 ) -> Entity {
     let legs = |number: usize| format!("s_tex_pllegs_{number}");
-    let (torso, body, legs, skirt) = match role {
-        Role::Franky => ("ped1", "s_tex_peds_3".to_string(), legs(1), None),
-        Role::GunDealer => ("ped2", "s_tex_wepguy_0".to_string(), legs(4), None),
-        Role::WebDealer => ("ped2", "s_tex_peds_1".to_string(), legs(4), None),
+    let clothes = match role {
+        Role::Friend(hero) => hero.outfit(library),
+        Role::GunDealer => dress(library, "ped2", "s_tex_wepguy_0", &legs(4), None),
+        Role::WebDealer => dress(library, "ped2", "s_tex_peds_1", &legs(4), None),
         Role::Waitress => {
-            ("ped2fat", "s_sprite6526_0".to_string(), legs(1), Some("ped2fatfousta"))
+            dress(library, "ped2fat", "s_sprite6526_0", &legs(1), Some("ped2fatfousta"))
         }
-        Role::Guest(look) => ("ped1", format!("s_tex_peds_{}", look % 5), legs(look % 5), None),
+        Role::Guest(look) => {
+            let body = format!("s_tex_peds_{}", look % 5);
+            dress(library, "ped1", &body, &legs(look % 5), None)
+        }
+        Role::Lady(look) => {
+            let body = format!("s_tex_pedsfemales_{}", look % 4);
+            dress(library, "pedwmnbody", &body, &legs(0), Some("pedwmnfousta"))
+        }
     };
-    let clothes = dress(library, torso, &body, &legs, skirt);
     let at = figure_at(position, 0.0, direction);
     let entity = commands
         .spawn((
@@ -85,7 +95,10 @@ pub fn spawn_actor(
             at,
         ))
         .id();
-    spawn_figure(commands, entity, &clothes);
+    let sockets = spawn_figure(commands, entity, &clothes);
+    if let Role::Friend(hero) = role {
+        hero.put_on_shoes(commands, library, &sockets);
+    }
     spawn_shadow(commands, library, entity);
     entity
 }

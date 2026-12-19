@@ -7,6 +7,7 @@
 use bevy::prelude::*;
 
 use crate::audio::{GameAudio, Track};
+use crate::cities::City;
 use crate::clock::Clock;
 use crate::interiors::{Place, Room};
 use crate::modelfmt::asset_root;
@@ -14,6 +15,7 @@ use crate::player::PlayerState;
 use crate::roads::distance_to_street;
 use crate::thrown::Blaze;
 use crate::vehicles::DrivingState;
+use crate::world::CollisionWorld;
 
 const TRACKS: usize = 11;
 /// In the order of `loudness`.
@@ -80,6 +82,8 @@ struct Surroundings {
     night: bool,
     snow: bool,
     rain: bool,
+    /// Distance to the sea.
+    shore: f32,
     /// Distance to the nearest flames.
     fire: f32,
 }
@@ -105,7 +109,7 @@ fn loudness(around: &Surroundings) -> [f32; TRACKS] {
     let from_street = distance_to_street(around.at);
     let woods = 1.0 - nearness(from_street, 350.0, 700.0);
     let lawns = 1.0 - nearness(from_street, 80.0, 400.0);
-    let shore = nearness(distance_to_shore(around.at), 350.0, 1500.0);
+    let shore = nearness(around.shore, 350.0, 1500.0);
     let hospital = nearness(around.at.distance(HOSPITAL), 450.0, 1100.0);
     let yard = nearness(around.at.distance(YARD), 500.0, 1300.0);
     // A lonely place in the dark drowns out the crickets a little.
@@ -137,7 +141,7 @@ pub(crate) fn surround_player(
     time: Res<Time>,
     clock: Res<Clock>,
     place: Res<Place>,
-    player: Res<PlayerState>,
+    (player, collision): (Res<PlayerState>, Res<CollisionWorld>),
     driving: Res<DrivingState>,
     audio: Res<GameAudio>,
     fires: Query<&Blaze>,
@@ -150,6 +154,10 @@ pub(crate) fn surround_player(
         night: clock.is_night(),
         snow: clock.snowing(),
         rain: clock.raining(),
+        shore: match &collision.devit {
+            Some(devit) if City::at(at) == City::Devit => devit.distance_to_sea(at),
+            _ => distance_to_shore(at),
+        },
         fire: fires
             .iter()
             .map(|fire| fire.at.distance(at))
@@ -204,6 +212,7 @@ mod tests {
             night: false,
             snow: false,
             rain: false,
+            shore: f32::INFINITY,
             fire: f32::INFINITY,
         }
     }
@@ -230,7 +239,8 @@ mod tests {
         assert!(park[BIRDS] > day[BIRDS]);
         assert_eq!(loudness(&Surroundings { rain: true, ..street() })[BIRDS], 0.0);
         let sand = Vec2::new(6000.0, 9500.0);
-        assert!(loudness(&Surroundings { at: sand, ..street() })[BEACH] > 0.5);
+        let shore = distance_to_shore(sand);
+        assert!(loudness(&Surroundings { at: sand, shore, ..street() })[BEACH] > 0.5);
         assert!(loudness(&Surroundings { at: YARD, ..street() })[INDUSTRY] > 0.4);
 
         for (room, heard) in [

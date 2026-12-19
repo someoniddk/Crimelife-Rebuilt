@@ -7,6 +7,7 @@ use bevy::ui::UiTransform;
 
 use crate::audio::{GameAudio, Sfx};
 use crate::beacons::{Beacons, Glow};
+use crate::cities::{City, DEVIT_CORNER};
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
@@ -66,8 +67,15 @@ const LEGEND: [(&str, &str); 12] = [
     ("s_sprite6601_0", "Car Theft Job"),
 ];
 
+/// The picture of Devit City shows its whole room and nothing else.
+const DEVIT_PICTURE: Vec2 = Vec2::new(1609.0, 1309.0);
+const DEVIT_SCALE: f32 = 11.0;
+
 fn on_picture(position: Vec2) -> Vec2 {
-    position / SCALE + CORNER
+    match City::at(position) {
+        City::Seaside => position / SCALE + CORNER,
+        City::Devit => (position - DEVIT_CORNER) / DEVIT_SCALE,
+    }
 }
 
 #[derive(Component)]
@@ -77,6 +85,8 @@ pub(crate) enum MapPart {
     Player,
     Mission,
     House(usize),
+    /// What there is in Seaside City, and what the signs mean.
+    Seaside,
     Keys,
 }
 
@@ -123,7 +133,11 @@ pub fn use_map(
     );
     let stick = (pad.left + pad.right).clamp_length_max(1.0) * Vec2::new(1.0, -1.0);
     let moved = motion.delta * MOUSE_SPEED + (way + stick) * KEY_SPEED * time.delta_secs();
-    view.0 = (view.0 + moved).clamp(Vec2::ZERO, PICTURE);
+    let picture = match City::at(player.position()) {
+        City::Seaside => PICTURE,
+        City::Devit => DEVIT_PICTURE,
+    };
+    view.0 = (view.0 + moved).clamp(Vec2::ZERO, picture);
 }
 
 pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
@@ -182,7 +196,7 @@ pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
                         ))
                         .with_children(|map| {
                             for (name, x, y) in ICONS {
-                                map.spawn((picture(name), icon(Vec2::new(x, y))));
+                                map.spawn((MapPart::Seaside, picture(name), icon(Vec2::new(x, y))));
                             }
                             for (house, at) in HOUSE_ICONS.into_iter().enumerate() {
                                 map.spawn((MapPart::House(house), picture(LOCKED), icon(at)));
@@ -196,7 +210,11 @@ pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
                         });
                 });
             screen
-                .spawn((shade, spot(0.0, 0.0, 138.0, LEGEND.len() as f32 * 20.0 + 4.0)))
+                .spawn((
+                    MapPart::Seaside,
+                    shade,
+                    spot(0.0, 0.0, 138.0, LEGEND.len() as f32 * 20.0 + 4.0),
+                ))
                 .with_children(|legend| {
                     for (number, (name, text)) in LEGEND.into_iter().enumerate() {
                         let top = number as f32 * 20.0;
@@ -245,6 +263,7 @@ pub(crate) fn show_map(
         let begins = |glow| matches!(glow, Glow::Purple(_));
         beacons.list().iter().find(|beacon| begins(beacon.glow)).map(|beacon| beacon.at)
     });
+    let devit = City::at(player.position()) == City::Devit;
     for (part, mut node, mut visibility, image, turn, text) in &mut parts {
         let mut visible = true;
         let mut put = |at: Vec2| {
@@ -266,7 +285,17 @@ pub(crate) fn show_map(
                     **text = keys;
                 }
             }
-            MapPart::Picture => put(-view.0.round()),
+            MapPart::Picture => {
+                put(-view.0.round());
+                if devit && node.width != Val::Px(DEVIT_PICTURE.x) {
+                    (node.width, node.height) =
+                        (Val::Px(DEVIT_PICTURE.x), Val::Px(DEVIT_PICTURE.y));
+                    if let Some(mut image) = image {
+                        image.image = assets.load("textures/devit_map.png");
+                    }
+                }
+            }
+            MapPart::Seaside => visible = !devit,
             MapPart::Player => {
                 put(on_picture(player.position()) - ICON / 2.0);
                 let heading = heading(&player, &driving, &vehicles);
@@ -282,6 +311,7 @@ pub(crate) fn show_map(
                 }
                 None => visible = false,
             },
+            MapPart::House(_) if devit => visible = false,
             MapPart::House(house) => {
                 let name = if progress.houses[*house] { OWNED } else { LOCKED };
                 let picture = assets.load(format!("textures/{name}.png"));
@@ -314,12 +344,16 @@ mod tests {
         let picture = image::open(file).unwrap().to_rgb8();
         assert_eq!(PICTURE, Vec2::new(picture.width() as f32, picture.height() as f32));
         // Asphalt is a grey of medium brightness.
-        let share = crate::roads::share_on_asphalt(|position| {
+        let share = crate::roads::share_on_asphalt(City::Seaside, |position| {
             let at = on_picture(position);
             let [r, g, b] = picture.get_pixel(at.x as u32, at.y as u32).0.map(i32::from);
             let (low, high) = (r.min(g).min(b), r.max(g).max(b));
             high - low < 25 && (80..140).contains(&((r + g + b) / 3))
         });
         assert!(share > 0.9, "{share}");
+
+        let file = crate::modelfmt::asset_root().join("textures/devit_map.png");
+        let size = image::image_dimensions(file).unwrap();
+        assert_eq!(DEVIT_PICTURE, Vec2::new(size.0 as f32, size.1 as f32));
     }
 }

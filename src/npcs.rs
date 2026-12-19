@@ -4,18 +4,19 @@ use bevy::prelude::*;
 use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
+use crate::cities::City;
 use crate::crime::Crime;
 use crate::effects::Effect;
 use crate::library::Library;
 use crate::physics::{direction_vector, turn_between, vector_direction};
-use crate::player::{blocked_at, CameraRig, PlayerState};
+use crate::player::{blocked_at, CameraRig, PlayerState, BODIES};
 use crate::rig::{
     figure_at, spawn_figure, BodyPart, Outfit, Pose, LEAN, LEFT_SHIN, LEFT_THIGH,
     PED_RUN, PED_WALK, RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::roads::Lane;
 use crate::steps::Stepped;
-use crate::vehicles::{Vehicle, VehicleSpec};
+use crate::vehicles::{Spill, Vehicle, VehicleSpec};
 use crate::weapons::{Shot, WeaponKind};
 use crate::world::{room_objects, CollisionWorld};
 
@@ -370,17 +371,25 @@ pub fn populate(
     *countdown = 12;
     let mut rng = rand::thread_rng();
     let here = player.position();
-    let markers: Vec<Vec2> = room_objects(include_str!("../assets/room399.tsv"))
-        .filter(|object| object.0 == "object2781")
-        .map(|(_, x, y)| Vec2::new(x, y))
-        .collect();
+    let city = City::at(here);
+    // The streets of Devit City are wider.
+    let (markers, pavement, share) = match &collision.devit {
+        Some(devit) if city == City::Devit => (devit.people.clone(), 114.0, 0.7),
+        _ => {
+            let markers = room_objects(include_str!("../assets/room399.tsv"))
+                .filter(|object| object.0 == "object2781")
+                .map(|(_, x, y)| Vec2::new(x, y))
+                .collect();
+            (markers, 56.0, 0.3)
+        }
+    };
     for _ in 0..12 {
         // The original's spawn points, and the pavements in between.
-        let spot = if rng.gen_bool(0.3) {
+        let spot = if rng.gen_bool(share) {
             markers[rng.gen_range(0..markers.len())]
         } else {
-            let lane = Lane::pick(&mut rng);
-            let pavement = direction_vector(lane.direction() - 90.0) * 56.0;
+            let lane = Lane::pick(city, &mut rng);
+            let pavement = direction_vector(lane.direction() - 90.0) * pavement;
             lane.point(rng.gen_range(0.0..lane.length())) + pavement
         };
         let distance = here.distance(spot);
@@ -528,6 +537,7 @@ pub fn run_over(
     vehicles: Query<&Vehicle>,
     peds: Query<(Entity, &Ped)>,
     mut harm: MessageWriter<Harm>,
+    mut spills: MessageWriter<Spill>,
 ) {
     let mut rng = rand::thread_rng();
     for vehicle in &vehicles {
@@ -552,6 +562,14 @@ pub fn run_over(
                 push,
                 by_player: vehicle.driven_by_player(),
             });
+            // A fat woman throws the rider of a fast bike off: `pedwomanfat1`.
+            let fat = matches!(ped.kind, PedKind::FatWoman(_));
+            let above = vehicle.spec.spills_above(true).filter(|_| fat);
+            if vehicle.driven_by_player() && above.is_some_and(|above| speed > above) {
+                let way = vehicle.motion.velocity / speed;
+                spills.write(Spill { speed, way, sound: Sfx::PedestrianRunOver });
+                continue;
+            }
             let distance = ped.position.distance(player.position());
             audio.play_at(Sfx::PedestrianRunOver, distance);
         }
@@ -711,6 +729,8 @@ pub fn live(
     mut poses: Query<&mut Pose>,
 ) {
     let mut rng = rand::thread_rng();
+    let driving = vehicles.iter().any(Vehicle::driven_by_player);
+    let on_foot = (crime.alive() && !driving).then(|| player.position());
     for (entity, mut ped, mut stepped) in &mut peds {
         let ped = &mut *ped;
         let gangster = matches!(ped.kind, PedKind::Gang(_));
@@ -739,7 +759,7 @@ pub fn live(
                 } else {
                     wander(ped, &player, &mut rng);
                 }
-                step_on_foot(ped, &collision, &vehicles, hunting, &mut rng);
+                step_on_foot(ped, &collision, &vehicles, on_foot, hunting, &mut rng);
                 if let Ok(mut pose) = poses.get_mut(ped.figure) {
                     let speed = ped.velocity.length();
                     if speed < 0.1 {
@@ -976,6 +996,7 @@ fn step_on_foot(
     ped: &mut Ped,
     world: &CollisionWorld,
     vehicles: &Query<&Vehicle>,
+    player: Option<Vec2>,
     hunting: bool,
     rng: &mut impl Rng,
 ) {
@@ -989,6 +1010,9 @@ fn step_on_foot(
             vehicle.motion.speed() <= 2.0
                 && vehicle.covers(next, WIDTH)
                 && !vehicle.covers(ped.position, WIDTH)
+        })
+        || player.is_some_and(|at| {
+            at.distance(next) < BODIES && at.distance(next) < at.distance(ped.position)
         });
     if !in_the_way {
         ped.position = next;

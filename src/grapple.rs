@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 
 use crate::crime::Crime;
+use crate::heroes::{Hero, Look, LEGS, SHOES, TORSO};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::Ped;
@@ -80,21 +81,27 @@ pub fn setup_grapple(mut commands: Commands, mut library: Library) {
     let hook = library.block([5.0, 2.2, 2.2]);
     let metal = library.solid("s_sprite5096_0");
     commands.spawn((hidden(GrapplePart::Hook), Mesh3d(hook), MeshMaterial3d(metal)));
-    commands.spawn(hidden(GrapplePart::Body)).with_children(|body| {
-        for (model, texture) in [
-            ("bodygrappling0", "s_tex_plbody_0"),
-            ("bodygrappling1", "s_tex_plbody_0"),
-            ("bodygrappling2", "s_tex_plbody_0"),
-            ("bodygrappling3", "s_tex_plbody_0"),
-            ("legsgrappling", "s_tex_pllegs_0"),
-        ] {
-            body.spawn((
-                Mesh3d(library.part(model, [6.4; 3], [0.0; 3])),
-                MeshMaterial3d(library.solid(texture)),
+    let body = commands.spawn(hidden(GrapplePart::Body)).id();
+    let eric: &[_] = &[
+        ("bodygrappling0", TORSO),
+        ("bodygrappling1", TORSO),
+        ("bodygrappling2", TORSO),
+        ("bodygrappling3", TORSO),
+        ("legsgrappling", LEGS),
+    ];
+    let franky: &[_] =
+        &[("fk_grapple_body", TORSO), ("fk_grapple_legs", LEGS), ("fk_grapple_shoes", SHOES)];
+    for (hero, scale, parts) in [(Hero::Eric, 6.4, eric), (Hero::Franky, 1.0, franky)] {
+        let look = commands.spawn((Look(hero), ChildOf(body))).id();
+        for (model, piece) in parts {
+            commands.spawn((
+                Mesh3d(library.part(model, [scale; 3], [0.0; 3])),
+                MeshMaterial3d(hero.first(&mut library, *piece)),
                 Transform::default(),
+                ChildOf(look),
             ));
         }
-    });
+    }
 }
 
 /// Where a grip on a vehicle is right now.

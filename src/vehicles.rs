@@ -10,6 +10,8 @@ use crate::audio::{GameAudio, Sfx};
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::effects::Effect;
+use crate::cities::City;
+use crate::heroes::{Hero, Look, LEGS, SHOES, TORSO};
 use crate::library::Library;
 use crate::modelfmt::{gm_to_bevy, ModelCache};
 use crate::npcs::{Crew, NewPed};
@@ -19,7 +21,9 @@ use crate::player::{blocked_at, CameraRig, Player, PlayerState, HATS, SPAWN_X, S
 use crate::progress::Progress;
 use crate::roads::Lane;
 use crate::steps::{Presses, Stepped};
+use crate::street::{Post, Struck, FAST};
 use crate::tanks::{crushes, Gun};
+use crate::traffic::chasing;
 use crate::world::{room_objects, CollisionWorld};
 
 /// How far from the side of a vehicle the player can still get in.
@@ -28,6 +32,12 @@ const REACH: f32 = 34.0;
 const BEAM_REACH: f32 = 12.4;
 /// Slower bumps leave no dent.
 const DENT_SPEED: f32 = 3.0;
+/// A bike that hits something faster than this throws its rider off.
+const SPILL_SPEED: f32 = 7.0;
+/// What the thrown rider gets over: fences and low walls, not houses.
+const OVER: f32 = 40.0;
+/// Furthest a rider flies.
+const FLIGHT: f32 = 96.0;
 pub const FULL_HEALTH: f32 = 100.0;
 
 // Wheel anchor points are the original GameMaker room-space offsets
@@ -193,6 +203,14 @@ impl VehicleSpec {
         self.ride.is_some()
     }
 
+    /// The speed above which hitting something throws the rider of this bike
+    /// off; `None` for vehicles with doors. The Vespa's rider comes off a fat
+    /// woman sooner.
+    pub fn spills_above(&self, fat_woman: bool) -> Option<f32> {
+        let vespa = self.model == VESPA.model;
+        self.ride.as_ref().map(|_| if fat_woman && vespa { 6.0 } else { SPILL_SPEED })
+    }
+
     pub fn is_tall(&self) -> bool {
         matches!(self.name, "Fire truck" | "Tank")
     }
@@ -294,7 +312,7 @@ pub const FIRE_TRUCK: VehicleSpec = VehicleSpec {
     handling: &physics::FIRE_TRUCK,
     ..car("Fire truck", "frtruck", "frtruck", 1, 11.0, 10.0, wheels(RIMS[2], 1.8, AMBULANCE_WHEELS))
 };
-const AMBULANCE: VehicleSpec = VehicleSpec {
+pub const AMBULANCE: VehicleSpec = VehicleSpec {
     handling: &physics::VAN,
     ..car("Ambulance", "ambul", "ambul", 1, 3.6, 9.0, wheels(RIMS[2], 1.4, AMBULANCE_WHEELS))
 };
@@ -472,6 +490,53 @@ impl Vehicle {
             && offset.perp_dot(ahead).abs() <= self.half.y + margin
     }
 
+    /// The way from the bodywork to a pole, less than 0 if it is inside, and the
+    /// direction to it.
+    fn way_to(&self, post: &Post) -> (f32, Vec2) {
+        let ahead = direction_vector(self.motion.heading);
+        let side = ahead.perp();
+        let offset = post.at - self.position;
+        let local = Vec2::new(offset.dot(ahead), offset.dot(side));
+        let nearest = local.clamp(-self.half, self.half);
+        let turned = |way: Vec2| ahead * way.x + side * way.y;
+        if local != nearest {
+            let way = local - nearest;
+            return (way.length() - post.radius, turned(way.normalize()));
+        }
+        // Its middle is within the car: out of the nearest side.
+        let depth = self.half - local.abs();
+        let way = if depth.x < depth.y {
+            Vec2::new(local.x.signum(), 0.0)
+        } else {
+            Vec2::new(0.0, local.y.signum())
+        };
+        (-depth.min_element() - post.radius, turned(way))
+    }
+
+    fn gap(&self, post: &Post) -> f32 {
+        self.way_to(post).0
+    }
+
+    /// Keeps the car out of a pole that stands firm. True if it ran into it.
+    fn stop_at(&mut self, post: &Post, world: &CollisionWorld) -> bool {
+        let (gap, way) = self.way_to(post);
+        let heading = self.motion.heading;
+        let moved = self.position + way * gap;
+        let touching = self.contacts(world, self.position, heading).len();
+        if self.contacts(world, moved, heading).len() <= touching {
+            self.position = moved;
+        }
+        let closing = self.motion.velocity.dot(way);
+        if closing <= 0.0 {
+            return false;
+        }
+        // Fast enough to break it, the car pushes on.
+        if self.motion.speed() <= FAST {
+            self.motion.velocity -= way * closing;
+        }
+        closing > 1.0
+    }
+
     /// Points on the outline at a given place.
     fn outline(&self, position: Vec2, heading: f32) -> [Vec2; 12] {
         let ahead = direction_vector(heading);
@@ -520,9 +585,8 @@ impl Vehicle {
             touching = contacts.len();
             self.position = next;
         }
-        self.position = self
-            .position
-            .clamp(Vec2::splat(80.0), Vec2::new(12220.0, 9920.0));
+        let [low, high] = City::at(self.position).bounds();
+        self.position = self.position.clamp(low, high);
         None
     }
 
@@ -638,7 +702,8 @@ pub(crate) fn dress_riders(
 ) {
     for (item, mut visibility) in &mut gear {
         let player = vehicles.get(item.vehicle).is_ok_and(Vehicle::driven_by_player);
-        let worn = if player { progress.clothes[2] } else { 0 };
+        let eric = player && progress.hero == Hero::Eric;
+        let worn = if eric { progress.clothes[2] } else { 0 };
         visibility.set_if_neq(if item.gear == worn {
             Visibility::Inherited
         } else {
@@ -785,6 +850,11 @@ pub fn spawn_vehicle(
         ));
     }
     if let Some(ride) = &spec.ride {
+        let [eric_body, eric_legs] =
+            [TORSO, LEGS].map(|piece| Hero::Eric.first(library, piece));
+        let [franky_body, franky_legs, franky_shoes] =
+            [TORSO, LEGS, SHOES].map(|piece| Hero::Franky.first(library, piece));
+        let helmet = library.solid("s_sprite2560_0");
         let rider = commands
             .spawn((
                 Rider(entity),
@@ -793,19 +863,27 @@ pub fn spawn_vehicle(
                 ChildOf(chassis),
             ))
             .id();
-        let mut add = |model: &str, offset, texture| {
+        let [eric, franky] =
+            Hero::ALL.map(|hero| commands.spawn((Look(hero), ChildOf(rider))).id());
+        let mut add = |look, model: &str, scale, offset, material| {
             commands.spawn((
-                Mesh3d(library.part(model, [spec.scale; 3], offset)),
-                MeshMaterial3d(library.solid(texture)),
+                Mesh3d(library.part(model, [scale; 3], offset)),
+                MeshMaterial3d(material),
                 Transform::default(),
-                ChildOf(rider),
+                ChildOf(look),
             ));
         };
-        add(ride.legs, ride.legs_offset, "s_tex_pllegs_0");
+        add(eric, ride.legs, spec.scale, ride.legs_offset, eric_legs);
         for piece in 0..4 {
             let model = format!("{}_{piece}", ride.body);
-            add(&model, ride.body_offset, "s_tex_plbody_0");
+            add(eric, &model, spec.scale, ride.body_offset, eric_body.clone());
         }
+        // Franky's hair leaves no room for hats, so he always wears a helmet.
+        let sits = |part| format!("fk_{}_{part}", spec.model);
+        add(franky, &sits("body"), 1.0, [0.0; 3], franky_body);
+        add(franky, &sits("legs"), 1.0, [0.0; 3], franky_legs);
+        add(franky, &sits("shoes"), 1.0, [0.0; 3], franky_shoes);
+        add(franky, &sits("helmet"), 1.0, [0.0; 3], helmet);
         let ([ahead, up], nose) = ride.head;
         let head = Transform::from_xyz(ahead * spec.scale, up * spec.scale, 0.0)
             .with_rotation(Quat::from_rotation_z(nose.to_radians()));
@@ -819,7 +897,7 @@ pub fn spawn_vehicle(
                 MeshMaterial3d(library.solid(&texture)),
                 head,
                 Visibility::Hidden,
-                ChildOf(rider),
+                ChildOf(eric),
             ));
         }
     }
@@ -901,8 +979,8 @@ pub fn enter_and_leave(
     mut vehicles: Query<(Entity, &mut Vehicle)>,
     mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
 ) {
-    let pulled_in = driving.board.take().filter(|_| crime.alive());
-    let pressed = std::mem::take(&mut presses.enter) && crime.alive();
+    let pulled_in = driving.board.take().filter(|_| crime.alive() && !player.down());
+    let pressed = std::mem::take(&mut presses.enter) && crime.alive() && !player.down();
     let Ok((mut stepped, mut visibility)) = body.single_mut() else {
         return;
     };
@@ -962,6 +1040,83 @@ pub fn enter_and_leave(
     driving.nearby_name = None;
 }
 
+/// The rider of the player's bike flies off: `obj_plfallendown`.
+#[derive(Message, Clone, Copy)]
+pub struct Spill {
+    /// Speed of the bike before it hit.
+    pub speed: f32,
+    /// Way the bike was going, as a unit vector.
+    pub way: Vec2,
+    pub sound: Sfx,
+}
+
+/// Where the rider of a bike that hit something comes down: on the far side of
+/// whatever is low enough to fly over, else beside the bike.
+pub fn landing(
+    world: &CollisionWorld,
+    bike: &Vehicle,
+    way: Vec2,
+    taken: impl Fn(Vec2) -> bool,
+) -> Vec2 {
+    let start = bike.position;
+    let mut flown = 0.0;
+    while flown < FLIGHT {
+        flown += 4.0;
+        let at = start + way * flown;
+        if world.blocked(at.x, at.y) && world.height_at(at) >= OVER {
+            break;
+        }
+        let clear = !blocked_at(world, at.x, at.y, 7.0) && !taken(at);
+        if flown >= bike.half.x + 12.0 && clear {
+            return at;
+        }
+    }
+    way_out(bike, world).filter(|spot| !taken(*spot)).unwrap_or(start)
+}
+
+/// Throw the player off the bike when it has hit something.
+#[allow(clippy::too_many_arguments)]
+pub fn spill_rider(
+    mut spills: MessageReader<Spill>,
+    collision: Res<CollisionWorld>,
+    audio: Res<GameAudio>,
+    mut crime: ResMut<Crime>,
+    mut driving: ResMut<DrivingState>,
+    mut player: ResMut<PlayerState>,
+    mut camera: ResMut<CameraRig>,
+    mut vehicles: Query<(Entity, &mut Vehicle)>,
+    mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
+) {
+    let Some(spill) = spills.read().last().copied() else { return };
+    let Some(active) = driving.active else { return };
+    let Ok((mut stepped, mut visibility)) = body.single_mut() else { return };
+    let Ok((_, bike)) = vehicles.get(active) else { return };
+    if !bike.driven_by_player() || bike.spec.spills_above(false).is_none() {
+        return;
+    }
+    let to = landing(&collision, bike, spill.way, |at| {
+        vehicles.iter().any(|(entity, vehicle)| entity != active && vehicle.covers(at, 7.0))
+    });
+    // As the original: body armour takes all of it, if there is any.
+    let harm = 4.0 + spill.speed;
+    if crime.armor > 0.0 {
+        crime.armor = (crime.armor - harm).max(0.0);
+    } else {
+        crime.health = (crime.health - harm).max(0.0);
+    }
+    crime.pain = 1.0;
+    audio.play(spill.sound);
+    let Ok((_, mut bike)) = vehicles.get_mut(active) else { return };
+    bike.driver = Driver::Nobody;
+    let direction = physics::vector_direction(spill.way);
+    player.throw(bike.position, to, direction);
+    stepped.jump(player.root());
+    camera.yaw = direction;
+    *visibility = Visibility::Inherited;
+    driving.active = None;
+    driving.active_name = None;
+}
+
 /// A free spot beside or behind the vehicle.
 pub fn way_out(vehicle: &Vehicle, collision: &CollisionWorld) -> Option<Vec2> {
     let ahead = direction_vector(vehicle.motion.heading);
@@ -987,20 +1142,37 @@ fn pull_up(vehicle: &mut Vehicle, held: bool) {
 #[allow(clippy::too_many_arguments)]
 pub fn move_vehicles(
     (doing, pad): (Res<Doing>, Res<Pad>),
-    collision: Res<CollisionWorld>,
+    mut collision: ResMut<CollisionWorld>,
     audio: Res<GameAudio>,
     mut crime: ResMut<Crime>,
     mut driving: ResMut<DrivingState>,
     mut player: ResMut<PlayerState>,
-    mut effects: MessageWriter<Effect>,
+    (mut effects, mut struck): (MessageWriter<Effect>, MessageWriter<Struck>),
+    mut spills: MessageWriter<Spill>,
     mut vehicles: Query<(Entity, &mut Vehicle, &mut Stepped)>,
 ) {
+    // The player's bike: its speed and way before it hit anything.
+    let mut ridden = vehicles
+        .iter()
+        .find(|(_, vehicle, _)| vehicle.driven_by_player() && vehicle.spec.can_wheelie())
+        .map(|(_, vehicle, _)| {
+            let ahead = direction_vector(vehicle.motion.heading);
+            (vehicle.motion.speed(), vehicle.motion.velocity.try_normalize().unwrap_or(ahead))
+        });
     let mut crash = |vehicle: &mut Vehicle, impact: f32, sound: Sfx, listener: Vec2| {
+        let spilled = vehicle.driven_by_player() && ridden.is_some_and(|(speed, way)| {
+            let throws = vehicle.spec.spills_above(false).is_some_and(|above| speed > above);
+            if throws {
+                spills.write(Spill { speed, way, sound: Sfx::BikeCrash });
+                ridden = None;
+            }
+            throws
+        });
         if vehicle.dent(impact) {
             let distance = vehicle.position.distance(listener);
             audio.play_at(sound, distance);
             audio.play_at(Sfx::SmallHit, distance);
-            if vehicle.spec.ride.is_some() && vehicle.driven_by_player() {
+            if vehicle.spec.ride.is_some() && vehicle.driven_by_player() && !spilled {
                 audio.play(Sfx::BikeCrash);
             }
             let nose = direction_vector(vehicle.motion.heading) * vehicle.half.x;
@@ -1090,6 +1262,31 @@ pub fn move_vehicles(
                     }
                 }
             }
+        }
+    }
+
+    for (_, mut vehicle, _) in &mut vehicles {
+        if vehicle.motion.speed() == 0.0 && vehicle.motion.rotation == 0.0 {
+            continue;
+        }
+        // As in the original, traffic harms nothing. Who hunts the player does.
+        if matches!(vehicle.driver, Driver::Autopilot(_)) && !chasing(vehicle.spec, &crime) {
+            continue;
+        }
+        for index in 0..collision.posts.len() {
+            let post = &collision.posts[index];
+            if !post.standing || vehicle.gap(post) >= 0.0 {
+                continue;
+            }
+            let velocity = vehicle.motion.velocity;
+            let falls = collision.posts[index].strike(velocity.length());
+            if !falls {
+                let post = &collision.posts[index];
+                if !vehicle.stop_at(post, &collision) {
+                    continue;
+                }
+            }
+            struck.write(Struck { post: index, velocity, falls });
         }
     }
 
@@ -1313,6 +1510,9 @@ mod tests {
                 let off = rider.iter().map(|corner| corner.distance(there)).fold(9.0, f32::min);
                 assert!(off < 0.06, "{}: {off} away from the head", spec.name);
             }
+            for part in ["body", "legs", "shoes", "helmet"] {
+                assert!(cache.models.contains_key(&format!("fk_{}_{part}", spec.model)));
+            }
         }
     }
 
@@ -1359,6 +1559,103 @@ mod tests {
         }
         // Nothing is crushed twice.
         assert!(!crushes(&mine, &Vehicle { health: 0.0, ..car }, 0));
+    }
+
+    /// A room 400 by 100 with a low fence at 200 and a high wall at 300.
+    fn fenced() -> (CollisionWorld, Vec2) {
+        let corner = Vec2::new(crate::world::INDOORS + 100.0, 0.0);
+        let heights = (0..100 * 400)
+            .map(|index| match index % 400 {
+                200..208 => 20,
+                300..308 => 255,
+                _ => 0,
+            })
+            .collect();
+        let mut world = CollisionWorld::default();
+        world.add_room(crate::world::RoomPlan { corner, width: 400, heights });
+        (world, corner)
+    }
+
+    #[test]
+    fn fast_bikes_throw_their_riders() {
+        assert_eq!(STREET_BIKE.spills_above(false), Some(7.0));
+        assert_eq!(CROSSBIKE.spills_above(true), Some(7.0));
+        assert_eq!(VESPA.spills_above(true), Some(6.0));
+        assert_eq!(DELIVERY_VESPA.spills_above(false), Some(7.0));
+        assert_eq!(MUSTANG.spills_above(false), None);
+    }
+
+    #[test]
+    fn the_rider_flies_over_a_fence_but_not_through_a_wall() {
+        let (world, corner) = fenced();
+        let mut bike = test_car(corner + Vec2::new(180.0, 50.0), Vec2::new(9.0, 0.0));
+        (bike.spec, bike.half) = (&STREET_BIKE, Vec2::new(14.0, 5.0));
+        let nobody = |_| false;
+        let over = landing(&world, &bike, Vec2::X, nobody) - corner;
+        assert!(over.x > 208.0 && over.x < 300.0 && over.y == 50.0, "{over}");
+        assert!(!blocked_at(&world, over.x + corner.x, over.y, 7.0));
+        // A car standing there sends the rider further.
+        let taken = |at: Vec2| (at - corner).x < 240.0;
+        assert!((landing(&world, &bike, Vec2::X, taken) - corner).x >= 240.0);
+
+        bike.position = corner + Vec2::new(285.0, 50.0);
+        let beside = landing(&world, &bike, Vec2::X, nobody) - corner;
+        assert!(beside.x < 300.0, "never into the wall: {beside}");
+        let spot = beside + corner;
+        assert!(!blocked_at(&world, spot.x, spot.y, 7.0));
+    }
+
+    #[test]
+    fn poles_stop_slow_cars_and_fall_under_fast_ones() {
+        let world = CollisionWorld::default();
+        let room = "obj_column1\t5000\t5000";
+        for heading in (0..360).step_by(30) {
+            let way = direction_vector(heading as f32);
+            for (speed, falls) in [(2.0, false), (4.9, false), (5.5, true), (14.0, true)] {
+                let mut post = crate::street::posts(room).remove(0);
+                let mut car = test_car(Vec2::splat(5000.0) - way * 120.0, way * speed);
+                car.motion.heading = heading as f32;
+                for _ in 0..100 {
+                    car.position += car.motion.velocity;
+                    if post.standing && car.gap(&post) < 0.0 && !post.strike(car.motion.speed()) {
+                        car.stop_at(&post, &world);
+                        assert!(car.gap(&post) > -0.01);
+                    }
+                }
+                assert_eq!(post.standing, !falls, "{speed}");
+                let passed = (car.position - post.at).dot(way) > 0.0;
+                assert_eq!(passed, falls);
+                assert_eq!(car.motion.speed() > 1.0, falls);
+            }
+        }
+        // Inside of it, it comes out at the nearest side and can drive off.
+        let post = crate::street::posts(room).remove(0);
+        let mut car = test_car(Vec2::new(4962.0, 5000.0), Vec2::new(-3.0, 0.0));
+        assert!(!car.stop_at(&post, &world));
+        assert!(car.gap(&post).abs() < 0.01 && car.motion.velocity.x == -3.0);
+    }
+
+    #[test]
+    fn parked_cars_do_not_touch_poles() {
+        let cache = crate::modelfmt::load_model_cache();
+        let room = include_str!("../assets/room399.tsv");
+        let posts = crate::street::posts(room);
+        for (name, x, y) in room_objects(room) {
+            let Some((_, heading)) = PARKING_SPOTS.iter().find(|spot| spot.0 == name) else {
+                continue;
+            };
+            for spec in TRAFFIC_ROSTER {
+                let car = Vehicle {
+                    spec,
+                    half: half_size(&cache, spec),
+                    motion: CarMotion { heading: *heading, ..default() },
+                    ..test_car(Vec2::new(x, y), Vec2::ZERO)
+                };
+                for post in &posts {
+                    assert!(car.gap(post) > 0.0, "{} at {x}, {y}", spec.name);
+                }
+            }
+        }
     }
 
     /// The original's draw code for `lDirection = 0` puts a wheel at

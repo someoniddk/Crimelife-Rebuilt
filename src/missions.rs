@@ -2,14 +2,15 @@
 //! otherwise left alone for as long as the player likes.
 //!
 //! Places, texts, rewards and rules are the original's. Its eighth mission was
-//! never finished; the ending here is new.
+//! never finished; the ending here is new. All of it is written for Eric: for
+//! Franky, the two change places.
 
 use bevy::prelude::*;
 
-use crate::actors::Role;
 use crate::beacons::{Glow, Letter};
 use crate::crime::Crime;
 use crate::dialog::{Dialogs, Question};
+use crate::heroes::Hero;
 use crate::interiors::Place;
 use crate::jobs::Jobs;
 use crate::library::Library;
@@ -191,10 +192,10 @@ fn marker(mission: usize) -> Vec2 {
     }
 }
 
-/// Franky calls for the first five missions, Bruno Rastelli for the others.
-fn letter(mission: usize) -> Letter {
+/// The friend calls for the first five missions, Bruno Rastelli for the others.
+fn letter(mission: usize, hero: Hero) -> Letter {
     if mission < 5 {
-        Letter::Franky
+        Letter::Friend(hero.friend())
     } else {
         Letter::Bruno
     }
@@ -234,7 +235,7 @@ pub fn play_story(
             return;
         }
         let at = marker(next);
-        let glow = Glow::Purple(letter(next));
+        let glow = Glow::Purple(letter(next, scene.progress.hero));
         if !scene.on_foot() {
             scene.beacons.show(at, glow);
         } else if scene.beacons.entered(at, glow) {
@@ -255,6 +256,8 @@ pub fn play_story(
     } else {
         Outcome::Failed
     };
+    let hint = scene.progress.hero.tell(&scene.notices.hint);
+    scene.notices.hint = hint;
     match outcome {
         Outcome::Goes => story.play = Some(play),
         Outcome::Passed(reward) => {
@@ -310,19 +313,19 @@ fn begin(story: &mut Story, scene: &mut Scene, number: usize) {
     };
     match number {
         0 => {
-            scene.dialogs.say(
+            scene.tell(
                 "Franky is waiting at the hospital. Get into your father's old car and go pick him up.",
             );
             play.vehicle = Some(fathers_car(scene));
-            play.friend = Some(scene.cast(Role::Franky, HOSPITAL, 270.0));
+            play.friend = Some(scene.cast_friend(HOSPITAL, 270.0));
         }
         1 => {
-            scene.dialogs.say("Find those 'West Gang' members and teach them a lesson for Franky. You may need a weapon first.");
+            scene.tell("Find those 'West Gang' members and teach them a lesson for Franky. You may need a weapon first.");
             scene.gangsters(&FIRST_GANG);
         }
-        2 => scene.dialogs.say("Press {phone} to answer your phone."),
+        2 => scene.tell("Press {phone} to answer your phone."),
         3 => {
-            scene.dialogs.say("Press {phone} to answer your phone.");
+            scene.tell("Press {phone} to answer your phone.");
             let car = fathers_car(scene);
             if let Ok((_, mut vehicle, mut stepped)) = scene.vehicles.get_mut(car) {
                 // It waits where the gang found it.
@@ -337,18 +340,18 @@ fn begin(story: &mut Story, scene: &mut Scene, number: usize) {
             play.vehicle = Some(car);
         }
         4 => {
-            scene.dialogs.say("Meet Franky at his house.");
-            play.friend = Some(scene.cast(Role::Franky, FRANKYS_HOUSE, 270.0));
+            scene.tell("Meet Franky at his house.");
+            play.friend = Some(scene.cast_friend(FRANKYS_HOUSE, 270.0));
             let spot = FRANKYS_HOUSE - Vec2::new(0.0, 200.0);
             play.vehicle = Some(scene.new_vehicle(&vehicles::MUSTANG, spot, 0.0, 1));
         }
         5 => {
-            scene.dialogs.say("Eric, those 'West Gang' members owe me money. A lot of money. Take my money back and don't let anyone stand in your way.");
+            scene.tell("Eric, those 'West Gang' members owe me money. A lot of money. Take my money back and don't let anyone stand in your way.");
             scene.gangsters(&GUARDS);
         }
         6 => {
             for text in GOODS_TALK {
-                scene.dialogs.say(text);
+                scene.tell(text);
             }
             let spot = BRUNO_MARKER + Vec2::new(-40.0, 110.0);
             play.vehicle = Some(scene.new_vehicle(&vehicles::VAN, spot, 180.0, 0));
@@ -356,7 +359,7 @@ fn begin(story: &mut Story, scene: &mut Scene, number: usize) {
             play.time = DELIVERY_TIME;
         }
         _ => {
-            scene.dialogs.say("Eric, I don't trust Louis anymore. Get in a car, follow him and find out where he goes. Don't let him see you.");
+            scene.tell("Eric, I don't trust Louis anymore. Get in a car, follow him and find out where he goes. Don't let him see you.");
             let lane = Lane::nearest(LOUIS_START, 0.0);
             let start = lane.point(lane.progress(LOUIS_START).clamp(0.0, lane.length()));
             let car = scene.new_vehicle(&vehicles::H2, start, lane.direction(), 0);
@@ -444,7 +447,7 @@ fn step(play: &mut Play, scene: &mut Scene, props: &Props, ringing: &mut bool) -
 
 fn say_all(scene: &mut Scene, texts: &[&str]) {
     for text in texts {
-        scene.dialogs.say(*text);
+        scene.tell(*text);
     }
 }
 
@@ -475,8 +478,8 @@ fn fetch_franky(play: &mut Play, scene: &mut Scene) -> Outcome {
             if covered && stopped {
                 scene.dismiss(friend);
                 play.friend = None;
-                scene.dialogs.say("FRIEND PICKED UP");
-                scene.dialogs.say("Eric, long time no see bro! Must have been three years since you left. Welcome back dude. Take me home and I will tell you what hapened.");
+                scene.tell("FRIEND PICKED UP");
+                scene.tell("Eric, long time no see bro! Must have been three years since you left. Welcome back dude. Take me home and I will tell you what hapened.");
                 play.go(2);
             }
         }
@@ -524,7 +527,7 @@ fn deliver_burgers(play: &mut Play, scene: &mut Scene, ringing: &mut bool) -> Ou
         0 => {
             if answer_phone(scene, ringing) {
                 say_all(scene, &FIRST_CALL);
-                play.friend = Some(scene.cast(Role::Franky, BURGERS_WORLD, 270.0));
+                play.friend = Some(scene.cast_friend(BURGERS_WORLD, 270.0));
                 play.go(1);
                 play.age = 0;
             }
@@ -619,14 +622,14 @@ fn lose_the_car(play: &mut Play, scene: &mut Scene, ringing: &mut bool) -> Outco
         }
         2 => {
             if play.age == 80 {
-                scene.dialogs.say("Sh*t, that was my car!");
+                scene.tell("Sh*t, that was my car!");
                 scene.gangsters(&SECOND_GANG);
                 play.go(3);
             }
         }
         3 => {
             if gang_beaten(play, scene) {
-                play.friend = Some(scene.cast(Role::Franky, FRANKYS_HOUSE, 270.0));
+                play.friend = Some(scene.cast_friend(FRANKYS_HOUSE, 270.0));
                 play.go(4);
             }
         }
@@ -707,7 +710,7 @@ fn get_the_money(play: &mut Play, scene: &mut Scene, props: &Props) -> Outcome {
     }
     scene.notices.hint = "Go back to Bruno".into();
     if scene.beacons.reached(BRUNO_MARKER, Glow::Yellow) && scene.stopped() {
-        scene.dialogs.say("You are really good. Here is your reward.");
+        scene.tell("You are really good. Here is your reward.");
         return Passed(700);
     }
     Goes
@@ -786,9 +789,9 @@ fn follow_louis(play: &mut Play, scene: &mut Scene) -> Outcome {
         return Goes;
     }
     if louis.distance(LOUIS_GOAL) < 260.0 {
-        scene.dialogs.say("- So this is where you go, Louis... The 'West Gang' is waiting for him.");
-        scene.dialogs.say("Good work Eric. Louis will not bother us again. Take this, you have earned it.");
-        scene.dialogs.say("CONGRATULATIONS!\nYou have succesfully completed all the Missions of Crimelife 3.");
+        scene.tell("- So this is where you go, Louis... The 'West Gang' is waiting for him.");
+        scene.tell("Good work Eric. Louis will not bother us again. Take this, you have earned it.");
+        scene.tell("CONGRATULATIONS!\nYou have succesfully completed all the Missions of Crimelife 3.");
         return Passed(900);
     }
     let close = closeness(distance);

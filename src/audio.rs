@@ -84,6 +84,8 @@ pub enum Sfx {
     Heartbeat,
     /// A wreck under the tracks of a tank.
     Crush,
+    PoleHit,
+    BoothHit,
 }
 
 impl Sfx {
@@ -110,7 +112,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 48] = [
+    const TABLE: [(&'static str, f32); 50] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -159,6 +161,8 @@ impl Sfx {
         ("wasted/ringing", 0.35),
         ("wasted/heartbeat", 0.95),
         ("0671_sndCarsmsh", 0.9),
+        ("0252_kolonahit", 0.9),
+        ("0260_sound260", 0.9),
     ];
 }
 
@@ -625,7 +629,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::Crush as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::BoothHit as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Tank as usize + 1, Engine::FILES.len());
     }
 

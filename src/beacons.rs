@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use crate::heroes::Hero;
 use crate::library::Library;
 use crate::modelfmt::{build_mesh, gm_to_bevy};
 use crate::player::PlayerState;
@@ -21,14 +22,16 @@ const PLATE_TURN: f32 = 120.0;
 /// The plate that turns in a mission's marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Letter {
-    Franky,
+    Friend(Hero),
     Bruno,
 }
 
 impl Letter {
     fn texture(self) -> &'static str {
         match self {
-            Self::Franky => "b_background1981",
+            Self::Friend(Hero::Franky) => "b_background1981",
+            // Crimelife 3 has no E; this one is made of its F.
+            Self::Friend(Hero::Eric) => "letter_e",
             Self::Bruno => "b_background1987",
         }
     }
@@ -248,7 +251,7 @@ mod tests {
 
     fn step(beacons: &mut Beacons, here: Vec2) -> bool {
         beacons.begin(here, false);
-        beacons.entered(SPOT, Glow::Purple(Letter::Franky))
+        beacons.entered(SPOT, Glow::Purple(Letter::Friend(Hero::Franky)))
     }
 
     #[test]

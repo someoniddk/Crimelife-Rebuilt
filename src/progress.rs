@@ -6,8 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::clock::Clock;
+use crate::cities::City;
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
+use crate::heroes::Hero;
 use crate::intro::Intro;
 use crate::weapons::WeaponState;
 
@@ -27,8 +29,17 @@ pub struct Progress {
     pub walked: f32,
     pub run_over: u32,
     pub blown_up: u32,
-    /// Torso, legs and headgear.
+    /// Who is played, and where.
+    pub hero: Hero,
+    pub city: City,
+    /// Torso, legs, and headgear or shoes; see `Hero::wardrobe`.
     pub clothes: [usize; 3],
+}
+
+impl Progress {
+    pub fn new(hero: Hero, city: City) -> Self {
+        Self { hero, city, clothes: hero.first_clothes(), ..default() }
+    }
 }
 
 impl Default for Progress {
@@ -43,7 +54,9 @@ impl Default for Progress {
             walked: 0.0,
             run_over: 0,
             blown_up: 0,
-            clothes: [0; 3],
+            hero: Hero::default(),
+            city: City::default(),
+            clothes: Hero::default().first_clothes(),
         }
     }
 }
@@ -100,6 +113,8 @@ impl Saved {
             ("walked", p.walked.to_string()),
             ("run_over", p.run_over.to_string()),
             ("blown_up", p.blown_up.to_string()),
+            ("hero", p.hero.name().into()),
+            ("city", p.city.name().into()),
             ("clothes", list(p.clothes.iter().map(usize::to_string).collect())),
             ("money", self.money.to_string()),
             ("health", self.health.to_string()),
@@ -132,7 +147,10 @@ impl Saved {
         }
         let owned: Vec<u8> = numbers(&rows, "houses");
         let worn: Vec<usize> = numbers(&rows, "clothes");
-        let first = Progress::default();
+        // Games from before there was a choice.
+        let hero = rows.get("hero").and_then(|name| Hero::named(name.trim())).unwrap_or_default();
+        let city = rows.get("city").and_then(|name| City::named(name.trim())).unwrap_or_default();
+        let first = Progress::new(hero, city);
         Some(Self {
             progress: Progress {
                 missions: number(&rows, "missions")?,
@@ -145,7 +163,12 @@ impl Saved {
                 walked: number(&rows, "walked").unwrap_or(0.0),
                 run_over: number(&rows, "run_over").unwrap_or(0),
                 blown_up: number(&rows, "blown_up").unwrap_or(0),
-                clothes: std::array::from_fn(|piece| worn.get(piece).copied().unwrap_or(0)),
+                hero,
+                city,
+                clothes: std::array::from_fn(|piece| {
+                    let most = hero.wardrobe()[piece] - 1;
+                    worn.get(piece).map_or(first.clothes[piece], |number| (*number).min(most))
+                }),
             },
             money: number(&rows, "money")?,
             health: number(&rows, "health").unwrap_or(100.0),
@@ -308,8 +331,16 @@ fn make_way(auto: &Path, next: Option<&Saved>) -> std::io::Result<()> {
 impl Saved {
     pub fn summary(&self) -> String {
         let houses = self.progress.houses.iter().filter(|owned| **owned).count();
+        let hero = self.progress.hero.name();
+        if self.progress.city == City::Devit {
+            let city = self.progress.city.name();
+            return format!(
+                "{hero}, {city}    ${}    {:02}:{:02}",
+                self.money, self.hours, self.minutes
+            );
+        }
         format!(
-            "Missions {}/{}    ${}    Houses {}/{}    {:02}:{:02}",
+            "{hero}    Missions {}/{}    ${}    Houses {}/{}    {:02}:{:02}",
             self.progress.missions,
             crate::missions::MISSIONS,
             self.money,
@@ -332,12 +363,22 @@ pub struct SaveGame {
 /// What the player has chosen in the main menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Begin {
-    New,
+    New(Hero, City),
     Load(Saved),
 }
 
 #[derive(Resource, Default)]
 pub struct Beginning(pub Option<Begin>);
+
+/// What a run without the main menu begins with: `CL3_HERO` and `CL3_CITY` name
+/// who and where.
+pub fn first_progress() -> Progress {
+    let named = |name| std::env::var(name).unwrap_or_default();
+    Progress::new(
+        Hero::named(&named("CL3_HERO")).unwrap_or_default(),
+        City::named(&named("CL3_CITY")).unwrap_or_default(),
+    )
+}
 
 /// Screenshot and test runs start from scratch and leave no files.
 pub fn bare_run() -> bool {
@@ -358,12 +399,20 @@ pub fn begin_game(
     }
     let next = match beginning.0.take() {
         Some(Begin::Load(saved)) => Some(saved),
-        _ => None,
+        Some(Begin::New(hero, city)) => {
+            *progress = Progress::new(hero, city);
+            None
+        }
+        None => None,
     };
     if let Some(auto) = file() {
         if let Err(error) = make_way(&auto, next.as_ref()) {
             warn!("cannot put the last game aside: {error}");
         }
+    }
+    // The taxi only knows the way through Seaside City.
+    if next.as_ref().map_or(progress.city, |saved| saved.progress.city) == City::Devit {
+        intro.cancel();
     }
     if let Some(saved) = next {
         saved.apply(&mut progress, &mut crime, &mut clock, &mut weapons);
@@ -425,7 +474,9 @@ mod tests {
                 walked: 12.5,
                 run_over: 31,
                 blown_up: 4,
-                clothes: [3, 2, 4],
+                hero: Hero::Franky,
+                city: City::Devit,
+                clothes: [12, 2, 4],
             },
             money: 12_345,
             health: 64.0,
@@ -443,6 +494,10 @@ mod tests {
         assert_eq!(Saved::read("missions x\nmoney 3\n"), None);
         let old = Saved::read("missions 2\nmoney 50\n").unwrap();
         assert_eq!((old.progress.houses, old.hours), ([false, false, true], 8));
+        assert_eq!((old.progress.hero, old.progress.city), (Hero::Eric, City::Seaside));
+        // Nobody wears what he does not have.
+        let odd = "missions 2\nmoney 50\nhero Eric\nclothes 12 2 4\n";
+        assert_eq!(Saved::read(odd).unwrap().progress.clothes, [8, 2, 4]);
     }
 
     fn game(missions: usize) -> Saved {

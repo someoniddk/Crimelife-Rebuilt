@@ -3,7 +3,8 @@
 //! The splash screen, the spotlight that wanders over the name of the game, the
 //! skyline in its round window, the buttons and the five slots are those of the
 //! original's rooms `_Intro`, `MainMenu`, `LoadRoom1` and `SaveRoom1`, at their
-//! places on its screen of 640 by 480. Settings and credits are new.
+//! places on its screen of 640 by 480. Settings and credits are new, and so is the
+//! choice of who to play and where.
 
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
@@ -11,8 +12,10 @@ use bevy::window::PrimaryWindow;
 
 use crate::audio::{GameAudio, Sfx, Track};
 use crate::controls::{Action, Input};
+use crate::cities::City;
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
+use crate::heroes::Hero;
 use crate::intro::Route;
 use crate::mixer::Bus;
 use crate::modelfmt::asset_root;
@@ -88,6 +91,9 @@ enum Page {
     Splash,
     Spotlight,
     Main,
+    /// Who to play, and then where.
+    Hero,
+    City,
     Pause,
     Load,
     Save,
@@ -108,6 +114,8 @@ impl Page {
 #[derive(Clone, Debug, PartialEq)]
 enum Ask {
     Quit,
+    /// Back to the main menu from the pause.
+    Leave,
     New,
     Load(Place),
     Overwrite(usize),
@@ -117,6 +125,8 @@ enum Ask {
 #[derive(Clone, Debug, PartialEq)]
 enum Deed {
     New,
+    Play(Hero),
+    Go(City),
     Open(Page),
     Back,
     Resume,
@@ -155,6 +165,9 @@ enum What {
     /// The page that is open, and the ones beside it.
     Tab(&'static str, Page),
     File(Place),
+    /// A picture of somebody, and one of a town.
+    Hero(Hero),
+    City(City),
     Choice(Choice),
     Slide(Slide),
     Key(Action, usize),
@@ -233,6 +246,8 @@ pub struct MainMenu {
     note: String,
     shelf: Shelf,
     slot: Option<usize>,
+    /// Who has been chosen for the new game.
+    hero: Hero,
     /// Seconds since the page was opened.
     clock: f32,
     skyline: f32,
@@ -244,13 +259,17 @@ pub struct MainMenu {
     loud: f32,
     /// The player wants to choose a folder.
     import: bool,
+    /// The player has left the game for the main menu.
+    restart: bool,
 }
 
 impl Default for MainMenu {
     fn default() -> Self {
         let title = !bare_run();
+        // Coming back from a game that was left goes straight to the menu.
+        let again = std::env::var_os(BACK_TO_MENU).is_some();
         Self {
-            page: title.then_some(Page::Splash),
+            page: title.then_some(if again { Page::Main } else { Page::Splash }),
             in_game: !title,
             cursor: 0,
             scroll: 0,
@@ -260,6 +279,7 @@ impl Default for MainMenu {
             note: String::new(),
             shelf: Shelf::default(),
             slot: None,
+            hero: Hero::default(),
             clock: 0.0,
             skyline: 0.0,
             pointer: None,
@@ -268,8 +288,25 @@ impl Default for MainMenu {
             theme: Track::Off,
             loud: 0.0,
             import: false,
+            restart: false,
         }
     }
+}
+
+/// Set for a game that starts again because the last one was left.
+const BACK_TO_MENU: &str = "CL3_MAIN_MENU";
+
+/// Everything of a game lives in this process, so a fresh one is the only clean
+/// way back to the main menu. It begins there, without the title.
+fn start_again() -> std::io::Result<()> {
+    std::process::Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .env(BACK_TO_MENU, "1")
+        // Whoever leaves for the main menu wants to see it, also in a test run.
+        .env_remove("CL3_SHOT")
+        .env_remove("CL3_FREEZE")
+        .spawn()
+        .map(|_| ())
 }
 
 /// Run condition: the game has begun.
@@ -333,6 +370,10 @@ impl MainMenu {
         let home = if self.in_game { Page::Pause } else { Page::Main };
         match self.page {
             Some(Page::Pause | Page::Save) => self.close(),
+            Some(Page::City) => {
+                self.open(Page::Hero);
+                self.cursor = self.hero as usize;
+            }
             Some(page) => {
                 self.open(home);
                 // The cursor stays on the button that led there.
@@ -375,6 +416,7 @@ impl MainMenu {
                 items.push(item(area, What::Tab(label, page)));
             }
         }
+        let card = |number: usize| [60.0 + number as f32 * 270.0, 104.0, 250.0, 322.0];
         let row = |number: usize| [60.0, 146.0 + number as f32 * 36.0, 520.0, 28.0];
         match page {
             Page::Splash | Page::Spotlight => {}
@@ -385,11 +427,24 @@ impl MainMenu {
                 button(112.0, 304.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
                 quit(348.0),
             ]),
+            Page::Hero => {
+                for (number, hero) in Hero::ALL.into_iter().enumerate() {
+                    items.push(item(card(number), What::Hero(hero)));
+                }
+                items.push(leave("RETURN"));
+            }
+            Page::City => {
+                for (number, city) in City::ALL.into_iter().enumerate() {
+                    items.push(item(card(number), What::City(city)));
+                }
+                items.push(leave("RETURN"));
+            }
             Page::Pause => items.extend([
                 button(112.0, 160.0, 150.0, "RESUME", Deed::Resume),
-                button(112.0, 208.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
-                button(112.0, 256.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
-                quit(300.0),
+                button(112.0, 208.0, 150.0, "MAIN MENU", Deed::Ask(Ask::Leave)),
+                button(112.0, 256.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
+                button(112.0, 304.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
+                quit(348.0),
             ]),
             Page::Load => {
                 for (number, place) in Place::ALL.into_iter().enumerate() {
@@ -655,6 +710,18 @@ pub fn use_menu(
         if let Some(sound) = heard {
             audio.play(sound);
         }
+        if std::mem::take(&mut menu.restart) {
+            match start_again() {
+                Ok(()) => {
+                    exit.write(AppExit::Success);
+                }
+                Err(error) => {
+                    warn!("cannot go back to the main menu: {error}");
+                    menu.open(Page::Pause);
+                    menu.note = format!("The main menu could not be opened: {error}");
+                }
+            }
+        }
     } else if keys.just_pressed(KeyCode::Escape) && !dialogs.map && crime.alive() {
         menu.open(Page::Pause);
         audio.play(Sfx::MenuPick);
@@ -811,6 +878,8 @@ fn work(
             Some(What::Button(_, deed)) => Some(deed),
             Some(What::Tab(_, page)) => Some(Deed::Open(page)),
             Some(What::File(place)) => choose_file(menu, place, heard),
+            Some(What::Hero(hero)) => Some(Deed::Play(hero)),
+            Some(What::City(city)) => Some(Deed::Go(city)),
             Some(What::Choice(choice)) => {
                 turn(choice, 1, settings);
                 *heard = Some(Sfx::MenuBlip);
@@ -876,8 +945,13 @@ fn perform(
         Deed::New if menu.shelf.would_lose(None) => {
             perform(Deed::Ask(Ask::New), settings, menu, beginning, exit);
         }
-        Deed::New => {
-            beginning.0 = Some(Begin::New);
+        Deed::New => menu.open(Page::Hero),
+        Deed::Play(hero) => {
+            menu.hero = hero;
+            menu.open(Page::City);
+        }
+        Deed::Go(city) => {
+            beginning.0 = Some(Begin::New(menu.hero, city));
             menu.close();
         }
         Deed::Open(page) => {
@@ -917,10 +991,8 @@ fn perform(
             Some(Ask::Quit) => {
                 exit.write(AppExit::Success);
             }
-            Some(Ask::New) => {
-                beginning.0 = Some(Begin::New);
-                menu.close();
-            }
+            Some(Ask::Leave) => menu.restart = true,
+            Some(Ask::New) => menu.open(Page::Hero),
             Some(Ask::Load(place)) => {
                 if let Found::Game(saved) = menu.shelf.at(place).clone() {
                     beginning.0 = Some(Begin::Load(saved));
@@ -950,6 +1022,10 @@ impl Ask {
             Found::Nothing => "This slot is empty.".into(),
         };
         match self {
+            Self::Leave => (
+                "GO BACK TO THE MAIN MENU?".into(),
+                "(Any unsaved progress will be lost)".into(),
+            ),
             Self::Quit => (
                 "ARE YOU SURE YOU WANT TO LEAVE THE CRIME LIFE?".into(),
                 if menu.in_game { "(Any unsaved progress will be lost)" } else { "" }.into(),
@@ -1067,6 +1143,8 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
     }
     let mut shapes = vec![Shape::Picture { area: LOGO, name: "s_sprite011_0" }];
     let title = match page {
+        Page::Hero => "CHOOSE YOUR CHARACTER",
+        Page::City => "CHOOSE YOUR CITY",
         Page::Load => "SELECT A FILE TO LOAD YOUR PROGRESS",
         Page::Save => "SELECT A FILE TO SAVE YOUR PROGRESS",
         _ => "",
@@ -1077,6 +1155,9 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
     if page == Page::Main {
         let owner = "Crimelife 3 (c) 2008-2013. Sakis25 Games. All Rights Reserved.";
         shapes.push(words([230.0, 458.0, 400.0, 16.0], Side::Right, 9.0, PALE, owner));
+    }
+    if page == Page::Pause && !menu.note.is_empty() {
+        shapes.push(words([20.0, 400.0, 600.0, 20.0], Side::Middle, 10.5, ORANGE, menu.note.clone()));
     }
     if page == Page::Controls {
         for (number, line) in lines().into_iter().enumerate().skip(menu.scroll).take(LIST_LINES) {
@@ -1185,6 +1266,7 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
 fn blank(menu: &MainMenu) -> MainMenu {
     MainMenu {
         page: menu.page,
+        hero: menu.hero,
         in_game: menu.in_game,
         scroll: menu.scroll,
         route: Route::new(&[[0.0; 2], [1.0; 2]]),
@@ -1245,6 +1327,22 @@ fn draw_item(
             };
             shapes.push(words(detail, Side::Right, 12.0, colour, text));
         }
+        What::Hero(hero) => {
+            let (name, size) = hero.portrait();
+            draw_card(shapes, area, chosen, hero.name(), "");
+            let size = size * (262.0 / size.y);
+            let area = [left + (width - size.x) / 2.0, top + 10.0, size.x, size.y];
+            shapes.push(Shape::Picture { area, name });
+        }
+        What::City(city) => {
+            let (name, detail) = match city {
+                City::Seaside => ("city_seaside", "The town of Crimelife 3"),
+                City::Devit => ("city_devit", "The town of Crimelife 2 (work in progress)"),
+            };
+            draw_card(shapes, area, chosen, city.name(), detail);
+            let area = [left + 10.0, top + 10.0, width - 20.0, 250.0];
+            shapes.push(Shape::Picture { area, name });
+        }
         What::Choice(choice) => {
             row(shapes);
             let (label, value) = choice.words(settings);
@@ -1288,6 +1386,21 @@ fn draw_item(
             let text = if *way > 0 { "\u{25bc}" } else { "\u{25b2}" };
             shapes.push(words(area, Side::Middle, 11.0, colour, text));
         }
+    }
+}
+
+/// The frame around a picture, with what it shows below.
+fn draw_card(shapes: &mut Vec<Shape>, area: [f32; 4], chosen: bool, name: &str, detail: &str) {
+    let [left, top, width, height] = area;
+    let fill = if chosen { [70, 26, 8, 255] } else { [14, 14, 14, 255] };
+    shapes.push(Shape::Block { area, fill, line: if chosen { PALE } else { DIM } });
+    let middle = if detail.is_empty() { 297.0 } else { 285.0 };
+    let label = [left, top + middle - 14.0, width, 28.0];
+    let colour = if chosen { PALE } else { GREY };
+    shapes.push(words(label, Side::Middle, 20.0, colour, name.to_uppercase()));
+    if !detail.is_empty() {
+        let line = [left, top + height - 22.0, width, 14.0];
+        shapes.push(words(line, Side::Middle, 10.5, if chosen { ORANGE } else { FAINT }, detail));
     }
 }
 
@@ -1652,8 +1765,10 @@ mod tests {
         MainMenu { page: Some(page), in_game: false, ..MainMenu::default() }
     }
 
-    const PAGES: [Page; 9] = [
+    const PAGES: [Page; 11] = [
         Page::Main,
+        Page::Hero,
+        Page::City,
         Page::Pause,
         Page::Load,
         Page::Save,
@@ -1685,6 +1800,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_new_game_asks_who_and_where() {
+        let (mut settings, mut menu, mut beginning) =
+            (Settings::default(), at(Page::Main), Beginning::default());
+        let mut world = World::new();
+        world.init_resource::<Messages<AppExit>>();
+        let mut state = bevy::ecs::system::SystemState::<MessageWriter<AppExit>>::new(&mut world);
+        let mut exit = state.get_mut(&mut world).unwrap();
+        let mut press = |menu: &mut MainMenu, deed| {
+            perform(deed, &mut settings, menu, &mut beginning, &mut exit);
+            (menu.page, beginning.0.clone())
+        };
+        assert_eq!(press(&mut menu, Deed::New), (Some(Page::Hero), None));
+        assert_eq!(press(&mut menu, Deed::Play(Hero::Franky)), (Some(Page::City), None));
+        assert_eq!(press(&mut menu, Deed::Back), (Some(Page::Hero), None));
+        assert_eq!(menu.cursor, Hero::Franky as usize);
+        press(&mut menu, Deed::Play(Hero::Franky));
+        let begun = Begin::New(Hero::Franky, City::Devit);
+        assert_eq!(press(&mut menu, Deed::Go(City::Devit)), (None, Some(begun)));
+        assert!(menu.in_game);
+    }
+
+    #[test]
+    fn leaving_asks_first_and_then_starts_again() {
+        let (mut settings, mut menu, mut beginning) =
+            (Settings::default(), at(Page::Pause), Beginning::default());
+        menu.in_game = true;
+        let mut world = World::new();
+        world.init_resource::<Messages<AppExit>>();
+        let mut state = bevy::ecs::system::SystemState::<MessageWriter<AppExit>>::new(&mut world);
+        let mut exit = state.get_mut(&mut world).unwrap();
+        let leave = menu.items().into_iter().position(|item| {
+            matches!(&item.what, What::Button(label, Deed::Ask(Ask::Leave)) if label == "MAIN MENU")
+        });
+        assert_eq!(leave, Some(1), "right under RESUME");
+        perform(Deed::Ask(Ask::Leave), &mut settings, &mut menu, &mut beginning, &mut exit);
+        assert_eq!(menu.cursor, 1, "NO is chosen first");
+        perform(Deed::No, &mut settings, &mut menu, &mut beginning, &mut exit);
+        assert!(!menu.restart && menu.page == Some(Page::Pause) && menu.cursor == 1);
+        perform(Deed::Ask(Ask::Leave), &mut settings, &mut menu, &mut beginning, &mut exit);
+        perform(Deed::Yes, &mut settings, &mut menu, &mut beginning, &mut exit);
+        assert!(menu.restart && beginning.0.is_none());
     }
 
     #[test]
@@ -1757,6 +1916,10 @@ mod tests {
             "s_sprite6573_0",
             "b_background0555",
             "menu_spot",
+            "hero_eric",
+            "hero_franky",
+            "city_seaside",
+            "city_devit",
         ] {
             assert!(asset_root().join(format!("textures/{name}.png")).is_file(), "{name}");
         }

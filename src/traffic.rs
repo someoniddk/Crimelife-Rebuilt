@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
+use crate::cities::City;
 use crate::crime::Crime;
 use crate::intro::Intro;
 use crate::library::Library;
@@ -87,7 +88,7 @@ pub fn renew_traffic(
     *countdown = SPAWN_STEPS;
     let mut rng = rand::thread_rng();
     for _ in 0..12 {
-        let lane = Lane::pick(&mut rng);
+        let lane = Lane::pick(City::at(here), &mut rng);
         let spot = lane.point(rng.gen_range(0.0..lane.length()));
         let distance = spot.distance(here);
         let seen = turn_between(camera.yaw, vector_direction(spot - here)).abs() < 40.0;

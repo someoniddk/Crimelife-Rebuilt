@@ -6,6 +6,7 @@ use bevy::window::PrimaryWindow;
 use std::collections::VecDeque;
 
 use crate::beacons::{Beacon, Beacons, Glow};
+use crate::cities::{City, DEVIT_CORNER};
 use crate::clock::Clock;
 use crate::crime::{Crime, PaintShop, FULL_HEALTH};
 use crate::dialog::Dialogs;
@@ -34,6 +35,10 @@ const MAP_PICTURE: Vec2 = Vec2::new(566.0, 462.0);
 /// visible part at `x/22 - 37` with the player 55 further on, which makes 18;
 /// the streets of the picture fit those of the town a little better like this.
 const MAP_CORNER: Vec2 = Vec2::new(16.5, 18.5);
+/// The same for Devit City.
+const DEVIT_PICTURE: Vec2 = Vec2::new(924.0, 774.0);
+const DEVIT_MAP_CORNER: Vec2 = Vec2::new(60.0, 60.0);
+const DEVIT_MAP: &str = "devit_minimap";
 const MAP_DOTS: usize = 12;
 const STARS: u8 = 5;
 const BEACON_DOTS: usize = 24;
@@ -515,7 +520,10 @@ pub fn scale_hud(
 
 /// The pixel of the map picture that shows a place in the town.
 fn on_picture(position: Vec2) -> Vec2 {
-    position / MAP_SCALE + MAP_CORNER
+    match City::at(position) {
+        City::Seaside => position / MAP_SCALE + MAP_CORNER,
+        City::Devit => (position - DEVIT_CORNER) / MAP_SCALE + DEVIT_MAP_CORNER,
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -528,6 +536,7 @@ pub(crate) fn update_hud(
     ),
     (notices, beacons): (Res<Notices>, Res<Beacons>),
     (clock, place, camera): (Res<Clock>, Res<Place>, Res<CameraRig>),
+    (assets, mut in_devit): (Res<AssetServer>, Local<bool>),
     driving: Res<DrivingState>,
     player: Res<PlayerState>,
     weapons: Res<WeaponState>,
@@ -625,6 +634,14 @@ pub(crate) fn update_hud(
             }
             HudPart::Map => {
                 (node.left, node.top) = (Val::Px(-corner.x), Val::Px(-corner.y));
+                if City::at(player.position()) == City::Devit && !*in_devit {
+                    *in_devit = true;
+                    (node.width, node.height) =
+                        (Val::Px(DEVIT_PICTURE.x), Val::Px(DEVIT_PICTURE.y));
+                    if let Some(mut image) = image {
+                        image.image = assets.load(format!("textures/{DEVIT_MAP}.png"));
+                    }
+                }
             }
             HudPart::MapArrow => {
                 if let Some(mut turn) = turn {
@@ -781,9 +798,19 @@ mod tests {
         let file = crate::modelfmt::asset_root().join("textures/s_sprMinimap_0.png");
         let picture = image::open(file).unwrap().to_rgb8();
         assert_eq!(MAP_PICTURE, Vec2::new(picture.width() as f32, picture.height() as f32));
-        let share = crate::roads::share_on_asphalt(|position| {
+        let share = crate::roads::share_on_asphalt(City::Seaside, |position| {
             let at = on_picture(position);
             picture.get_pixel(at.x as u32, at.y as u32).0 == [115, 115, 107]
+        });
+        assert!(share > 0.9, "{share}");
+
+        let file = crate::modelfmt::asset_root().join(format!("textures/{DEVIT_MAP}.png"));
+        let picture = image::open(file).unwrap().to_rgb8();
+        assert_eq!(DEVIT_PICTURE, Vec2::new(picture.width() as f32, picture.height() as f32));
+        let share = crate::roads::share_on_asphalt(City::Devit, |position| {
+            let at = on_picture(position);
+            let [r, g, b] = picture.get_pixel(at.x as u32, at.y as u32).0.map(i32::from);
+            r.max(g).max(b) - r.min(g).min(b) < 25 && (60..150).contains(&((r + g + b) / 3))
         });
         assert!(share > 0.9, "{share}");
     }

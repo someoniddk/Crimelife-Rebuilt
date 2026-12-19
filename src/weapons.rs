@@ -9,6 +9,7 @@ use crate::crime::Crime;
 use crate::effects::Effect;
 use crate::actors::Actor;
 use crate::grapple::Grapple;
+use crate::heroes::{Hero, TORSO};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{Cause, Crew, Harm, NewPed, Ped};
@@ -152,6 +153,16 @@ impl WeaponKind {
                     .with_rotation(Quat::from_rotation_x(4.9f32.to_radians()))
             }
             _ => Transform::default(),
+        }
+    }
+
+    /// The same for Franky, in one piece.
+    fn franky_s_body(self) -> &'static str {
+        match self {
+            Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => "fk_aim_pistol",
+            Self::Grenade | Self::Molotov => "fk_aim_throw",
+            Self::Shotgun | Self::Ak47 | Self::Sniper => "fk_aim_long",
+            Self::Rpg => "fk_aim_rocket",
         }
     }
 
@@ -457,11 +468,17 @@ pub(crate) struct Stance(WeaponKind);
 pub(crate) fn setup_weapons(mut commands: Commands, mut library: Library, body: Res<PlayerBody>) {
     commands.insert_resource(WeaponState::default());
     let forearm = [SCALE, SCALE, 5.6];
-    if let Some(hand) = body.sockets.hand {
+    let grips = [
+        library.part("rlowarmgun", forearm, [-0.04, 0.81, 0.06]),
+        // Franky makes a fist anyway.
+        library.part("fk_forearm_r", [1.0; 3], [0.0; 3]),
+    ];
+    for ((hero, sockets), grip) in Hero::ALL.into_iter().zip(&body.sockets).zip(grips) {
+        let Some(hand) = sockets.hand else { continue };
         commands.spawn((
             HandGun(None),
-            Mesh3d(library.part("rlowarmgun", forearm, [-0.04, 0.81, 0.06])),
-            MeshMaterial3d(library.solid("s_tex_plbody_0")),
+            Mesh3d(grip),
+            MeshMaterial3d(hero.first(&mut library, TORSO)),
             Transform::default(),
             Visibility::Hidden,
             ChildOf(hand),
@@ -477,24 +494,34 @@ pub(crate) fn setup_weapons(mut commands: Commands, mut library: Library, body: 
             ));
         }
     }
-    for kind in WeaponKind::ALL {
+    let stances = WeaponKind::ALL.into_iter().flat_map(|kind| Hero::ALL.map(|hero| (kind, hero)));
+    for (kind, hero) in stances {
         let stance = commands
             .spawn((
                 Stance(kind),
                 Stepped::new(Transform::default()),
-                ChildOf(body.sockets.body),
+                ChildOf(body.sockets[hero as usize].body),
             ))
             .insert(Visibility::Hidden)
             .id();
-        let shapes = kind
-            .aiming_body()
-            .iter()
-            .map(|model| (*model, "s_tex_plbody_0"))
-            .chain([(kind.aimed_model(), kind.texture())]);
-        for (model, texture) in shapes {
+        let clothes = hero.first(&mut library, TORSO);
+        let mut shapes = vec![(
+            library.part(kind.aimed_model(), [SCALE; 3], [0.1, 0.0, 0.0]),
+            library.solid(kind.texture()),
+        )];
+        if hero == Hero::Franky {
+            let body = library.part(kind.franky_s_body(), [1.0; 3], [0.0; 3]);
+            shapes.push((body, clothes));
+        } else {
+            for model in kind.aiming_body() {
+                let part = library.part(model, [SCALE; 3], [0.1, 0.0, 0.0]);
+                shapes.push((part, clothes.clone()));
+            }
+        }
+        for (mesh, material) in shapes {
             commands.spawn((
-                Mesh3d(library.part(model, [SCALE; 3], [0.1, 0.0, 0.0])),
-                MeshMaterial3d(library.solid(texture)),
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
                 Transform::default(),
                 ChildOf(stance),
             ));
@@ -631,7 +658,7 @@ pub(crate) fn use_weapon(
     state.reload = state.reload.saturating_sub(1);
     state.shooting = state.shooting.saturating_sub(1);
     state.kick = (state.kick - 0.25).max(0.0);
-    let ready = driving.active.is_none() && crime.alive();
+    let ready = driving.active.is_none() && crime.alive() && !player.down();
     let Some(kind) = state.selected.filter(|_| ready) else {
         state.targeting = false;
         state.shooting = 0;
@@ -984,7 +1011,7 @@ mod tests {
     fn every_gun_can_be_held_and_aimed() {
         let cache = crate::modelfmt::load_model_cache();
         for kind in WeaponKind::ALL {
-            let models = [kind.model(), kind.aimed_model(), "rlowarmgun"];
+            let models = [kind.model(), kind.aimed_model(), "rlowarmgun", kind.franky_s_body()];
             for model in models.iter().chain(kind.aiming_body()) {
                 assert!(cache.models.contains_key(*model), "{kind:?}: {model}");
             }

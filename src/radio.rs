@@ -2,9 +2,11 @@
 //! both, and the folder that music comes from.
 //!
 //! As in the original, a new station is picked at random in every vehicle, and
-//! one time in eleven the radio is off. Changing stations is new. Songs are
-//! decoded while they play, each on a thread of its own, so that a recording of
-//! two hours needs no more memory than one of two minutes.
+//! one time in eleven the radio is off. New are changing stations, that a song
+//! is followed by another one, and that it is already well under way when the
+//! player gets in. Songs are decoded while they play, each on a thread of its
+//! own, so that a recording of two hours needs no more memory than one of two
+//! minutes.
 
 use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
@@ -19,8 +21,9 @@ use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender, TryRecvError}
 use std::sync::{Arc, Mutex};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::TrackType;
+use symphonia::core::formats::{SeekMode, SeekTo, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
+use symphonia::core::units::{Time as Moment, Timestamp};
 
 use crate::audio::GameAudio;
 use crate::controls::{Action, Doing};
@@ -50,6 +53,13 @@ pub const TUNING_SECONDS: f32 = 0.9;
 const LABEL_SECONDS: f32 = 5.0;
 const LABEL_FADE: f32 = 0.8;
 const LONGEST_NAME: usize = 52;
+
+/// Seconds of a song that count as its intro, and how much of it is left at
+/// least when the player gets in.
+const INTRO: f64 = 20.0;
+const REST: f64 = 45.0;
+/// Seconds in which a song fades in that does not begin at its beginning.
+const FADE_IN: f32 = 0.4;
 
 /// Frames in one part of a song, and how many parts wait to be played: about
 /// two seconds.
@@ -233,8 +243,42 @@ fn both_ears(frame: &[f32]) -> [f32; 2] {
     })
 }
 
-/// Decodes a file and passes it on. Returns how many frames there were.
-fn decode(path: &Path, sender: &SyncSender<Vec<[f32; 2]>>) -> Result<u64, Stop> {
+/// Seconds in a track, if the file tells.
+fn length(track: &Track) -> Option<f64> {
+    let rate = track.codec_params.as_ref()?.audio()?.sample_rate.filter(|rate| *rate > 0);
+    let counted = track.num_frames.zip(rate).map(|(frames, rate)| frames as f64 / rate as f64);
+    counted.or_else(|| {
+        let end = Timestamp::new(i64::try_from(track.duration?.get()).ok()?);
+        Some(track.time_base?.calc_time(end)?.as_secs_f64())
+    })
+}
+
+/// Where to come in, for a `part` from 0 to 1: after the intro and well before
+/// the end. Short songs are played from the beginning.
+fn entrance(length: Option<f64>, part: f64) -> f64 {
+    // Most songs are longer than this.
+    let last = length.map_or(INTRO + 60.0, |length| (length * 0.75).min(length - REST));
+    if last <= INTRO { 0.0 } else { INTRO + (last - INTRO) * part }
+}
+
+/// Decodes a file and passes it on, from the beginning or from a later `part`.
+fn decode(path: &Path, part: Option<f64>, sender: &SyncSender<Vec<[f32; 2]>>) -> Result<(), Stop> {
+    if part.is_some() && decode_from(path, part, sender)? > 0 {
+        return Ok(());
+    }
+    // Some files do not let one jump to a place in them.
+    match decode_from(path, None, sender)? {
+        0 => Err(Stop::Broken("there is no sound in it".into())),
+        _ => Ok(()),
+    }
+}
+
+/// Returns how many frames there were.
+fn decode_from(
+    path: &Path,
+    place: Option<f64>,
+    sender: &SyncSender<Vec<[f32; 2]>>,
+) -> Result<u64, Stop> {
     let broken = |error: Error| Stop::Broken(error.to_string());
     let file = File::open(path).map_err(|error| Stop::Broken(error.to_string()))?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
@@ -248,10 +292,20 @@ fn decode(path: &Path, sender: &SyncSender<Vec<[f32; 2]>>) -> Result<u64, Stop> 
     let nothing = || Stop::Broken("there is no sound in it".into());
     let track = format.default_track(TrackType::Audio).ok_or_else(nothing)?;
     let number = track.id;
+    let start = place.map_or(0.0, |place| entrance(length(track), place));
     let kind = track.codec_params.as_ref().and_then(|kind| kind.audio()).ok_or_else(nothing)?;
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(kind, &Default::default())
         .map_err(broken)?;
+
+    if start > 0.0 {
+        let time = Moment::try_from_secs_f64(start).unwrap_or_default();
+        let to = SeekTo::Time { time, track_id: Some(number) };
+        if format.seek(SeekMode::Accurate, to).is_err() {
+            return Ok(0);
+        }
+        decoder.reset();
+    }
 
     let mut resampler = Resampler::default();
     let mut samples: Vec<f32> = Vec::new();
@@ -277,6 +331,8 @@ fn decode(path: &Path, sender: &SyncSender<Vec<[f32; 2]>>) -> Result<u64, Stop> 
             let pair = both_ears(frame);
             // A damaged file must not become a bang.
             let pair = pair.map(|value| if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 });
+            let heard = if start > 0.0 { frames as f32 / (rate as f32 * FADE_IN) } else { 1.0 };
+            let pair = pair.map(|value| value * heard.min(1.0));
             resampler.push(pair, rate, &mut part);
             frames += 1;
         }
@@ -285,39 +341,35 @@ fn decode(path: &Path, sender: &SyncSender<Vec<[f32; 2]>>) -> Result<u64, Stop> 
             sender.send(full).map_err(|_| Stop::Alone)?;
         }
     }
-    sender.send(part).map_err(|_| Stop::Alone)?;
-    if frames == 0 { Err(nothing()) } else { Ok(frames) }
+    if !part.is_empty() {
+        sender.send(part).map_err(|_| Stop::Alone)?;
+    }
+    Ok(frames)
 }
 
 /// A station that has been tuned in.
 struct OnAir {
     station: Station,
     song: Arc<Song>,
-    /// It begins again at its end.
-    repeats: Arc<AtomicBool>,
     broken: Arc<AtomicBool>,
 }
 
 impl OnAir {
-    fn new(station: Station, repeats: bool) -> Self {
+    /// `midway`, the song has been playing for a while.
+    fn new(station: Station, midway: bool) -> Self {
         let (sender, parts) = sync_channel(PARTS);
         let on_air = Self {
             song: Arc::new(Song::new(parts)),
-            repeats: Arc::new(AtomicBool::new(repeats)),
             broken: Arc::default(),
             station,
         };
         let path = on_air.station.path();
-        let (repeats, broken) = (on_air.repeats.clone(), on_air.broken.clone());
-        std::thread::spawn(move || loop {
-            match decode(&path, &sender) {
-                Ok(_) if repeats.load(Ordering::Relaxed) => {}
-                Err(Stop::Broken(error)) => {
-                    warn!("the radio cannot play {}: {error}", path.display());
-                    broken.store(true, Ordering::Relaxed);
-                    break;
-                }
-                _ => break,
+        let broken = on_air.broken.clone();
+        let part = midway.then(|| rand::thread_rng().gen_range(0.0..1.0));
+        std::thread::spawn(move || {
+            if let Err(Stop::Broken(error)) = decode(&path, part, &sender) {
+                warn!("the radio cannot play {}: {error}", path.display());
+                broken.store(true, Ordering::Relaxed);
             }
         });
         on_air
@@ -358,6 +410,8 @@ pub struct Radio {
     muted: bool,
     /// It happened to be off in this one.
     quiet: bool,
+    /// The player has just got in: songs do not start at their beginning.
+    midway: bool,
     on_air: Option<OnAir>,
     /// Seconds until the new station can be heard.
     tuning: f32,
@@ -418,7 +472,6 @@ impl Radio {
         self.source = Some(source);
         self.order = arrange(source, &self.songs, &mut rand::thread_rng());
         let on = self.on_air.as_ref()?;
-        on.repeats.store(source == Source::Classic, Ordering::Relaxed);
         let place = self.order.iter().position(|station| *station == on.station);
         if place.is_none() {
             self.on_air = None;
@@ -440,7 +493,7 @@ impl Radio {
             if !self.broken.contains(station) {
                 let station = station.clone();
                 self.say(station.name());
-                self.on_air = Some(OnAir::new(station, self.source == Some(Source::Classic)));
+                self.on_air = Some(OnAir::new(station, self.midway));
                 self.place = place;
                 return;
             }
@@ -492,12 +545,14 @@ pub fn play_radio(
         // `floor(random(11))`: station 0 means the radio is off.
         radio.quiet = settings.radio == Source::Classic
             && rand::thread_rng().gen_range(0..=STATIONS) == 0;
+        radio.midway = true;
         if !radio.off() {
             radio.tune(radio.anywhere(), 1);
         }
     } else if lost && !radio.off() {
         radio.tuning = TUNING_SECONDS;
         audio.tune();
+        radio.midway = false;
         radio.tune(radio.anywhere(), 1);
     }
 
@@ -512,6 +567,7 @@ pub fn play_radio(
             radio.say("RADIO OFF");
         } else if switch || way != 0 {
             // Any of these buttons turns it on.
+            radio.midway = false;
             (radio.muted, radio.quiet) = (false, false);
             let place = step(radio.place, way, radio.order.len());
             radio.tune(place, if way < 0 { -1 } else { 1 });
@@ -537,6 +593,8 @@ pub fn play_radio(
             radio.broken.insert(on.station.clone());
         }
         if broken || on.song.is_over() {
+            // The next song begins at its beginning.
+            radio.midway &= broken;
             let place = step(radio.place, 1, radio.order.len());
             radio.tune(place, 1);
         }
@@ -697,7 +755,7 @@ mod tests {
 
     fn decoded(path: &Path) -> Result<Vec<[f32; 2]>, String> {
         let (sender, parts) = sync_channel(10_000);
-        match decode(path, &sender) {
+        match decode(path, None, &sender) {
             Ok(_) => {
                 drop(sender);
                 Ok(parts.iter().flatten().collect())
@@ -759,11 +817,8 @@ mod tests {
         let mut radio = Radio { songs: own(5), ..default() };
         radio.rearrange(Source::Classic);
         radio.tune(3, 1);
-        let repeats = radio.on_air.as_ref().unwrap().repeats.clone();
-        assert!(repeats.load(Ordering::Relaxed));
         let place = radio.rearrange(Source::Mixed).unwrap();
         assert_eq!(radio.order[place], Station::Classic(4));
-        assert!(!repeats.load(Ordering::Relaxed), "the next song follows");
         assert_eq!(radio.rearrange(Source::Mixed), None);
         assert!(radio.on_air.is_some());
         assert_eq!(radio.rearrange(Source::Own), None);
@@ -843,24 +898,65 @@ mod tests {
     }
 
     #[test]
-    fn a_classic_station_never_ends_and_other_songs_do() {
-        let root = folder("repeat");
+    fn a_song_that_has_been_played_is_over() {
+        let root = folder("over");
         let path = root.join("short.wav");
         write_wav(&path, 48_000, 2);
-        for repeats in [true, false] {
+        for midway in [true, false] {
             let (handle, mut mixer) = mixer();
-            let on = OnAir::new(Station::Own(path.clone()), repeats);
+            let on = OnAir::new(Station::Own(path.clone()), midway);
             handle.radio(Some(&on.song), 1.0);
-            let mut loudest = 0.0f32;
+            let (mut loudest, mut heard) = (0.0f32, false);
             // Four seconds of a song of one, with time for its thread.
             for _ in 0..400 {
+                heard |= loudest > 0.3;
                 loudest = mixer.by_ref().take(RATE as usize / 50).fold(0.0, |most, value| most.max(value.abs()));
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
-            assert_eq!(on.song.is_over(), !repeats);
-            assert_eq!(loudest > 0.3, repeats);
+            assert!(heard && on.song.is_over() && loudest < 0.001, "{heard} {loudest}");
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn songs_are_entered_after_the_intro_and_before_the_end() {
+        for part in [0.0, 0.5, 0.999] {
+            for length in [67.0, 90.0, 200.0, 7_200.0] {
+                let start = entrance(Some(length), part);
+                assert!((INTRO..=length - REST).contains(&start), "{length} {start}");
+            }
+            for short in [0.0, 1.0, 30.0, 65.0] {
+                assert_eq!(entrance(Some(short), part), 0.0);
+            }
+            assert!(entrance(None, part) >= INTRO);
+        }
+    }
+
+    #[test]
+    fn getting_in_skips_the_beginning_of_every_classic_station() {
+        for number in 1..=STATIONS {
+            let path = classic_path(number);
+            let whole = decoded(&path).unwrap();
+            let seconds = |frames: usize| frames as f64 / RATE as f64;
+            for part in [0.0, 0.6, 1.0] {
+                let (sender, parts) = sync_channel(10_000);
+                assert!(decode(&path, Some(part), &sender).is_ok());
+                drop(sender);
+                let rest: Vec<_> = parts.iter().flatten().collect();
+                let start = entrance(Some(seconds(whole.len())), part);
+                let skipped = seconds(whole.len()) - seconds(rest.len());
+                assert!((skipped - start).abs() < 0.5, "station {number}: {skipped} {start}");
+                // It is that place of the song, and it fades in.
+                let (a, b) = (&whole[whole.len() - RATE as usize..], &rest[rest.len() - RATE as usize..]);
+                // Between two samples it may be off by a part of one.
+                let product = |a: &dyn Fn(usize) -> f32, b: &dyn Fn(usize) -> f32| {
+                    (0..RATE as usize).map(|at| a(at) * b(at)).sum::<f32>()
+                };
+                let (a, b) = (|at: usize| a[at][0], |at: usize| b[at][0]);
+                let alike = product(&a, &b) / (product(&a, &a) * product(&b, &b)).sqrt();
+                assert!(alike > 0.95 && rest[0] == [0.0; 2], "station {number}: {alike}");
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,14 @@
+# room387 of Crimelife 2, 640 by 480; see tools/crimelife2/make_rooms.py
+size	640	480
+cover	80.736	29373a
+pin	304	128
+pin	304	144
+pin	304	160
+ball	304	400
+view	304	408
+pin	280	128
+pin	292	128
+pin	328	128
+pin	316	128
+pin	292	144
+pin	316	144

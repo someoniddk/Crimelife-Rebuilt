@@ -11,6 +11,7 @@ use bevy::ui::widget::NodeImageMode;
 use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
+use crate::cities::City;
 use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::Dialogs;
@@ -22,10 +23,6 @@ use crate::rig::Pose;
 use crate::steps::Stepped;
 use crate::vehicles::{Driver, DrivingState, Vehicle};
 use crate::weapons::WeaponState;
-
-const HOSPITAL_DOOR: Vec2 = Vec2::new(8144.0, 4672.0);
-/// The player steps out of the hospital, away from its doors.
-const FACING: f32 = 180.0;
 
 // Seconds after death.
 /// The sound drops here, and the word hits the screen.
@@ -156,7 +153,9 @@ pub fn play(
         crime.bury();
         *weapons = WeaponState::default();
         clock.skip_hours(6);
-        player.wake(HOSPITAL_DOOR, FACING);
+        // Steps out of the hospital, away from its doors.
+        let (door, facing) = City::at(player.position()).hospital_door();
+        player.wake(door, facing);
         if let Ok((mut stepped, mut pose, mut visibility)) = body.single_mut() {
             stepped.jump(player.root());
             *pose = Pose {
@@ -167,7 +166,7 @@ pub fn play(
         }
     }
     if scene.woken {
-        (camera.yaw, camera.pitch) = (FACING, -10.0);
+        (camera.yaw, camera.pitch) = (player.dir, -10.0);
     }
     if scene.clock >= END {
         audio.hush();
@@ -202,11 +201,11 @@ fn death_shot(clock: f32, yaw: f32, root: Vec3) -> Transform {
 
 /// Falls from far away onto the front of the hospital, then swings round
 /// behind the player, where the usual view begins.
-fn hospital_shot(clock: f32, root: Vec3) -> Transform {
+fn hospital_shot(clock: f32, root: Vec3, facing: f32) -> Transform {
     let near = ease(clock, ARRIVES, ARRIVES + (END - ARRIVES) * 0.74);
     let round = ease(clock, ARRIVES + (END - ARRIVES) * 0.55, END);
     let distance = (mix(1000f32.ln(), 64f32.ln(), near)).exp();
-    let yaw = mix(0.0, FACING, round);
+    let yaw = mix(facing - 180.0, facing, round);
     look(root + Vec3::Z * 32.0, yaw, mix(-25.0, -10.0, near), distance)
 }
 
@@ -226,7 +225,7 @@ pub fn film_view(
         let root = player.position().extend(0.0);
         let mut view = 50.0;
         *transform = if scene.woken {
-            let shot = hospital_shot(clock, root);
+            let shot = hospital_shot(clock, root, player.dir);
             between(shot, *transform, ease(clock, END - 0.5, END))
         } else {
             let shot = death_shot(clock, scene.yaw, root);
@@ -452,16 +451,17 @@ mod tests {
 
     #[test]
     fn the_last_view_is_the_usual_one() {
-        let root = HOSPITAL_DOOR.extend(0.0);
+        let (door, facing) = City::Seaside.hospital_door();
+        let root = door.extend(0.0);
         let mut rig = CameraRig::default();
-        (rig.yaw, rig.pitch) = (FACING, -10.0);
+        (rig.yaw, rig.pitch) = (facing, -10.0);
         let (eye, way) = rig.sight(root);
-        let shot = hospital_shot(END, root);
+        let shot = hospital_shot(END, root, facing);
         assert!(shot.translation.distance(gm_to_bevy(eye.to_array())) < 0.1);
         assert!(shot.forward().dot(gm_to_bevy(way.to_array())) > 0.999);
         // It comes from the street in front of the building.
-        let start = hospital_shot(ARRIVES, root).translation;
-        assert!(start.x < HOSPITAL_DOOR.x - 800.0 && start.y > 300.0);
+        let start = hospital_shot(ARRIVES, root, facing).translation;
+        assert!(start.x < door.x - 800.0 && start.y > 300.0);
     }
 
     #[test]
@@ -469,7 +469,7 @@ mod tests {
         let root = Vec3::new(3000.0, 3000.0, 0.0);
         let shots: [&dyn Fn(f32) -> Transform; 2] = [
             &|clock| death_shot(clock, 40.0, root),
-            &|clock| hospital_shot(clock, root),
+            &|clock| hospital_shot(clock, root, 180.0),
         ];
         for (shot, from, to) in [(shots[0], 0.0, BLACK), (shots[1], ARRIVES, END)] {
             let mut clock = from;

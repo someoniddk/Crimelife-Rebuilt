@@ -207,6 +207,8 @@ pub struct Sockets {
     pub body: Entity,
     /// Right elbow; only figures with separate forearms have one.
     pub hand: Option<Entity>,
+    /// Right and left knee.
+    pub knees: [Option<Entity>; 2],
 }
 
 fn joint(
@@ -235,8 +237,18 @@ fn attach(commands: &mut Commands, parent: Entity, shape: &Shape) -> Entity {
 
 /// Build the joints of a figure below `owner`, which also carries the `Pose`.
 pub fn spawn_figure(commands: &mut Commands, owner: Entity, outfit: &Outfit) -> Sockets {
+    spawn_look(commands, owner, owner, outfit)
+}
+
+/// The same below `parent`, so that one pose can move several looks.
+pub fn spawn_look(
+    commands: &mut Commands,
+    owner: Entity,
+    parent: Entity,
+    outfit: &Outfit,
+) -> Sockets {
     let soft = |gun_hand| BodyPart { owner, gun_hand };
-    let body = joint(commands, owner, owner, JointKind::Body);
+    let body = joint(commands, owner, parent, JointKind::Body);
     for shape in &outfit.torso {
         let part = attach(commands, body, shape);
         commands.entity(part).insert(soft(false));
@@ -251,13 +263,13 @@ pub fn spawn_figure(commands: &mut Commands, owner: Entity, outfit: &Outfit) -> 
         .enumerate()
     {
         if let Some(shape) = &outfit.arms[side] {
-            let base = joint(commands, owner, owner, JointKind::ArmBase);
+            let base = joint(commands, owner, parent, JointKind::ArmBase);
             let shoulder = joint(commands, owner, base, JointKind::Shoulder(arm));
             let part = attach(commands, shoulder, shape);
             commands.entity(part).insert(soft(false));
         }
         if let Some(shape) = &outfit.forearms[side] {
-            let base = joint(commands, owner, owner, JointKind::ForearmBase);
+            let base = joint(commands, owner, parent, JointKind::ForearmBase);
             let shoulder = joint(commands, owner, base, JointKind::Shoulder(arm));
             let elbow = joint(commands, owner, shoulder, JointKind::Elbow(forearm));
             let part = attach(commands, elbow, shape);
@@ -270,25 +282,27 @@ pub fn spawn_figure(commands: &mut Commands, owner: Entity, outfit: &Outfit) -> 
         }
     }
 
+    let mut knees = [None; 2];
     for (side, [thigh, shin]) in [[RIGHT_THIGH, RIGHT_SHIN], [LEFT_THIGH, LEFT_SHIN]]
         .into_iter()
         .enumerate()
     {
         if let Some(shape) = &outfit.thighs[side] {
             let spread = if side == 0 { 1 } else { -1 };
-            let hip = joint(commands, owner, owner, JointKind::Hip(spread));
+            let hip = joint(commands, owner, parent, JointKind::Hip(spread));
             let leg = joint(commands, owner, hip, JointKind::Thigh(thigh));
             attach(commands, leg, shape);
         }
         if let Some(shape) = &outfit.shins[side] {
             // The shin is drawn from the hip again, without the spread.
-            let hip = joint(commands, owner, owner, JointKind::Hip(0));
+            let hip = joint(commands, owner, parent, JointKind::Hip(0));
             let leg = joint(commands, owner, hip, JointKind::Thigh(thigh));
             let knee = joint(commands, owner, leg, JointKind::Knee(shin));
             attach(commands, knee, shape);
+            knees[side] = Some(knee);
         }
     }
-    Sockets { body, hand }
+    Sockets { body, hand, knees }
 }
 
 /// Root transform of a figure standing at a room position.

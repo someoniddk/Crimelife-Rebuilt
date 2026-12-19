@@ -3,11 +3,14 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 
+use crate::cities::City;
+use crate::devit::DevitPlan;
 use crate::layers::{separate, Triangle};
 use crate::modelfmt::{
     asset_root, build_mesh, cutout_material, gm_to_bevy, wall_mesh, ModelCache,
 };
 use crate::player::{FollowCamera, PlayerState};
+use crate::street::{posts, stands_alone, Post};
 
 #[derive(Clone, Debug)]
 struct DrawRow {
@@ -26,6 +29,10 @@ pub struct CollisionWorld {
     buildings: Vec<Building>,
     heights: HeightMap,
     rooms: Vec<RoomPlan>,
+    /// Poles and phone booths.
+    pub posts: Vec<Post>,
+    /// What is solid in Devit City, once one is there.
+    pub devit: Option<DevitPlan>,
 }
 
 /// Rooms inside buildings lie this far east of the town.
@@ -191,10 +198,10 @@ pub fn room_objects(room: &str) -> impl Iterator<Item = (&str, f32, f32)> {
 }
 
 /// How far to turn the model of a placed object.
-fn placed_rotation(room: &str, name: &str, x: f32, y: f32) -> f32 {
+pub fn placed_rotation(room: &str, name: &str, x: f32, y: f32) -> f32 {
     let direction = placed_direction(room, name, x, y);
     match direction {
-        Some(direction) if name == "obj_column1" => direction + 90.0,
+        Some(direction) if stands_alone(name) => direction + 90.0,
         other => other.unwrap_or(0.0),
     }
 }
@@ -232,6 +239,9 @@ impl CollisionWorld {
         if x > INDOORS {
             return self.room_height(Vec2::new(x, y)) > 0.0;
         }
+        if City::at(Vec2::new(x, y)) == City::Devit {
+            return self.devit.as_ref().is_none_or(|plan| plan.blocked(Vec2::new(x, y)));
+        }
         for chunk in &self.chunks {
             // The original map pieces spawn their 256px collision sprite at
             // `(piece.x - 576, piece.y - 576)` with a 4.5x scale.
@@ -267,6 +277,9 @@ impl CollisionWorld {
     pub fn height_at(&self, point: Vec2) -> f32 {
         if point.x > INDOORS {
             return self.room_height(point);
+        }
+        if City::at(point) == City::Devit {
+            return self.devit.as_ref().map_or(0.0, |plan| plan.height(point));
         }
         HeightMap::index(point)
             .and_then(|index| self.heights.0.get(index).copied())
@@ -437,7 +450,7 @@ pub fn setup_world(
         let Some(rows) = draw_rows.get(name) else {
             continue;
         };
-        if skip.iter().any(|s| s == name) {
+        if skip.iter().any(|s| s == name) || stands_alone(name) {
             continue;
         }
         let direction = placed_rotation(room, name, x, y);
@@ -661,6 +674,7 @@ fn load_collision(room: &str) -> CollisionWorld {
     CollisionWorld {
         chunks,
         buildings: load_buildings(room),
+        posts: posts(room),
         ..default()
     }
 }

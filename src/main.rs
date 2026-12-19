@@ -7,12 +7,17 @@ mod ambience;
 mod audio;
 mod balls;
 mod beacons;
+mod bowling;
+mod buildings;
+mod cities;
 mod clock;
 mod controls;
 mod crime;
+mod devit;
 mod dialog;
 mod effects;
 mod grapple;
+mod heroes;
 mod hud;
 mod interiors;
 mod intro;
@@ -34,6 +39,7 @@ mod roads;
 mod scene;
 mod settings;
 mod steps;
+mod street;
 mod tanks;
 mod textures;
 mod thrown;
@@ -105,10 +111,13 @@ fn main() {
         .add_message::<npcs::Harm>()
         .add_message::<npcs::NewPed>()
         .add_message::<weapons::Shot>()
+        .add_message::<street::Struck>()
         .add_message::<thrown::Throw>()
+        .add_message::<vehicles::Spill>()
         .add_message::<progress::SaveGame>()
         .add_message::<achievements::Achievement>()
         .init_resource::<beacons::Beacons>()
+        .init_resource::<bowling::Bowling>()
         .init_resource::<clock::Clock>()
         .init_resource::<dialog::Dialogs>()
         .init_resource::<grapple::Grapple>()
@@ -121,7 +130,7 @@ fn main() {
         .init_resource::<pad::Pads>()
         .init_resource::<pad::Pad>()
         .init_resource::<progress::Beginning>()
-        .init_resource::<progress::Progress>()
+        .insert_resource(progress::first_progress())
         .init_resource::<radio::Radio>()
         .init_resource::<textures::Tiles>()
         .init_resource::<townmap::MapView>()
@@ -137,6 +146,7 @@ fn main() {
                     weapons::setup_weapons,
                     effects::setup_effects,
                     balls::setup_balls,
+                    street::setup_street,
                     grapple::setup_grapple,
                     interiors::setup_interiors,
                     missions::setup_missions,
@@ -185,11 +195,18 @@ fn main() {
                     .chain(),
                 (
                     beacons::begin_beacons,
-                    interiors::use_doors,
-                    interiors::use_rooms,
-                    interiors::buy_cars,
-                    missions::play_story,
-                    missions::offer_retry,
+                    (
+                        interiors::use_doors,
+                        interiors::use_rooms,
+                        interiors::buy_cars,
+                        missions::play_story,
+                        missions::offer_retry,
+                    )
+                        .chain()
+                        .run_if(cities::in_seaside),
+                    (buildings::visit, bowling::play)
+                        .chain()
+                        .run_if(buildings::in_devit),
                     jobs::work,
                 )
                     .chain()
@@ -205,6 +222,7 @@ fn main() {
                     traffic::renew_traffic,
                     traffic::steer_traffic,
                     vehicles::move_vehicles,
+                    street::tumble,
                     tanks::fire_at_player,
                     balls::roll_balls,
                     crime::visit_paint_shop,
@@ -224,6 +242,7 @@ fn main() {
                     npcs::spawn_arrivals,
                     npcs::hear_shots,
                     npcs::run_over,
+                    vehicles::spill_rider,
                     achievements::keep_count,
                     npcs::suffer,
                     npcs::live,
@@ -260,7 +279,7 @@ fn main() {
             Update,
             (
                 (
-                    settings::apply_settings,
+                    (settings::apply_settings, devit::open_city).chain(),
                     menu::play_theme,
                     wasted::play,
                     intro::accompany,
@@ -270,13 +289,12 @@ fn main() {
                         .run_if(dialog::playing)
                         .run_if(intro::is_over),
                     interiors::use_menus,
-                    player::mark_clothes,
-                    interiors::wear_clothes,
+                    (heroes::show_hero, heroes::mark_clothes, heroes::wear_clothes).chain(),
                     vehicles::dress_riders,
                     ring_phone,
                     (audio::update_vehicle_audio, radio::import_folder, radio::play_radio).chain(),
                     ambience::surround_player.run_if(menu::not_at_title),
-                    (player::look_around, vehicles::aim_turrets).chain(),
+                    (player::look_around, vehicles::aim_turrets, bowling::show).chain(),
                     player::camera_follow,
                     wasted::film_view,
                     intro::watch,

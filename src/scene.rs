@@ -73,6 +73,17 @@ impl Scene<'_, '_> {
         spawn_actor(&mut self.commands, &mut self.library, role, at, direction)
     }
 
+    /// The one of the two who is not played.
+    pub fn cast_friend(&mut self, at: Vec2, direction: f32) -> Entity {
+        self.cast(Role::Friend(self.progress.hero.friend()), at, direction)
+    }
+
+    /// A line of the story, which is written for Eric.
+    pub fn tell(&mut self, text: &str) {
+        let text = self.progress.hero.tell(text);
+        self.dialogs.say(text);
+    }
+
     pub fn dismiss(&mut self, entity: Entity) {
         if let Ok(mut entity) = self.commands.get_entity(entity) {
             entity.despawn();

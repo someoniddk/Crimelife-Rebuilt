@@ -12,6 +12,6 @@ done
 ffmpeg -hide_banner -loglevel error -nostdin -y -i "$source_dir/intro.wav" -c:a libvorbis -q:a 6 \
     "$root/assets/audio/intro.ogg"
 # What is heard between two songs. The recording is quiet, so it is raised here.
-ffmpeg -hide_banner -loglevel error -nostdin -y -i "$root/../Sounds must add/fm-radio-tuning-sweep.wav" \
+ffmpeg -hide_banner -loglevel error -nostdin -y -i "$root/../must add/fm-radio-tuning-sweep.wav" \
     -af "volume=9dB,alimiter=limit=0.9" -map_metadata -1 -c:a libvorbis -q:a 5 \
     "$root/assets/audio/radio/tuning.ogg"

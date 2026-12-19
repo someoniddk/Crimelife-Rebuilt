@@ -24,6 +24,8 @@ pub enum Question {
     BuyCar(usize),
     Save,
     Dress,
+    Bowl,
+    BowlAgain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
