@@ -52,6 +52,7 @@ mod townmap;
 mod traffic;
 mod vehicles;
 mod wasted;
+mod water;
 mod weapons;
 mod world;
 
@@ -122,6 +123,8 @@ fn main() {
         .init_resource::<flames::Roar>()
         .init_resource::<pickups::StarMakers>()
         .add_message::<vehicles::Spill>()
+        .add_message::<water::Splash>()
+        .init_resource::<water::Waves>()
         .add_message::<progress::SaveGame>()
         .add_message::<achievements::Achievement>()
         .init_resource::<beacons::Beacons>()
@@ -234,7 +237,7 @@ fn main() {
                 (
                     traffic::renew_traffic,
                     traffic::steer_traffic,
-                    vehicles::move_vehicles,
+                    (vehicles::move_vehicles, vehicles::sink_vehicles).chain(),
                     street::tumble,
                     tanks::fire_at_player,
                     balls::roll_balls,
@@ -267,6 +270,14 @@ fn main() {
                     vehicles::burn_and_explode,
                     effects::show_effects,
                     effects::move_effects,
+                    (
+                        vehicles::moor_jet_ski,
+                        water::stir_water,
+                        water::race_jet_skis,
+                        water::splash_about,
+                        water::roll_waves,
+                    )
+                        .chain(),
                     tanks::press_wrecks,
                     effects::collect_money,
                 )
@@ -308,7 +319,13 @@ fn main() {
                         .run_if(dialog::playing)
                         .run_if(intro::is_over),
                     (interiors::use_menus, cinema::use_menus, cinema::play_films).chain(),
-                    (heroes::show_hero, heroes::mark_clothes, heroes::wear_clothes).chain(),
+                    (
+                        heroes::show_hero,
+                        heroes::mark_clothes,
+                        heroes::wear_clothes,
+                        water::dress_swimmer,
+                    )
+                        .chain(),
                     vehicles::dress_riders,
                     ring_phone,
                     (audio::update_vehicle_audio, radio::import_folder, radio::play_radio).chain(),
@@ -319,7 +336,13 @@ fn main() {
                     intro::watch,
                     arrival::show_bag,
                     grapple::show_grapple,
-                    (effects::face_camera, flames::face_flames, flames::sound_flames).chain(),
+                    (
+                        effects::face_camera,
+                        water::face_spray,
+                        flames::face_flames,
+                        flames::sound_flames,
+                    )
+                        .chain(),
                     world::follow_sky_dome,
                 )
                     .chain(),
@@ -338,7 +361,6 @@ fn main() {
                     pad::fill_hints,
                     menu::show_menu,
                     menu::move_pictures,
-                    world::configure_sea_sampler,
                     world::move_garage_doors,
                     textures::add_mipmaps,
                     debug_screenshot,

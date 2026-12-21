@@ -679,6 +679,11 @@ pub(crate) fn use_weapon(
     }
     let clicked = std::mem::take(&mut presses.fire);
     state.cannon = state.cannon.saturating_sub(1);
+    // `global.weapon = 0` as the player goes into the water.
+    if player.swimming() {
+        state.put_away();
+        return;
+    }
     if let Some(active) = driving.active {
         state.targeting = false;
         state.shooting = 0;

@@ -3,8 +3,8 @@
     python3 -I tools/crimelife2/make_franky.py
 
 The parts of his body, their sizes and all of his clothes are those that the
-object `character` draws. Crimelife 2 has neither motorcycles nor a grappling
-hook nor guns that take both hands, so for those the same limbs are bent to
+object `character` draws. Crimelife 2 has no motorcycles, jet skis, grappling
+hook or guns that take both hands, so for those the same limbs are bent to
 reach what Eric holds in Crimelife 3.
 
 Writes `assets/models/fk_*.mod` and `assets/textures/fk_*.png`, and copies the
@@ -242,6 +242,7 @@ RIDES = {
     'sbbike': ((-4.6, 0, 8.4), 36, -16, (10.2, 4.8, 8.0), (-1.6, 4.4, -2.2), (1, 0, 0.45)),
     'crossbike': ((-7.4, 0, 11.2), 14, 0, (5.6, 5.0, 13.2), (-1.4, 4.3, -1.2), (1, 0, 0)),
     'vespa': ((-5.6, 0, 4.9), 8, -6, (5.4, 6.4, 7.8), (2.6, 2.2, -5.7), (1, 0, 0)),
+    'jetski': ((-13.5, 0, 16.1), 12, -6, (-2.3, 6.5, 19.1), (-9.0, 6.0, 3.1), (1, 0, 0)),
 }
 
 

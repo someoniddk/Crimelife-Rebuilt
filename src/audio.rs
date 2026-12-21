@@ -95,6 +95,8 @@ pub enum Sfx {
     FlameRelease,
     /// A health pack or a star of Torina City is taken (Crimelife 2's sound 10).
     Pickup,
+    /// A car goes under in the sea, `hit_water`.
+    HitWater,
 }
 
 impl Sfx {
@@ -121,7 +123,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 54] = [
+    const TABLE: [(&'static str, f32); 55] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -176,6 +178,7 @@ impl Sfx {
         ("fire/ignite", 0.6),
         ("fire/release", 0.6),
         ("pickups/take", 0.7),
+        ("0638_hit_water", 0.8),
     ];
 }
 
@@ -691,7 +694,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::Pickup as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::HitWater as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Tank as usize + 1, Engine::FILES.len());
     }
 

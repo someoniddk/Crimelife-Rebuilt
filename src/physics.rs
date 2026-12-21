@@ -118,6 +118,13 @@ pub const VESPA: Handling = bike(
     [0.8, 0.8, 12.0],
     10.1,
 );
+/// `object5581jetski`: the gears of a car with nearly twice its weight behind
+/// them, which friction holds back more, and `lTurnRate = 2`.
+pub const JETSKI: Handling = Handling {
+    mass: 1400.0,
+    turn: 2.0 / 4.0,
+    ..car(STANDARD, 4.0, 10.15)
+};
 pub const VAN: Handling = heavy(6.0, 10.0);
 pub const FIRE_TRUCK: Handling = heavy(4.0, 10.0);
 /// Crimelife 2's forklift, slow and quick to turn.
@@ -335,6 +342,7 @@ mod tests {
             ("van", VAN),
             ("fire truck", FIRE_TRUCK),
             ("tank", TANK),
+            ("jet ski", JETSKI),
         ] {
             let speed = drive(&handling, GAS, 1500).speed();
             let expected = handling.top_speed;

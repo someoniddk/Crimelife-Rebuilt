@@ -17,13 +17,16 @@ use crate::modelfmt::{gm_to_bevy, ModelCache};
 use crate::npcs::{Crew, NewPed, PedKind};
 use crate::pad::Pad;
 use crate::physics::{self, direction_vector, CarMotion, Controls, Handling};
-use crate::player::{blocked_at, CameraRig, Player, PlayerState, HATS, SPAWN_X, SPAWN_Y};
+use crate::player::{
+    blocked_at, solid_at, CameraRig, Player, PlayerState, Swim, HATS, SPAWN_X, SPAWN_Y,
+};
 use crate::progress::Progress;
 use crate::roads::Lane;
 use crate::steps::{Presses, Stepped};
 use crate::street::{Post, Struck, FAST};
 use crate::tanks::{crushes, Gun};
 use crate::traffic::chasing;
+use crate::water::Splash;
 use crate::world::{room_objects, CollisionWorld};
 
 /// How far from the side of a vehicle the player can still get in.
@@ -187,6 +190,8 @@ pub struct VehicleSpec {
     pub crew: Option<Crew>,
     /// Something mounted on it: model, texture.
     cargo: Option<(&'static str, &'static str)>,
+    /// Goes on water, and only there.
+    floats: bool,
 }
 
 impl VehicleSpec {
@@ -205,7 +210,11 @@ impl VehicleSpec {
 
     /// Keeps one wheel in the air with a little practice.
     pub fn can_wheelie(&self) -> bool {
-        self.ride.is_some()
+        self.ride.is_some() && !self.floats
+    }
+
+    pub fn floats(&self) -> bool {
+        self.floats
     }
 
     /// The speed above which hitting something throws the rider of this bike
@@ -213,7 +222,8 @@ impl VehicleSpec {
     /// woman sooner.
     pub fn spills_above(&self, fat_woman: bool) -> Option<f32> {
         let vespa = self.model == VESPA.model;
-        self.ride.as_ref().map(|_| if fat_woman && vespa { 6.0 } else { SPILL_SPEED })
+        let ride = self.ride.as_ref().filter(|_| !self.floats);
+        ride.map(|_| if fat_woman && vespa { 6.0 } else { SPILL_SPEED })
     }
 
     pub fn is_tall(&self) -> bool {
@@ -265,6 +275,7 @@ const fn car(
         ride: None,
         crew: None,
         cargo: None,
+        floats: false,
     }
 }
 
@@ -413,9 +424,22 @@ pub const R8: VehicleSpec = car(
 pub const GALLARDO: VehicleSpec = car(
     "Gallardo", "lamb", "lamb", 2, 11.0, 8.0, wheels(RIMS[3], 1.4, GALLARDO_WHEELS),
 );
-const JETSKI: VehicleSpec = VehicleSpec {
-    handling: &physics::VESPA,
-    ..car("Jet ski", "jetski", "jetski", 5, 6.5, 5.0, None)
+pub const JETSKI: VehicleSpec = VehicleSpec {
+    handling: &physics::JETSKI,
+    // `object5581jetski` draws the rider in the jet ski's own frame.
+    ride: Some(Ride {
+        legs: "legsonjetski",
+        legs_offset: [0.0; 3],
+        body: "bodyonjetski",
+        body_offset: [0.0; 3],
+        head: ([-2.068, 2.72], -15.0),
+        lean: 1.0,
+        seat: [0.0; 3],
+        franky: "jetski",
+    }),
+    floats: true,
+    // Drawn at the height of the ground; the hull reaches below the sea.
+    ..car("Jet ski", "jetski", "jetski", 5, 6.5, 0.0, None)
 };
 pub const TANK: VehicleSpec = VehicleSpec {
     second_model: Some("tank2"),
@@ -643,6 +667,10 @@ pub struct Vehicle {
     bump_pause: u32,
     /// Who drives it when the player does not, and gets out when it is taken.
     pub rider: PedKind,
+    /// How far it has gone down into the sea; below 0 it is sinking.
+    pub depth: f32,
+    /// A jet ski rides up and down on the waves like a swimmer.
+    pub float: Swim,
 }
 
 impl Vehicle {
@@ -728,7 +756,7 @@ impl Vehicle {
 
     fn contacts(&self, world: &CollisionWorld, position: Vec2, heading: f32) -> Vec<Vec2> {
         let mut points = self.outline(position, heading).to_vec();
-        points.retain(|point| world.blocked(point.x, point.y));
+        points.retain(|point| self.hits(world, *point));
         points
     }
 
@@ -745,7 +773,7 @@ impl Vehicle {
             let next = self.position + self.motion.velocity / pieces;
             let contacts = self.contacts(world, next, self.motion.heading);
             if contacts.len() > touching {
-                let normal = wall_normal(world, &contacts, self.motion.velocity);
+                let normal = wall_normal(|at| self.hits(world, at), &contacts, self.motion.velocity);
                 let impact = -self.motion.velocity.dot(normal);
                 self.motion.bounce(normal);
                 return Some(impact.max(0.0));
@@ -780,13 +808,40 @@ impl Vehicle {
     }
 
     pub fn root(&self) -> Transform {
-        Transform::from_translation(gm_to_bevy([self.position.x, self.position.y, 0.0]))
+        let z = self.depth + if self.spec.floats { self.float.bob } else { 0.0 };
+        Transform::from_translation(gm_to_bevy([self.position.x, self.position.y, z]))
             .with_rotation(Quat::from_rotation_y(self.motion.heading.to_radians()))
+    }
+
+    pub fn sinking(&self) -> bool {
+        self.depth < 0.0
+    }
+
+    /// One step of going down in the sea: `None` on land, else whether it is
+    /// gone. The player's car lasts to -30, any other to -20.
+    fn go_down(&mut self, world: &CollisionWorld, with_player: bool) -> Option<bool> {
+        if self.spec.floats || !self.sinking() && !world.in_sea(self.position) {
+            return None;
+        }
+        self.motion.velocity = Vec2::ZERO;
+        self.motion.rotation = 0.0;
+        self.depth -= SINKING;
+        Some(self.depth < if with_player { -30.0 } else { -20.0 })
+    }
+
+    /// What stops it: a jet ski keeps to the sea, the rest to the land and the
+    /// sea, where they sink.
+    fn hits(&self, world: &CollisionWorld, point: Vec2) -> bool {
+        if self.spec.floats {
+            world.blocked(point.x, point.y) || !world.in_sea(point)
+        } else {
+            world.solid(point.x, point.y)
+        }
     }
 }
 
 /// Which way is out of the wall, judged by the free space around each contact.
-fn wall_normal(world: &CollisionWorld, contacts: &[Vec2], velocity: Vec2) -> Vec2 {
+fn wall_normal(hits: impl Fn(Vec2) -> bool, contacts: &[Vec2], velocity: Vec2) -> Vec2 {
     const PROBES: usize = 16;
     let back = -velocity.normalize_or(Vec2::X);
     let mut free = Vec2::ZERO;
@@ -796,7 +851,7 @@ fn wall_normal(world: &CollisionWorld, contacts: &[Vec2], velocity: Vec2) -> Vec
         for probe in 0..PROBES {
             let way = direction_vector(probe as f32 * 360.0 / PROBES as f32);
             let spot = *contact + way * 12.0;
-            if world.blocked(spot.x, spot.y) {
+            if hits(spot) {
                 along += Vec2::new(way.x * way.x - way.y * way.y, 2.0 * way.x * way.y);
             } else {
                 free += way;
@@ -875,10 +930,13 @@ pub(crate) fn dress_riders(
     mut gear: Query<(&RiderGear, &mut Visibility)>,
 ) {
     for (item, mut visibility) in &mut gear {
-        let player = vehicles.get(item.vehicle).is_ok_and(Vehicle::driven_by_player);
+        let vehicle = vehicles.get(item.vehicle).ok();
+        let player = vehicle.is_some_and(Vehicle::driven_by_player);
         let eric = player && progress.hero == Hero::Eric;
         let worn = if eric { progress.clothes[2] } else { 0 };
-        visibility.set_if_neq(if item.gear == worn {
+        // `object5581jetski` draws a hat, but never a helmet.
+        let bare = vehicle.is_some_and(|vehicle| vehicle.spec.floats) && item.gear == 0;
+        visibility.set_if_neq(if item.gear == worn && !bare {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -967,6 +1025,8 @@ pub fn spawn_vehicle(
         held: false,
         gun: Gun::default(),
         bump_pause: 0,
+        depth: 0.0,
+        float: Swim::default(),
         rider: spec
             .crew
             .map_or_else(|| PedKind::civilian(&mut rand::thread_rng()), PedKind::Law),
@@ -980,12 +1040,15 @@ pub fn spawn_vehicle(
         [vehicle.half.x * 1.3, vehicle.half.y * 1.3]
     };
     let entity = commands.spawn((vehicle, Stepped::new(root), root)).id();
-    commands.spawn((
-        Mesh3d(library.floor([-shadow[0], -shadow[1]], shadow)),
-        MeshMaterial3d(library.blended("s_spr_carshadow_0")),
-        Transform::from_xyz(0.0, 0.45, 0.0),
-        ChildOf(entity),
-    ));
+    // Nothing throws a shadow on the sea.
+    if !spec.floats {
+        commands.spawn((
+            Mesh3d(library.floor([-shadow[0], -shadow[1]], shadow)),
+            MeshMaterial3d(library.blended("s_spr_carshadow_0")),
+            Transform::from_xyz(0.0, 0.45, 0.0),
+            ChildOf(entity),
+        ));
+    }
 
     let turn = Transform::from_rotation(Quat::from_rotation_y(spec.model_rotation.to_radians()));
     let at = Transform::from_xyz(0.0, spec.body_height, 0.0);
@@ -1064,12 +1127,14 @@ pub fn spawn_vehicle(
             add(eric, &model, spec.scale, ride.body_offset, eric_body.clone());
             add(stranger, &model, spec.scale, ride.body_offset, stranger_body.clone());
         }
-        // Franky's hair leaves no room for hats, so he always wears a helmet.
+        // Franky's hair leaves no room for hats, so he wears a helmet on bikes.
         let sits = |part| format!("fk_{}_{part}", ride.franky);
         add(franky, &sits("body"), 1.0, [0.0; 3], franky_body);
         add(franky, &sits("legs"), 1.0, [0.0; 3], franky_legs);
         add(franky, &sits("shoes"), 1.0, [0.0; 3], franky_shoes);
-        add(franky, &sits("helmet"), 1.0, [0.0; 3], helmet.clone());
+        if !spec.floats {
+            add(franky, &sits("helmet"), 1.0, [0.0; 3], helmet.clone());
+        }
         let ([ahead, up], nose) = ride.head;
         let head = Transform::from_xyz(ahead * spec.scale, up * spec.scale, 0.0)
             .with_rotation(Quat::from_rotation_z(nose.to_radians()));
@@ -1184,7 +1249,8 @@ pub fn enter_and_leave(
             *visibility = Visibility::Inherited;
             return;
         };
-        if pressed || !crime.alive() {
+        // Nobody gets out of a car as the sea closes over it.
+        if (pressed || !crime.alive()) && !vehicle.sinking() {
             let Some(spot) = way_out(&vehicle, &collision) else {
                 return;
             };
@@ -1202,7 +1268,7 @@ pub fn enter_and_leave(
     let here = player.position();
     let within_reach = vehicles
         .iter()
-        .filter(|(_, vehicle)| vehicle.covers(here, REACH) && !vehicle.locked)
+        .filter(|(_, vehicle)| vehicle.covers(here, REACH) && !vehicle.locked && !vehicle.sinking())
         .min_by(|a, b| {
             let distance = |vehicle: &Vehicle| vehicle.position.distance(here);
             distance(a.1).total_cmp(&distance(b.1))
@@ -1317,7 +1383,7 @@ pub fn way_out(vehicle: &Vehicle, collision: &CollisionWorld) -> Option<Vec2> {
     [left * side, -left * side, -ahead * end, ahead * end]
         .into_iter()
         .map(|offset| vehicle.position + offset)
-        .find(|spot| !blocked_at(collision, spot.x, spot.y, 7.0))
+        .find(|spot| !solid_at(collision, spot.x, spot.y, 7.0))
 }
 
 /// Holding the down arrow at speed lifts the front wheel of a bike.
@@ -1364,7 +1430,7 @@ pub fn move_vehicles(
             let distance = vehicle.position.distance(listener);
             audio.play_at(sound, distance);
             audio.play_at(Sfx::SmallHit, distance);
-            if vehicle.spec.ride.is_some() && vehicle.driven_by_player() && !spilled {
+            if vehicle.spec.can_wheelie() && vehicle.driven_by_player() && !spilled {
                 audio.play(Sfx::BikeCrash);
             }
             let nose = direction_vector(vehicle.motion.heading) * vehicle.half.x;
@@ -1381,7 +1447,8 @@ pub fn move_vehicles(
         vehicle.bump_pause = vehicle.bump_pause.saturating_sub(1);
         let old_heading = vehicle.motion.heading;
         let handling = vehicle.spec.handling;
-        if vehicle.held {
+        // Whatever goes down in the sea goes nowhere else.
+        if vehicle.held || vehicle.sinking() {
             vehicle.motion.velocity = Vec2::ZERO;
             vehicle.motion.rotation = 0.0;
             continue;
@@ -1498,6 +1565,92 @@ pub fn move_vehicles(
     if driving.active.is_none() {
         driving.speed = 0.0;
         driving.skid = 0.0;
+    }
+}
+
+/// The jet ski floats here, `object5580jetski` of the town's room.
+pub const MOORING: Vec2 = Vec2::new(784.0, 6816.0);
+/// Left this far from its mooring, out of the player's sight, it comes back.
+const ADRIFT: f32 = 1500.0;
+/// `z -= 3` a step in the sea.
+const SINKING: f32 = 3.0;
+
+/// A car that drives into the sea stops and goes down, as `object16must` and
+/// `object21must` do when they touch `sea_par`. Whoever drove it comes up
+/// swimming ahead of it. Jet skis only bob on the waves.
+#[allow(clippy::too_many_arguments)]
+pub fn sink_vehicles(
+    mut commands: Commands,
+    collision: Res<CollisionWorld>,
+    audio: Res<GameAudio>,
+    mut driving: ResMut<DrivingState>,
+    mut player: ResMut<PlayerState>,
+    mut camera: ResMut<CameraRig>,
+    mut splashes: MessageWriter<Splash>,
+    mut vehicles: Query<(Entity, &mut Vehicle)>,
+    mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
+) {
+    let mut rng = rand::thread_rng();
+    for (entity, mut vehicle) in &mut vehicles {
+        if vehicle.spec.floats {
+            vehicle.float.float(&mut rng);
+            continue;
+        }
+        let with_player = driving.active == Some(entity);
+        let Some(gone) = vehicle.go_down(&collision, with_player) else {
+            continue;
+        };
+        for _ in 0..3 {
+            let off = Vec2::new(rng.gen_range(-20.0..20.0), rng.gen_range(-20.0..20.0));
+            splashes.write(Splash(vehicle.position + off));
+        }
+        if !gone {
+            continue;
+        }
+        audio.play_at(Sfx::HitWater, vehicle.position.distance(player.position()));
+        if with_player {
+            let heading = vehicle.motion.heading;
+            let ahead = vehicle.position + direction_vector(heading) * 60.0;
+            let open = collision.in_sea(ahead) && !solid_at(&collision, ahead.x, ahead.y, 5.0);
+            player.dive(if open { ahead } else { vehicle.position }, heading);
+            if let Ok((mut stepped, mut visibility)) = body.single_mut() {
+                stepped.jump(player.root());
+                *visibility = Visibility::Inherited;
+            }
+            camera.yaw = heading;
+            driving.active = None;
+            driving.active_name = None;
+        }
+        commands.entity(entity).despawn();
+    }
+}
+
+/// The jet ski goes back to its mooring when it has been left far away, and a
+/// new one floats there after it has burnt, once the player is far off.
+pub fn moor_jet_ski(
+    mut commands: Commands,
+    mut library: Library,
+    cache: Res<ModelCache>,
+    player: Res<PlayerState>,
+    mut vehicles: Query<(&mut Vehicle, &mut Stepped)>,
+) {
+    let away = |at: Vec2| at.distance(player.position()) > ADRIFT;
+    let mut afloat = false;
+    for (mut vehicle, mut stepped) in &mut vehicles {
+        if !vehicle.spec.floats {
+            continue;
+        }
+        afloat = true;
+        let left = vehicle.driver == Driver::Nobody && vehicle.position.distance(MOORING) > ADRIFT;
+        if left && away(vehicle.position) && away(MOORING) {
+            vehicle.position = MOORING;
+            vehicle.motion = CarMotion::default();
+            stepped.jump(vehicle.root());
+        }
+    }
+    if !afloat && away(MOORING) {
+        let paint = rand::thread_rng().gen_range(0..JETSKI.paints);
+        spawn_vehicle(&mut commands, &mut library, &cache, &JETSKI, MOORING, 0.0, paint);
     }
 }
 
@@ -1714,7 +1867,7 @@ mod tests {
         // Everything above the neck of the standing player.
         let head: Vec<Vec3> = corners("body1").into_iter().filter(|at| at.z > 1.9).collect();
         assert!(head.len() > 50);
-        for spec in [&CROSSBIKE, &STREET_BIKE, &VESPA, &DELIVERY_VESPA] {
+        for spec in [&CROSSBIKE, &STREET_BIKE, &VESPA, &DELIVERY_VESPA, &JETSKI] {
             let ride = spec.ride.as_ref().unwrap();
             let rider: Vec<Vec3> = (0..4)
                 .flat_map(|piece| corners(&format!("{}_{piece}", ride.body)))
@@ -1754,6 +1907,8 @@ mod tests {
             gun: Gun::default(),
             bump_pause: 0,
             rider: PedKind::Man(0),
+            depth: 0.0,
+            float: Swim::default(),
         }
     }
 
@@ -1971,6 +2126,60 @@ mod tests {
         assert!(b.motion.velocity.x > 5.0 && a.motion.velocity.x < 5.0);
         assert!(b.position.x - a.position.x > 85.0);
         assert!(a.dent(impact) && !a.dent(impact), "one dent per crash");
+    }
+
+    const GAS: Controls = Controls {
+        throttle: true,
+        reverse: false,
+        handbrake: false,
+        steer: 0.0,
+    };
+
+    #[test]
+    fn cars_drive_into_the_sea_and_sink() {
+        let world = crate::world::town_collision();
+        // Down the beach south of the town, into the sea at y 9685.
+        let mut car = parked(&MUSTANG, Vec2::new(6000.0, 9450.0), 270.0);
+        let mut steps = 0;
+        while car.go_down(&world, true).is_none() {
+            let heading = car.motion.heading;
+            car.motion.step(&physics::CAR, GAS);
+            car.advance(&world, heading);
+            steps += 1;
+            assert!(steps < 200, "stuck at {}", car.position);
+        }
+        assert!(car.position.y > 9685.0 && car.motion.velocity == Vec2::ZERO);
+        // 3 a step: gone below -30 with the player in it, else below -20.
+        let mut traffic = parked(&MUSTANG, car.position, 270.0);
+        let goes = |car: &mut Vehicle, with_player| {
+            (1..40).find(|_| car.go_down(&world, with_player) == Some(true)).unwrap()
+        };
+        assert_eq!(goes(&mut car, true), 10);
+        assert_eq!(goes(&mut traffic, false), 7);
+        assert!(car.root().translation.y < -30.0);
+    }
+
+    #[test]
+    fn the_jet_ski_floats_and_keeps_to_the_sea() {
+        let world = crate::world::town_collision();
+        assert!(world.in_sea(MOORING));
+        let room = include_str!("../assets/room399.tsv");
+        assert!(room_objects(room).any(|(name, x, y)| name == "object5580jetski"
+            && Vec2::new(x, y) == MOORING));
+        // Full speed at the southern beach and along it.
+        for heading in [90.0, 60.0, 120.0] {
+            let mut ski = parked(&JETSKI, Vec2::new(6000.0, 9850.0), heading);
+            for _ in 0..300 {
+                let old = ski.motion.heading;
+                ski.motion.step(JETSKI.handling, GAS);
+                ski.advance(&world, old);
+                assert!(world.in_sea(ski.position), "{heading}: {}", ski.position);
+                assert_eq!(ski.go_down(&world, true), None, "it floats");
+            }
+            assert!(ski.position.y < 9800.0, "{heading}: it got going");
+        }
+        assert!(!JETSKI.can_wheelie() && JETSKI.spills_above(false).is_none());
+        assert!(VESPA.can_wheelie() && !MUSTANG.floats() && JETSKI.floats());
     }
 
     #[test]

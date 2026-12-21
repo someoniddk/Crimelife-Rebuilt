@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::Arc;
 
@@ -11,6 +11,8 @@ use crate::modelfmt::{
 };
 use crate::player::{FollowCamera, PlayerState};
 use crate::street::{posts, stands_alone, Post};
+use crate::textures::Tiles;
+use crate::water::{Sea, SEA_FRAMES, SURF_FRAMES};
 
 #[derive(Clone, Debug)]
 struct DrawRow {
@@ -26,6 +28,12 @@ struct DrawRow {
 #[derive(Resource, Default)]
 pub struct CollisionWorld {
     chunks: Vec<CollisionChunk>,
+    /// The shorelines: people on foot keep to the land, but not the player.
+    shores: Vec<CollisionChunk>,
+    /// Where the coast pieces have water, `sea_par` of the original.
+    seas: Vec<CollisionChunk>,
+    /// Tiles of the map that hold any piece; beyond them lies the open sea.
+    tiles: HashSet<(i32, i32)>,
     buildings: Vec<Building>,
     heights: HeightMap,
     rooms: Vec<RoomPlan>,
@@ -234,33 +242,69 @@ struct CollisionChunk {
     mask: Arc<[bool]>,
 }
 
+impl CollisionChunk {
+    /// Whether the mask is set at a point; `None` off the mask.
+    fn at(&self, x: f32, y: f32) -> Option<bool> {
+        // The original map pieces spawn their 256px collision sprite at
+        // `(piece.x - 576, piece.y - 576)` with a 4.5x scale.
+        let u = ((x - (self.x - COLLISION_TILE_HALF)) / COLLISION_TILE_SIZE
+            * COLLISION_MASK_SIZE as f32)
+            .floor() as i32;
+        let v = ((y - (self.y - COLLISION_TILE_HALF)) / COLLISION_TILE_SIZE
+            * COLLISION_MASK_SIZE as f32)
+            .floor() as i32;
+        let size = 0..COLLISION_MASK_SIZE as i32;
+        if !size.contains(&u) || !size.contains(&v) {
+            return None;
+        }
+        Some(self.mask[v as usize * COLLISION_MASK_SIZE + u as usize])
+    }
+}
+
+/// The map tile a point lies on.
+fn tile_of(x: f32, y: f32) -> (i32, i32) {
+    let corner = |first: f32, at: f32| ((at - first + COLLISION_TILE_HALF) / COLLISION_TILE_SIZE).floor() as i32;
+    (corner(FIRST_TILE.x, x), corner(FIRST_TILE.y, y))
+}
+
+/// Middle of the map piece in the north-west corner of Seaside City.
+const FIRST_TILE: Vec2 = Vec2::new(112.0, 64.0);
+
 impl CollisionWorld {
+    /// What stops people on foot: walls, and the shorelines.
     pub fn blocked(&self, x: f32, y: f32) -> bool {
+        self.solid(x, y) || self.on_shoreline(x, y)
+    }
+
+    fn on_shoreline(&self, x: f32, y: f32) -> bool {
+        x < INDOORS
+            && City::at(Vec2::new(x, y)) == City::Seaside
+            && self.shores.iter().any(|shore| shore.at(x, y) == Some(true))
+    }
+
+    /// Walls, which stop also the player, swimmers and cars.
+    pub fn solid(&self, x: f32, y: f32) -> bool {
         if x > INDOORS {
             return self.room_height(Vec2::new(x, y)) > 0.0;
         }
         if City::at(Vec2::new(x, y)) == City::Torina {
             return self.torina.as_ref().is_none_or(|plan| plan.blocked(Vec2::new(x, y)));
         }
-        for chunk in &self.chunks {
-            // The original map pieces spawn their 256px collision sprite at
-            // `(piece.x - 576, piece.y - 576)` with a 4.5x scale.
-            let u = ((x - (chunk.x - COLLISION_TILE_HALF)) / COLLISION_TILE_SIZE
-                * COLLISION_MASK_SIZE as f32)
-                .floor() as i32;
-            let v = ((y - (chunk.y - COLLISION_TILE_HALF)) / COLLISION_TILE_SIZE
-                * COLLISION_MASK_SIZE as f32)
-                .floor() as i32;
-            if !(0..COLLISION_MASK_SIZE as i32).contains(&u)
-                || !(0..COLLISION_MASK_SIZE as i32).contains(&v)
-            {
-                continue;
-            }
-            if chunk.mask[v as usize * COLLISION_MASK_SIZE + u as usize] {
-                return true;
-            }
+        self.chunks.iter().any(|chunk| chunk.at(x, y) == Some(true))
+            || self.buildings.iter().any(|building| building.blocks(x, y))
+    }
+
+    /// Water deep enough to swim in: where a coast piece shows the sea, and
+    /// all around the island beyond its tiles. Only Seaside City has any.
+    pub fn in_sea(&self, point: Vec2) -> bool {
+        if point.x > INDOORS || City::at(point) != City::Seaside || self.tiles.is_empty() {
+            return false;
         }
-        self.buildings.iter().any(|building| building.blocks(x, y))
+        let mut coast = self.seas.iter().filter_map(|sea| sea.at(point.x, point.y));
+        match coast.next() {
+            Some(water) => water,
+            None => !self.tiles.contains(&tile_of(point.x, point.y)),
+        }
     }
 }
 
@@ -386,8 +430,6 @@ pub(crate) fn move_garage_doors(
     }
 }
 
-#[derive(Resource)]
-pub struct SeaTexture(pub Handle<Image>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkyLayer {
@@ -404,6 +446,7 @@ pub fn setup_world(
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut tiles: ResMut<Tiles>,
 ) {
     let mut draw_rows: HashMap<String, Vec<DrawRow>> = HashMap::new();
     let defs = include_str!("../assets/world_defs.tsv");
@@ -547,12 +590,29 @@ pub fn setup_world(
         &mut materials,
     );
 
-    // Sea plane.
-    let sea_handle = asset_server.load("textures/s_tex_sea_0.png");
+    // Sea plane, and the frames it and the surf go through. Both repeat along
+    // the coast and out to sea.
+    for frame in 0..SEA_FRAMES {
+        tiles.0.insert(format!("s_tex_sea_{frame}"));
+    }
+    for frame in 0..SURF_FRAMES {
+        tiles.0.insert(format!("s_tex_seaside_{frame}"));
+    }
+    let frames: Vec<Handle<Image>> = (0..SEA_FRAMES)
+        .map(|frame| asset_server.load(format!("textures/s_tex_sea_{frame}.png")))
+        .collect();
+    let surf: Vec<Handle<Image>> = (0..SURF_FRAMES)
+        .map(|frame| asset_server.load(format!("textures/s_tex_seaside_{frame}.png")))
+        .collect();
+    let surf_materials: Vec<_> = material_cache
+        .iter()
+        .filter(|(key, _)| key.starts_with("s_tex_seaside_"))
+        .map(|(_, material)| material.clone())
+        .collect();
     let sea_material = materials.add(StandardMaterial {
         // `draw_set_alpha(0.6)` in obj_SkySea lets the sky show through.
         base_color: Color::srgba(1.0, 1.0, 1.0, 0.6),
-        base_color_texture: Some(sea_handle.clone()),
+        base_color_texture: Some(frames[0].clone()),
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         cull_mode: None,
@@ -562,10 +622,16 @@ pub fn setup_world(
     let sea_mesh = meshes.add(make_sea_mesh());
     commands.spawn((
         Mesh3d(sea_mesh),
-        MeshMaterial3d(sea_material),
+        MeshMaterial3d(sea_material.clone()),
         Transform::default(),
     ));
-    commands.insert_resource(SeaTexture(sea_handle));
+    info!("surf materials: {}", surf_materials.len());
+    commands.insert_resource(Sea {
+        frames,
+        material: sea_material,
+        surf,
+        surf_materials,
+    });
 
     // Use the original game's sky texture on a camera-centered dome. This replaces the
     // flat blue clear-color wash while keeping the original horizon and cloud art.
@@ -604,6 +670,25 @@ pub fn setup_world(
 pub(crate) fn town_collision() -> CollisionWorld {
     load_collision(include_str!("../assets/room399.tsv"))
 }
+
+/// Each coast piece makes a shoreline (`prtseaout*`, a child of `seaout_par`)
+/// and a stretch of sea (a child of `sea_par`), as `ext_models_loader` names
+/// their pictures.
+const COAST: [(&str, &str, &str); 13] = [
+    ("map_prt_03", "s1", "mapcolseaside1"),
+    ("map_prt_03a", "s5", "mapcolseaside5"),
+    ("map_prt_03b", "s6", "mapcolseaside6"),
+    ("map_prt_03bfix", "s6fix", "mapcolseaside6fix"),
+    ("map_prt_03c", "s7", "mapcolseaside7"),
+    ("map_prt_03d", "s8", "mapcolseaside8"),
+    ("map_prt_03dfix", "s8fix", "mapcolseaside8fix"),
+    ("map_prt_03e", "s2", "mapcolseaside2"),
+    ("map_prt_03efix", "s2fix", "mapcolseaside2fix"),
+    ("map_prt_03f", "s3", "mapcolseaside3"),
+    ("map_prt_03g", "s4", "mapcolseaside4"),
+    ("map_prt_03gfix", "s4fix", "mapcolseaside4fix"),
+    ("object7208", "s7fix", "mapcolseaside7fix"),
+];
 
 /// Everything in town that stops people and cars.
 fn load_collision(room: &str) -> CollisionWorld {
@@ -657,22 +742,41 @@ fn load_collision(room: &str) -> CollisionWorld {
     }
     // object7193's collision object is not named like the others.
     collision_defs.insert("object7193".to_string(), "mp28col1".to_string());
-    let mut chunks = Vec::new();
+    let (mut chunks, mut shores, mut seas) = (Vec::new(), Vec::new(), Vec::new());
+    let mut tiles = HashSet::new();
     for (name, x, y) in room_objects(room) {
-        let Some(gif) = collision_defs.get(name) else {
-            continue;
-        };
-        match masks.get(gif) {
-            Some(mask) => chunks.push(CollisionChunk {
+        let on_grid = (x - FIRST_TILE.x).rem_euclid(COLLISION_TILE_SIZE) == 0.0
+            && (y - FIRST_TILE.y).rem_euclid(COLLISION_TILE_SIZE) == 0.0;
+        let piece = name.starts_with("map_prt_") || ["object7193", "object7208"].contains(&name);
+        if on_grid && piece {
+            tiles.insert(tile_of(x, y));
+        }
+        let add = |list: &mut Vec<CollisionChunk>, gif: &str| match masks.get(gif) {
+            Some(mask) => list.push(CollisionChunk {
                 x,
                 y,
                 mask: mask.clone(),
             }),
             None => warn!("map piece at ({x:.0}, {y:.0}) references missing mask {gif}"),
+        };
+        if let Some((_, shore, sea)) = COAST.iter().find(|coast| coast.0 == name) {
+            add(&mut shores, shore);
+            add(&mut seas, sea);
+            // `map_col_03`: the rocks on the southern beach.
+            if name == "map_prt_03" {
+                add(&mut chunks, "mp3col");
+            }
+            continue;
+        }
+        if let Some(gif) = collision_defs.get(name) {
+            add(&mut chunks, gif);
         }
     }
     CollisionWorld {
         chunks,
+        shores,
+        seas,
+        tiles,
         buildings: load_buildings(room),
         posts: posts(room),
         ..default()
@@ -835,35 +939,12 @@ fn make_sea_mesh() -> Mesh {
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_UV_0,
-        vec![[0.0, 0.0], [40.0, 0.0], [40.0, 40.0], [0.0, 40.0]],
-    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, {
+        // `obj_SkySea` repeats its picture 50 times over 12000.
+        let repeats = size / 240.0;
+        vec![[0.0, 0.0], [repeats, 0.0], [repeats, repeats], [0.0, repeats]]
+    })
     .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]))
-}
-
-/// Ensure the sea texture repeats rather than clamping at the edges.
-pub fn configure_sea_sampler(
-    sea: Res<SeaTexture>,
-    mut images: ResMut<Assets<Image>>,
-    mut done: Local<bool>,
-) {
-    if *done {
-        return;
-    }
-    let Some(mut image) = images.get_mut(&sea.0) else {
-        return;
-    };
-    use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        address_mode_u: ImageAddressMode::Repeat,
-        address_mode_v: ImageAddressMode::Repeat,
-        address_mode_w: ImageAddressMode::Repeat,
-        mag_filter: bevy::image::ImageFilterMode::Nearest,
-        min_filter: bevy::image::ImageFilterMode::Nearest,
-        ..default()
-    });
-    *done = true;
 }
 
 #[cfg(test)]
@@ -889,6 +970,42 @@ mod tests {
                 assert!(found, "{shop} at {x}, {y} has its back to the entrance");
             }
         }
+    }
+
+    #[test]
+    fn the_sea_lies_beyond_the_beaches() {
+        let world = town_collision();
+        // The jet ski's mooring, the southern sea and the open sea to the east.
+        for at in [Vec2::new(784.0, 6816.0), Vec2::new(6000.0, 9800.0), Vec2::new(11900.0, 3000.0)] {
+            assert!(world.in_sea(at), "{at} is water");
+        }
+        let spawn = Vec2::new(crate::player::SPAWN_X, crate::player::SPAWN_Y);
+        for at in [spawn, Vec2::new(6000.0, 9000.0), Vec2::new(4816.0, 4736.0)] {
+            assert!(!world.in_sea(at), "{at} is land");
+        }
+        // Only people on foot are kept off the water by the shoreline.
+        let shore = (9000..9856)
+            .map(|y| Vec2::new(6000.0, y as f32))
+            .find(|at| world.blocked(at.x, at.y))
+            .expect("a shoreline south of the town");
+        assert!(!world.solid(shore.x, shore.y));
+        assert!(!world.in_sea(shore - Vec2::Y * 12.0), "{shore}");
+        assert!(world.in_sea(shore + Vec2::Y * 24.0), "{shore}");
+        // Neither Torina City nor the rooms indoors have any water.
+        assert!(!world.in_sea(crate::cities::TORINA_CORNER + Vec2::splat(100.0)));
+        assert!(!world.in_sea(Vec2::new(INDOORS + 500.0, 500.0)));
+    }
+
+    #[test]
+    fn beach_rocks_are_solid() {
+        let world = town_collision();
+        let (x, y) = (5872.0, 9280.0);
+        let rocks = (0..256)
+            .flat_map(|u| (0..210).map(move |v| (u, v)))
+            .map(|(u, v)| Vec2::new(x - 576.0 + u as f32 * 4.5, y - 576.0 + v as f32 * 4.5))
+            .filter(|at| world.solid(at.x, at.y))
+            .count();
+        assert!(rocks > 100, "{rocks} solid spots on the beach");
     }
 
     #[test]

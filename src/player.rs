@@ -20,8 +20,8 @@ use crate::pad::Pad;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::progress::Progress;
 use crate::rig::{
-    figure_at, spawn_look, Pose, Sockets, LEAN, LEFT_SHIN, LEFT_THIGH, PLAYER_RUN, PLAYER_WALK,
-    RIGHT_SHIN, RIGHT_THIGH,
+    approach, figure_at, spawn_look, Pose, Sockets, LEAN, LEFT_ARM, LEFT_FOREARM, LEFT_SHIN,
+    LEFT_THIGH, PLAYER_RUN, PLAYER_WALK, RIGHT_ARM, RIGHT_FOREARM, RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::settings::Settings;
 use crate::steps::{Presses, Stepped};
@@ -47,6 +47,16 @@ const LYING_STEPS: u32 = 30;
 const RISING_STEPS: u32 = 8;
 /// Highest point of the flight above the ground.
 const FLIGHT_HEIGHT: f32 = 20.0;
+
+/// `objplswiming`: as fast as walking, or 5.5 while running.
+const SWIM_SPEED: f32 = 3.0;
+const SWIM_RUN_SPEED: f32 = 5.5;
+/// The swimmer is drawn this far down, `z = -25`.
+pub const SWIM_DEPTH: f32 = -25.0;
+/// The camera follows a swimmer as if they were this high.
+const SWIM_WATCH: f32 = -14.0;
+/// `swimz` turns round at this height above or below.
+const BOBBING: f32 = 2.0;
 
 /// Degrees the view turns per pixel of mouse movement.
 const MOUSE_TURN: f32 = 1.0 / 12.0;
@@ -79,6 +89,33 @@ pub struct PlayerState {
     tumble: Option<(Vec2, Vec2, u32)>,
     /// Kept where the game wants them, out of sight, as while bowling.
     held: bool,
+    /// In the sea.
+    swim: Option<Swim>,
+}
+
+/// How the swimmer floats and strokes.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Swim {
+    /// `swimz`, up and down on the waves.
+    pub bob: f32,
+    /// `chngswimz`: going down.
+    sinking: bool,
+    /// `rot5`, from which both upper arms are drawn.
+    stroke: f32,
+}
+
+impl Swim {
+    /// `swimz` drifts by up to 0.4 a step and turns round at 2 above or below.
+    pub fn float(&mut self, rng: &mut impl rand::Rng) {
+        let drift = rng.gen_range(0.0..0.4);
+        self.bob += if self.sinking { -drift } else { drift };
+        if self.bob < -BOBBING {
+            self.sinking = false;
+        }
+        if self.bob > BOBBING {
+            self.sinking = true;
+        }
+    }
 }
 
 impl Default for PlayerState {
@@ -97,6 +134,7 @@ impl Default for PlayerState {
             driving: false,
             tumble: None,
             held: false,
+            swim: None,
         }
     }
 }
@@ -149,6 +187,17 @@ impl PlayerState {
         std::mem::take(&mut self.held)
     }
 
+    /// Come up in the sea, as out of a sinking car.
+    pub fn dive(&mut self, position: Vec2, direction: f32) {
+        self.place(position, direction);
+        self.swim = Some(Swim::default());
+        self.z = SWIM_DEPTH;
+    }
+
+    pub fn swimming(&self) -> bool {
+        self.swim.is_some()
+    }
+
     /// On the way down or lying after a fall; nothing can be done meanwhile.
     pub fn down(&self) -> bool {
         self.tumble.is_some()
@@ -179,6 +228,10 @@ pub struct Head;
 
 #[derive(Component)]
 pub struct FollowCamera;
+
+/// The shadow under the player's feet.
+#[derive(Component)]
+pub struct PlayerShadow;
 
 /// Entities that weapons attach to.
 #[derive(Resource)]
@@ -285,6 +338,7 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         ));
     }
     commands.spawn((
+        PlayerShadow,
         Mesh3d(library.floor([-12.0; 2], [12.0; 2])),
         MeshMaterial3d(library.blended("b_pl_shadow")),
         Transform::from_xyz(0.0, 0.42, 0.0),
@@ -475,6 +529,8 @@ pub fn walk(
         return;
     }
     if !crime.alive() {
+        // Whoever dies in the sea floats on it.
+        state.swim = None;
         state.z = 0.0;
         state.vel = Vec2::ZERO;
         fall_dead(&mut pose, state.dying_steps);
@@ -498,15 +554,26 @@ pub fn walk(
         (input, 1.0)
     };
     let running = doing.pressed(Action::Run) && !weapons.aiming();
-    let top = if running { RUN_SPEED } else { WALK_SPEED * pace };
-    state.vel += input;
-    state.vel *= if input == Vec2::ZERO { 0.8 } else { 0.97 };
-    state.vel = state.vel.clamp_length_max(top);
-    if state.vel.length() < 0.05 {
-        state.vel = Vec2::ZERO;
+    let swimming = state.swimming();
+    if swimming {
+        // Each key adds 1 to the motion, and letting go of them stops it.
+        let top = if running { SWIM_RUN_SPEED } else { SWIM_SPEED * pace };
+        state.vel = if input == Vec2::ZERO {
+            Vec2::ZERO
+        } else {
+            (state.vel + input).clamp_length_max(top)
+        };
+    } else {
+        let top = if running { RUN_SPEED } else { WALK_SPEED * pace };
+        state.vel += input;
+        state.vel *= if input == Vec2::ZERO { 0.8 } else { 0.97 };
+        state.vel = state.vel.clamp_length_max(top);
+        if state.vel.length() < 0.05 {
+            state.vel = Vec2::ZERO;
+        }
     }
 
-    if jump && state.on_ground {
+    if jump && state.on_ground && !swimming {
         state.vertical_vel = JUMP_SPEED;
         state.on_ground = false;
     }
@@ -526,10 +593,11 @@ pub fn walk(
         state.dir = vector_direction(state.vel);
     }
 
+    // Only the player may cross the shorelines, into the sea and out again.
     let here = state.position();
-    let stuck = blocked_at(&collision, here.x, here.y, WIDTH);
+    let stuck = solid_at(&collision, here.x, here.y, WIDTH);
     let free = |to: Vec2| {
-        (stuck || !blocked_at(&collision, to.x, to.y, WIDTH))
+        (stuck || !solid_at(&collision, to.x, to.y, WIDTH))
             && !vehicles
                 .iter()
                 .any(|vehicle| vehicle.covers(to, WIDTH) && !vehicle.covers(here, WIDTH))
@@ -551,8 +619,9 @@ pub fn walk(
     if free(aside) {
         to = aside;
     }
-    // `global.playersteps`
+    // `global.playersteps`, which only counts on land.
     progress.walked += match state.vel.length() {
+        _ if swimming => 0.0,
         speed if running && speed > 5.0 => 0.4,
         speed if speed > 0.5 => 0.2,
         _ => 0.0,
@@ -577,13 +646,52 @@ pub fn walk(
         let offset = here - vehicle.position;
         let outwards = if offset.dot(side) < 0.0 { -side } else { side };
         let to = here + outwards * 4.0 + vehicle.motion.velocity * 0.5;
-        if !blocked_at(&collision, to.x, to.y, WIDTH) {
+        if !solid_at(&collision, to.x, to.y, WIDTH) {
             (state.x, state.y) = to.into();
         }
     }
 
-    move_limbs(&state, &mut pose, running);
+    // `sea_par` makes a swimmer of the player, the beach a walker again.
+    let wet = collision.in_sea(state.position());
+    if swimming && !wet {
+        state.swim = None;
+        state.z = 0.0;
+    } else if !swimming && wet && state.on_ground {
+        state.swim = Some(Swim::default());
+    }
+    if state.swimming() {
+        swim_limbs(&mut state, &mut pose, running);
+    } else {
+        move_limbs(&state, &mut pose, running);
+    }
     stepped.set(state.root());
+}
+
+/// `objplswiming`: the walk of the legs, both arms stroking together, the body
+/// bent forwards and bobbing on the waves.
+fn swim_limbs(state: &mut PlayerState, pose: &mut Pose, running: bool) {
+    let speed = state.vel.length();
+    if speed > 0.0 && running {
+        pose.stride(&PLAYER_RUN, speed / 17.0, -speed);
+    } else if speed > 0.0 {
+        pose.stride(&PLAYER_WALK, speed / 10.0, -speed);
+    } else {
+        pose.stand();
+    }
+    let goal = pose.goal[RIGHT_ARM];
+    let max_change = pose.max_change;
+    pose.step();
+    let Some(swim) = state.swim.as_mut() else { return };
+    swim.stroke = approach(swim.stroke, goal, max_change);
+    swim.float(&mut rand::thread_rng());
+    state.z = SWIM_DEPTH + swim.bob;
+    let arm = 20.0 + swim.stroke * 2.0;
+    pose.rot[RIGHT_ARM] = arm;
+    pose.rot[LEFT_ARM] = arm;
+    pose.rot[LEFT_FOREARM] = pose.rot[RIGHT_FOREARM];
+    pose.rot[LEAN] = -10.0;
+    pose.forearm_roll = 0.0;
+    pose.leg_spread = 0.0;
 }
 
 /// One step of a fall off a bike.
@@ -662,18 +770,30 @@ fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool) {
 }
 
 pub(crate) fn blocked_at(collision: &CollisionWorld, x: f32, y: f32, radius: f32) -> bool {
+    around(collision, x, y, radius, |x, y| collision.blocked(x, y))
+}
+
+/// The same for the player, who is not kept off the water by the shoreline.
+pub(crate) fn solid_at(collision: &CollisionWorld, x: f32, y: f32, radius: f32) -> bool {
+    around(collision, x, y, radius, |x, y| collision.solid(x, y))
+}
+
+fn around(
+    collision: &CollisionWorld,
+    x: f32,
+    y: f32,
+    radius: f32,
+    wall: impl Fn(f32, f32) -> bool,
+) -> bool {
     let at = Vec2::new(x, y);
     let mut standing = collision.posts.iter().filter(|post| post.standing);
-    if collision.blocked(x, y) || standing.any(|post| post.at.distance(at) < post.radius + radius) {
+    if wall(x, y) || standing.any(|post| post.at.distance(at) < post.radius + radius) {
         return true;
     }
-    for i in 0..8 {
+    (0..8).any(|i| {
         let a = i as f32 / 8.0 * PI * 2.0;
-        if collision.blocked(x + a.cos() * radius, y + a.sin() * radius) {
-            return true;
-        }
-    }
-    false
+        wall(x + a.cos() * radius, y + a.sin() * radius)
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -718,7 +838,8 @@ pub fn camera_follow(
         view += 10.0 * (driving.speed / 15.0).min(1.0);
     } else if let Ok(player) = player.single() {
         let at = player.translation;
-        let at = Vec3::new(at.x, at.z, at.y);
+        // A swimmer is watched from a little above the water.
+        let at = Vec3::new(at.x, at.z, at.y.max(SWIM_WATCH));
         // Come closer rather than look at the player through a wall or a car.
         const PIECES: i32 = 16;
         let before = rig.distance.max(0.0);
@@ -836,6 +957,103 @@ mod tests {
             here += shoved_by(&people[..1], here);
         }
         assert!(nearest(here) > BODIES - 0.2);
+    }
+
+    /// The player alone in Seaside City, walking where the camera looks.
+    fn walker(at: Vec2, yaw: f32) -> App {
+        let mut app = App::new();
+        let mut state = PlayerState::default();
+        state.place(at, yaw);
+        app.insert_resource(state)
+            .insert_resource(CameraRig { yaw, ..default() })
+            .insert_resource(crate::world::town_collision())
+            .init_resource::<Doing>()
+            .init_resource::<Pad>()
+            .init_resource::<Presses>()
+            .init_resource::<Crime>()
+            .init_resource::<DrivingState>()
+            .init_resource::<WeaponState>()
+            .init_resource::<Grapple>()
+            .init_resource::<Progress>()
+            .add_systems(Update, walk);
+        let root = state_root(&app);
+        app.world_mut().spawn((Player, Pose::default(), Stepped::new(root), root));
+        app
+    }
+
+    fn state_root(app: &App) -> Transform {
+        app.world().resource::<PlayerState>().root()
+    }
+
+    fn steps(app: &mut App, count: usize) -> &PlayerState {
+        for _ in 0..count {
+            app.update();
+        }
+        app.world().resource::<PlayerState>()
+    }
+
+    #[test]
+    fn walking_into_the_sea_starts_a_swim() {
+        // South of the town the beach runs down to the sea at y 9685.
+        let mut app = walker(Vec2::new(6000.0, 9600.0), 270.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        let state = steps(&mut app, 50);
+        assert!(state.swimming() && state.y > 9700.0, "{}", state.y);
+        assert!((SWIM_DEPTH - BOBBING - 0.4..SWIM_DEPTH + BOBBING + 0.4).contains(&state.z));
+        // Back to the beach, and on foot again.
+        app.world_mut().resource_mut::<CameraRig>().yaw = 90.0;
+        let state = steps(&mut app, 50);
+        assert!(!state.swimming() && state.z == 0.0 && state.y < 9685.0, "{}", state.y);
+    }
+
+    #[test]
+    fn a_swimmer_is_as_fast_as_the_original() {
+        let mut app = walker(Vec2::new(6000.0, 9800.0), 180.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        assert!(steps(&mut app, 1).swimming());
+        assert!((steps(&mut app, 5).vel.length() - SWIM_SPEED).abs() < 0.001);
+        app.world_mut().resource_mut::<Doing>().press(Action::Run);
+        assert!((steps(&mut app, 5).vel.length() - SWIM_RUN_SPEED).abs() < 0.001);
+        let mut doing = app.world_mut().resource_mut::<Doing>();
+        doing.release(Action::Forward);
+        doing.release(Action::Run);
+        let state = steps(&mut app, 1);
+        assert!(state.vel == Vec2::ZERO && state.swimming());
+        // No jumping out of the water.
+        app.world_mut().resource_mut::<Presses>().jump = true;
+        assert!(steps(&mut app, 3).z < SWIM_DEPTH + BOBBING + 0.4);
+    }
+
+    #[test]
+    fn a_swimmer_strokes_with_both_arms() {
+        let mut app = walker(Vec2::new(6000.0, 9800.0), 180.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        let (mut lowest, mut highest) = (f32::MAX, f32::MIN);
+        for _ in 0..90 {
+            app.update();
+            let mut poses = app.world_mut().query::<&Pose>();
+            let pose = poses.single(app.world()).unwrap();
+            assert_eq!(pose.rot[RIGHT_ARM], pose.rot[LEFT_ARM]);
+            assert_eq!(pose.rot[RIGHT_FOREARM], pose.rot[LEFT_FOREARM]);
+            assert_eq!(pose.rot[LEAN], -10.0);
+            lowest = lowest.min(pose.rot[RIGHT_ARM]);
+            highest = highest.max(pose.rot[RIGHT_ARM]);
+        }
+        // `20 + rot5 * 2`, with `rot5` swinging by 25 either way.
+        assert!(lowest < -20.0 && highest > 60.0, "{lowest} to {highest}");
+    }
+
+    #[test]
+    fn the_swimmer_bobs_within_two() {
+        let mut swim = Swim::default();
+        let mut rng = rand::thread_rng();
+        let (mut lowest, mut highest) = (0.0f32, 0.0f32);
+        for _ in 0..2000 {
+            swim.float(&mut rng);
+            lowest = lowest.min(swim.bob);
+            highest = highest.max(swim.bob);
+        }
+        assert!(lowest < -1.9 && lowest >= -2.4 && highest > 1.9 && highest <= 2.4);
     }
 
     #[test]

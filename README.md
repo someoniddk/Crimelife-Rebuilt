@@ -64,6 +64,11 @@ original game's own code. Where the two disagree, the original wins.
 - **Crimelife 2's pick-ups** in Torina City: three health packs, which heal you
   if you are hurt, and stars, which take one star of your wanted level away. Two
   places put a new star out again and again; you can take them in a car too
+- **The sea of Seaside City**, as in Crimelife 3: walk into it and you swim
+  (`Shift` swims faster, guns stay put away). The jet ski floats off the west
+  beach; swim or walk up to it and press `E`. A car or bike driven into the
+  sea sinks and is lost, and you come up swimming. The waves and the surf on
+  the beaches move again
 - **The cinema shows your videos**: walk into the marker in front of the
   screen in Torina City's cinema. Pick one of your own videos or paste a link
   (see [The cinema](#the-cinema))
