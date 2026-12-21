@@ -722,7 +722,7 @@ pub fn use_menu(
                 }
             }
         }
-    } else if keys.just_pressed(KeyCode::Escape) && !dialogs.map && crime.alive() {
+    } else if keys.just_pressed(KeyCode::Escape) && !dialogs.map && !dialogs.typing() && crime.alive() {
         menu.open(Page::Pause);
         audio.play(Sfx::MenuPick);
     }

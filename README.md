@@ -64,6 +64,9 @@ original game's own code. Where the two disagree, the original wins.
 - **Crimelife 2's pick-ups** in Torina City: three health packs, which heal you
   if you are hurt, and stars, which take one star of your wanted level away. Two
   places put a new star out again and again; you can take them in a car too
+- **The cinema shows your videos**: walk into the marker in front of the
+  screen in Torina City's cinema. Pick one of your own videos or paste a link
+  (see [The cinema](#the-cinema))
 - **Weapon-Nation's dealer**: step up to his counter and he lists everything
   he sells, with what he says about each
 - **Crimelife 2's flamethrower**: the dealer sells it for $3000 with 300
@@ -189,6 +192,24 @@ own, and both mixed.
   folder, import it again.
 - Opus sound in an `ogg` file and copy-protected files are not supported; the
   radio skips them.
+
+## The cinema
+
+In Torina City's cinema, walk into the marker in front of the screen:
+
+- **MY VIDEOS** lists the videos in your `~/Videos` folder and in a `videos`
+  folder next to the game (`mp4`, `mkv`, `webm`, `avi`, `mov` and more).
+- **PASTE A LINK** opens a box. Press **CTRL+V** to paste a YouTube link (or a
+  link to a video file), or type it, then press **ENTER**. **ESC** goes back.
+
+The lights go down and the video plays on the screen with its sound, at the
+music volume. **ENTER** pauses, **F** stops; leaving the hall stops it too, and
+the pause menu pauses it.
+
+The game needs the `ffmpeg` program for videos and `yt-dlp` for links. A link
+is downloaded first, at 480p at most, into `~/.local/share/crimelife3/videos`.
+The file is deleted when the video ends or you stop it, and when the game
+starts again after a crash. That folder never holds more than 10 videos.
 
 ## Saves
 

@@ -1,6 +1,8 @@
 //! Conversations, yes-or-no questions and menus. The game stands still while
 //! one of them is open, as it does behind the original's message boxes.
 
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::ButtonState;
 use bevy::prelude::*;
 use std::collections::VecDeque;
 
@@ -40,7 +42,18 @@ pub enum MenuKind {
     Wardrobe,
     /// What the dealer of Weapon-Nation sells.
     GunShop,
+    /// What the screen of the cinema can show.
+    Cinema,
+    /// The player's own videos.
+    Videos,
+    /// A box to type or paste a link into: see `Dialogs::entry`.
+    Link,
 }
+
+/// The longest link the box takes.
+const LONGEST_ENTRY: usize = 2000;
+/// How much of the link the box shows, from its end.
+const SHOWN_ENTRY: usize = 44;
 
 #[derive(Clone, Default)]
 pub struct Row {
@@ -80,6 +93,8 @@ pub struct Dialogs {
     pub map: bool,
     /// The main menu covers everything; see `menu.rs`.
     main_menu: bool,
+    /// What has been typed into a `MenuKind::Link` box.
+    pub entry: String,
 }
 
 impl Dialogs {
@@ -122,6 +137,12 @@ impl Dialogs {
         Some(self.choices.remove(index).1)
     }
 
+    /// Keys are letters now, and Escape closes the box instead of opening the
+    /// main menu.
+    pub fn typing(&self) -> bool {
+        self.showing(MenuKind::Link)
+    }
+
     pub fn busy(&self) -> bool {
         !self.pages.is_empty() || self.menu.is_some() || self.map || self.main_menu
     }
@@ -149,6 +170,74 @@ impl Dialogs {
     }
 }
 
+/// What a key did to the text of a link box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Typed {
+    Nothing,
+    Changed,
+    Done,
+    Leave,
+}
+
+/// One key pressed in a link box. `paste` is asked only for CTRL+V.
+fn edit_entry(
+    entry: &mut String,
+    key: &Key,
+    text: Option<&str>,
+    ctrl: bool,
+    paste: impl FnOnce() -> Option<String>,
+) -> Typed {
+    let before = entry.clone();
+    let letter = |wanted: &str| matches!(key, Key::Character(c) if c.eq_ignore_ascii_case(wanted));
+    match key {
+        Key::Enter => return Typed::Done,
+        Key::Escape => return Typed::Leave,
+        Key::Backspace if ctrl => entry.clear(),
+        Key::Backspace => {
+            entry.pop();
+        }
+        Key::Delete => entry.clear(),
+        _ if ctrl && letter("v") => {
+            // A link copied from a page may end in a line break.
+            let pasted: String = paste().unwrap_or_default().chars().filter(|c| !c.is_control()).collect();
+            entry.push_str(pasted.trim());
+        }
+        _ if ctrl => {}
+        _ => entry.extend(text.unwrap_or_default().chars().filter(|c| !c.is_control())),
+    }
+    if entry.chars().count() > LONGEST_ENTRY {
+        *entry = entry.chars().take(LONGEST_ENTRY).collect();
+    }
+    if *entry == before { Typed::Nothing } else { Typed::Changed }
+}
+
+/// The text of a link box: its end, with a cursor.
+fn shown_entry(entry: &str) -> String {
+    let count = entry.chars().count();
+    let tail: String = entry.chars().skip(count.saturating_sub(SHOWN_ENTRY)).collect();
+    let more = if count > SHOWN_ENTRY { "..." } else { "" };
+    format!("{more}{tail}_")
+}
+
+/// What the system's clipboard holds: Wayland's, then X's.
+pub fn clipboard() -> Option<String> {
+    let tries: [&[&str]; 3] = [
+        &["wl-paste", "--no-newline"],
+        &["xclip", "-selection", "clipboard", "-o"],
+        &["xsel", "--clipboard", "--output"],
+    ];
+    tries.iter().find_map(|command| {
+        let out = std::process::Command::new(command[0])
+            .args(&command[1..])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.success() && !text.trim().is_empty()).then_some(text)
+    })
+}
+
 /// Run condition for everything that stands still behind a dialog.
 pub fn playing(dialogs: Res<Dialogs>) -> bool {
     !dialogs.busy()
@@ -162,8 +251,10 @@ pub fn read_keys(
     mut presses: ResMut<Presses>,
     audio: Res<GameAudio>,
     mut dialogs: ResMut<Dialogs>,
+    mut typed: MessageReader<KeyboardInput>,
 ) {
     if !dialogs.busy() {
+        typed.clear();
         return;
     }
     *presses = Presses::default();
@@ -183,7 +274,44 @@ pub fn read_keys(
 
     let message = matches!(dialogs.pages.front(), Some(Page::Message(_)));
     let mut heard = None;
-    if message && (on || clicked) {
+    let typing = dialogs.pages.is_empty() && dialogs.typing();
+    let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let mut done = Typed::Nothing;
+    for press in typed.read() {
+        if !typing || press.state != ButtonState::Pressed || done != Typed::Nothing && done != Typed::Changed {
+            continue;
+        }
+        let dialogs = &mut *dialogs;
+        let key = &press.logical_key;
+        // SHIFT+INSERT pastes too.
+        let shift_insert = *key == Key::Insert && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let key = if shift_insert { &Key::Character("v".into()) } else { key };
+        let typed = edit_entry(&mut dialogs.entry, key, press.text.as_deref(), ctrl || shift_insert, clipboard);
+        if typed != Typed::Nothing {
+            done = typed;
+        }
+    }
+    if typing {
+        let shown = shown_entry(&dialogs.entry);
+        if let Some(row) = dialogs.menu.as_mut().and_then(|menu| menu.rows.first_mut()) {
+            if row.title != shown {
+                row.title = shown;
+            }
+        }
+        match done {
+            Typed::Done => {
+                heard = Some(Sfx::MenuPick);
+                dialogs.choices.push((MenuKind::Link, Choice::Picked(0)));
+            }
+            Typed::Leave => {
+                heard = Some(Sfx::MenuLeave);
+                dialogs.menu = None;
+                dialogs.choices.push((MenuKind::Link, Choice::Closed));
+            }
+            Typed::Changed => heard = Some(Sfx::MenuMove),
+            Typed::Nothing => {}
+        }
+    } else if message && (on || clicked) {
         heard = Some(Sfx::MenuPick);
         dialogs.confirm(true);
     } else if !message && !dialogs.pages.is_empty() {
@@ -409,6 +537,7 @@ pub fn show_dialogs(
             DialogPart::MenuKeys => say(settings.fill(match menu.map(|menu| menu.kind) {
                 Some(MenuKind::Wardrobe) => "UP / DOWN  Choose\nLEFT / RIGHT  Change\n{leave}  Done",
                 Some(MenuKind::Achievements) => "UP / DOWN  Scroll    {leave}  Close",
+                Some(MenuKind::Link) => "CTRL+V  Paste    ENTER  Play    ESC  Back",
                 _ => "UP / DOWN  Choose    {ok}  Select    {leave}  Leave",
             })),
             DialogPart::Row(slot) => {
@@ -461,6 +590,32 @@ mod tests {
         assert_eq!(dialogs.answer(Question::Save), None);
         assert_eq!(dialogs.answer(Question::StartRace), Some(false));
         assert_eq!(dialogs.answer(Question::StartRace), None);
+    }
+
+    #[test]
+    fn typing_fills_the_link_box() {
+        let mut entry = String::new();
+        let letter = |c: &str| Key::Character(c.into());
+        let none = || -> Option<String> { panic!("only CTRL+V pastes") };
+        assert_eq!(edit_entry(&mut entry, &letter("h"), Some("h"), false, none), Typed::Changed);
+        edit_entry(&mut entry, &letter("i"), Some("i"), false, none);
+        assert_eq!(entry, "hi");
+        assert_eq!(edit_entry(&mut entry, &Key::Backspace, None, false, none), Typed::Changed);
+        assert_eq!(entry, "h");
+        let link = || Some(" https://youtu.be/jNQXAC9IVRw\n".to_string());
+        assert_eq!(edit_entry(&mut entry, &letter("V"), Some("v"), true, link), Typed::Changed);
+        assert_eq!(entry, "hhttps://youtu.be/jNQXAC9IVRw");
+        assert_eq!(edit_entry(&mut entry, &letter("c"), Some("c"), true, none), Typed::Nothing);
+        assert_eq!(edit_entry(&mut entry, &Key::Shift, None, false, none), Typed::Nothing);
+        assert_eq!(edit_entry(&mut entry, &Key::Enter, None, false, none), Typed::Done);
+        assert_eq!(edit_entry(&mut entry, &Key::Escape, None, false, none), Typed::Leave);
+        assert_eq!(edit_entry(&mut entry, &Key::Delete, None, false, none), Typed::Changed);
+        assert!(entry.is_empty());
+        let long = || Some("x".repeat(LONGEST_ENTRY + 50));
+        edit_entry(&mut entry, &letter("v"), Some("v"), true, long);
+        assert_eq!(entry.len(), LONGEST_ENTRY);
+        assert_eq!(shown_entry("abc"), "abc_");
+        assert_eq!(shown_entry(&entry).chars().count(), SHOWN_ENTRY + 4);
     }
 
     #[test]

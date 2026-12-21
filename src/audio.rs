@@ -350,6 +350,11 @@ impl GameAudio {
         self.mixer.radio(song, gain);
     }
 
+    /// The sound of the film in the cinema; call every frame.
+    pub fn film(&self, song: Option<&Arc<Song>>, gain: f32) {
+        self.mixer.film(song, gain);
+    }
+
     /// Call every frame with how little the player hears of the world, 0 to 1.
     pub fn muffle(&self, amount: f32) {
         self.mixer.muffle(amount);

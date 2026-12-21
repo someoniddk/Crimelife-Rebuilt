@@ -25,10 +25,10 @@ use crate::weapons::{spawn_pickup, WeaponKind};
 use crate::world::CollisionWorld;
 
 /// Crimelife 2 parks no taxi and has no fire engine, but the side jobs of
-/// `jobs.rs` start in them: its cab stands near the second house, Crimelife 3's
-/// fire engine at the kerb before the hospital.
+/// `jobs.rs` start in them: its cab stands at the kerb of the street west of
+/// the second house, Crimelife 3's fire engine at the kerb before the hospital.
 const JOB_CARS: [(&VehicleSpec, Vec2, f32); 2] = [
-    (&vehicles::CAB, Vec2::new(2850.0, 2400.0), 270.0),
+    (&vehicles::CAB, Vec2::new(2742.0, 2400.0), 90.0),
     (&vehicles::FIRE_TRUCK, Vec2::new(7250.0, 4625.0), 180.0),
 ];
 const SIZE: Vec2 = Vec2::new(17_700.0, 14_400.0);

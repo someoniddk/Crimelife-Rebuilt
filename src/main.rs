@@ -17,6 +17,8 @@ mod crime;
 mod torina;
 mod dialog;
 mod effects;
+mod cinema;
+mod film;
 mod flames;
 mod grapple;
 mod heroes;
@@ -124,6 +126,7 @@ fn main() {
         .add_message::<achievements::Achievement>()
         .init_resource::<beacons::Beacons>()
         .init_resource::<bowling::Bowling>()
+        .init_resource::<cinema::Cinema>()
         .init_resource::<clock::Clock>()
         .init_resource::<dialog::Dialogs>()
         .init_resource::<grapple::Grapple>()
@@ -169,6 +172,7 @@ fn main() {
                     intro::setup_intro,
                     menu::setup_menu,
                     audio::setup_audio,
+                    cinema::clear_downloads,
                     pad::find_pads,
                 )
                     .chain(),
@@ -213,7 +217,7 @@ fn main() {
                         .chain()
                         .run_if(cities::in_seaside),
                     // Weapon-Nation is in both towns.
-                    (buildings::visit, interiors::use_rooms, bowling::play)
+                    (buildings::visit, interiors::use_rooms, bowling::play, cinema::visit)
                         .chain()
                         .run_if(buildings::in_torina),
                     jobs::work,
@@ -303,7 +307,7 @@ fn main() {
                         .run_if(interiors::in_town)
                         .run_if(dialog::playing)
                         .run_if(intro::is_over),
-                    interiors::use_menus,
+                    (interiors::use_menus, cinema::use_menus, cinema::play_films).chain(),
                     (heroes::show_hero, heroes::mark_clothes, heroes::wear_clothes).chain(),
                     vehicles::dress_riders,
                     ring_phone,
@@ -322,7 +326,7 @@ fn main() {
                 (
                     beacons::draw_beacons,
                     beacons::draw_letters,
-                    clock::show_sky,
+                    (clock::show_sky, cinema::show_cinema).chain(),
                     clock::switch_headlights,
                     hud::scale_hud,
                     (hud::update_hud, radio::show_label).chain(),

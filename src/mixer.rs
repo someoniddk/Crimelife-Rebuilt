@@ -10,7 +10,7 @@
 //! sound card. `audio.rs` decides what to play.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -151,11 +151,18 @@ pub struct Song {
     /// Frames at `RATE`. Only the mixer takes them.
     parts: Mutex<Receiver<Vec<[f32; 2]>>>,
     over: AtomicBool,
+    /// Frames the mixer has taken so far: the clock of a film.
+    played: AtomicU64,
 }
 
 impl Song {
     pub fn new(parts: Receiver<Vec<[f32; 2]>>) -> Self {
-        Self { parts: Mutex::new(parts), over: AtomicBool::new(false) }
+        Self { parts: Mutex::new(parts), over: AtomicBool::new(false), played: AtomicU64::new(0) }
+    }
+
+    /// How many frames, at `RATE`, have been played.
+    pub fn played_frames(&self) -> u64 {
+        self.played.load(Ordering::Relaxed)
     }
 
     /// All of it has been played.
@@ -249,6 +256,8 @@ enum Command {
     },
     /// The same for what is on the radio.
     Radio { song: Option<Arc<Song>>, gain: f32 },
+    /// The same for the sound of the film in the cinema.
+    Film { song: Option<Arc<Song>>, gain: f32 },
 }
 
 /// Game-side handle. Never blocks.
@@ -278,6 +287,11 @@ impl MixerHandle {
     /// Call every frame. A song that comes back goes on where it stopped.
     pub fn radio(&self, song: Option<&Arc<Song>>, gain: f32) {
         let _ = self.commands.try_send(Command::Radio { song: song.cloned(), gain });
+    }
+
+    /// Call every frame. Without a film, or while it pauses, `None`.
+    pub fn film(&self, song: Option<&Arc<Song>>, gain: f32) {
+        let _ = self.commands.try_send(Command::Film { song: song.cloned(), gain });
     }
 
     /// Call every frame.
@@ -380,6 +394,7 @@ impl Broadcast {
     /// The next frame, if it is there in time.
     fn frame(&mut self) -> Option<[f32; 2]> {
         if let Some(frame) = self.part.next() {
+            self.song.played.fetch_add(1, Ordering::Relaxed);
             return Some(frame);
         }
         // Nobody else ever holds this lock.
@@ -389,7 +404,11 @@ impl Broadcast {
             Err(TryRecvError::Disconnected) => self.song.over.store(true, Ordering::Relaxed),
             Err(TryRecvError::Empty) => {}
         }
-        self.part.next()
+        let frame = self.part.next();
+        if frame.is_some() {
+            self.song.played.fetch_add(1, Ordering::Relaxed);
+        }
+        frame
     }
 
     /// Returns `None` once it has faded out.
@@ -418,6 +437,8 @@ pub struct Mixer {
     fading: Vec<Voice>,
     /// What is on the radio comes last; the others are fading out.
     radio: Vec<Broadcast>,
+    /// The same for the film in the cinema, which is never muffled.
+    film: Vec<Broadcast>,
     envelope: f32,
     muffled: f32,
     muffled_goal: f32,
@@ -437,6 +458,7 @@ pub fn mixer() -> (MixerHandle, Mixer) {
         loops: HashMap::new(),
         fading: Vec::new(),
         radio: Vec::new(),
+        film: Vec::new(),
         envelope: 0.0,
         muffled: 0.0,
         muffled_goal: 0.0,
@@ -458,7 +480,8 @@ impl Mixer {
                 }
                 Command::Volumes(volumes) => self.volumes_goal = volumes,
                 Command::Hush(kind) => self.release(kind),
-                Command::Radio { song, gain } => self.tune(song, gain),
+                Command::Radio { song, gain } => tune(&mut self.radio, song, gain),
+                Command::Film { song, gain } => tune(&mut self.film, song, gain),
                 Command::Muffle(amount) => self.muffled_goal = amount.clamp(0.0, 1.0),
                 Command::Loop {
                     slot,
@@ -535,19 +558,6 @@ impl Mixer {
         }
     }
 
-    fn tune(&mut self, song: Option<Arc<Song>>, gain: f32) {
-        if let Some(on) = self.radio.last_mut().filter(|on| !on.releasing) {
-            if song.as_ref().is_some_and(|song| Arc::ptr_eq(song, &on.song)) {
-                on.target_gain = gain;
-                return;
-            }
-            on.releasing = true;
-        }
-        if let Some(song) = song {
-            self.radio.push(Broadcast::new(song, gain));
-        }
-    }
-
     fn next_frame(&mut self) -> [f32; 2] {
         // Roughly every 1.3 ms; far finer than the game's frame rate.
         if self.frames_until_poll == 0 {
@@ -587,6 +597,14 @@ impl Mixer {
             }
             None => false,
         });
+        self.film.retain_mut(|song| match song.next() {
+            Some([left, right]) => {
+                clear[0] += left * volume;
+                clear[1] += right * volume;
+                true
+            }
+            None => false,
+        });
         let world = self.muffle(world);
         let sum = [world[0] + clear[0], world[1] + clear[1]];
 
@@ -599,6 +617,20 @@ impl Mixer {
             1.0
         };
         sum.map(|value| value * gain)
+    }
+}
+
+/// Puts `song` on, fading out whatever was on before.
+fn tune(on_air: &mut Vec<Broadcast>, song: Option<Arc<Song>>, gain: f32) {
+    if let Some(on) = on_air.last_mut().filter(|on| !on.releasing) {
+        if song.as_ref().is_some_and(|song| Arc::ptr_eq(song, &on.song)) {
+            on.target_gain = gain;
+            return;
+        }
+        on.releasing = true;
+    }
+    if let Some(song) = song {
+        on_air.push(Broadcast::new(song, gain));
     }
 }
 
@@ -689,6 +721,22 @@ mod tests {
             assert!(out.iter().all(|value| value.abs() <= CEILING + 1e-4));
             assert!(mixer.one_shots.len() <= MAX_SAME_CLIP + 1);
         }
+    }
+
+    #[test]
+    fn film_frames_are_counted_and_heard() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let frames: Vec<[f32; 2]> = (0..4800).map(|i| [(i as f32 * 0.05).sin() * 0.5; 2]).collect();
+        sender.send(frames).unwrap();
+        drop(sender);
+        let song = Arc::new(Song::new(receiver));
+        let (handle, mut mixer) = mixer();
+        handle.film(Some(&song), 1.0);
+        let out = render(&mut mixer, 0.2);
+        assert_eq!(song.played_frames(), 4800);
+        assert!(out.iter().any(|value| value.abs() > 0.1));
+        // The radio is not the film.
+        assert!(mixer.radio.is_empty());
     }
 
     #[test]

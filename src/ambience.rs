@@ -7,6 +7,7 @@
 use bevy::prelude::*;
 
 use crate::audio::{GameAudio, Track};
+use crate::cinema::Cinema;
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::interiors::{Place, Room};
@@ -144,6 +145,7 @@ pub(crate) fn surround_player(
     (player, collision): (Res<PlayerState>, Res<CollisionWorld>),
     driving: Res<DrivingState>,
     audio: Res<GameAudio>,
+    cinema: Res<Cinema>,
     fires: Query<&Blaze>,
     mut playing: Local<[Playing; TRACKS]>,
 ) {
@@ -164,6 +166,8 @@ pub(crate) fn surround_player(
             .fold(f32::INFINITY, f32::min),
     };
     let cabin = if driving.active.is_some() { IN_VEHICLE } else { 1.0 };
+    // Nothing but the film is heard in the cinema.
+    let cabin = if cinema.playing() { 0.0 } else { cabin };
     let wanted = loudness(&around);
     let step = FADE * time.delta_secs();
     for (number, (now, wanted)) in playing.iter_mut().zip(wanted).enumerate() {
