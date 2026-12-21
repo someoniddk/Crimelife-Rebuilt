@@ -49,6 +49,7 @@ pub enum Action {
     Ak47,
     Rpg,
     Sniper,
+    Flamethrower,
     /// Not in the settings: the keys that reverse, without those that lift the
     /// front of a bike.
     BikeReverse,
@@ -66,7 +67,7 @@ pub type Pair = [Option<Input>; 2];
 
 impl Action {
     /// In the order of the settings page.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -101,6 +102,7 @@ impl Action {
         Self::Ak47,
         Self::Rpg,
         Self::Sniper,
+        Self::Flamethrower,
     ];
 
     pub fn label(self) -> &'static str {
@@ -139,6 +141,7 @@ impl Action {
             Self::Ak47 => "AK-47",
             Self::Rpg => "RPG",
             Self::Sniper => "Sniper rifle",
+            Self::Flamethrower => "Flamethrower",
             Self::BikeReverse => "",
         }
     }
@@ -182,6 +185,7 @@ impl Action {
             Self::Ak47 => two(Digit8, Numpad8),
             Self::Rpg => two(Digit9, Numpad9),
             Self::Sniper => two(Minus, NumpadSubtract),
+            Self::Flamethrower => two(Equal, NumpadAdd),
             Self::BikeReverse => [None, None],
         }
     }

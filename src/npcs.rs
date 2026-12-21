@@ -7,6 +7,7 @@ use crate::audio::{GameAudio, Sfx};
 use crate::cities::City;
 use crate::crime::Crime;
 use crate::effects::Effect;
+use crate::flames::set_alight;
 use crate::library::Library;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, CameraRig, PlayerState, BODIES};
@@ -16,7 +17,7 @@ use crate::rig::{
 };
 use crate::roads::Lane;
 use crate::steps::Stepped;
-use crate::vehicles::{Spill, Vehicle, VehicleSpec};
+use crate::vehicles::{Spill, Vehicle};
 use crate::weapons::{Shot, WeaponKind};
 use crate::world::{room_objects, CollisionWorld};
 
@@ -26,6 +27,17 @@ const VANISH_DISTANCE: f32 = 1100.0;
 /// Within this distance people run from gunfire, and police take notice.
 pub const EARSHOT: f32 = 460.0;
 const PANIC_STEPS: u32 = 80;
+/// `burningman` runs at 4 while its `heal` goes from 20 down by 0.5 a step;
+/// then it falls, slows down by 0.8 a step, and burns out when its
+/// `deathtime` has gone from 50 below 10.
+const BURNING_SPEED: f32 = 4.0;
+const BURN_STEPS: u32 = 39;
+const FALL_STEPS: u32 = 40;
+const BURNING_SLOWS: f32 = 0.8;
+/// What burnt people look like, `background1423`.
+const CHARRED: &str = "b_background1423";
+/// `burningman` leaves three notes, not one.
+const BURNT_MONEY: usize = 3;
 const WIDTH: f32 = 5.0;
 const GANG_LOOKS: usize = 3;
 /// One passer-by in this many belongs to the West Gang.
@@ -55,7 +67,7 @@ pub enum PedKind {
 }
 
 impl PedKind {
-    fn civilian(rng: &mut impl Rng) -> Self {
+    pub(crate) fn civilian(rng: &mut impl Rng) -> Self {
         match rng.gen_range(0..4) {
             0 => Self::Man(rng.gen_range(0..5)),
             1 => Self::TallMan(rng.gen_range(0..3)),
@@ -99,7 +111,7 @@ impl PedKind {
         matches!(self, Self::Woman(_) | Self::FatWoman(_))
     }
 
-    fn body_texture(self) -> String {
+    pub(crate) fn body_texture(self) -> String {
         match self {
             Self::Gang(look) => format!("s_tex_gangmemb_{look}"),
             Self::Man(look) => format!("s_tex_peds_{look}"),
@@ -111,7 +123,7 @@ impl PedKind {
         }
     }
 
-    fn legs_texture(self) -> &'static str {
+    pub(crate) fn legs_texture(self) -> &'static str {
         match self {
             Self::Man(1) | Self::TallMan(1) => "s_tex_pllegs_1",
             Self::Man(2) | Self::TallMan(2) => "s_tex_pllegs_2",
@@ -148,6 +160,8 @@ enum State {
     Flying { climb: f32, spin: f32 },
     /// Shot: first to the knees, then onto the face.
     Dying { steps: u32 },
+    /// On fire: runs straight on, then falls and burns out.
+    Burning { steps: u32 },
     Dead,
 }
 
@@ -182,6 +196,8 @@ pub struct Ped {
     posted: bool,
     /// The player is to blame for the death.
     by_player: bool,
+    /// Has been on fire: black all over.
+    charred: bool,
     /// Figure below the root, replaced when run over.
     figure: Entity,
 }
@@ -189,6 +205,15 @@ pub struct Ped {
 impl Ped {
     pub fn alive(&self) -> bool {
         self.state == State::Alive
+    }
+
+    pub fn burning(&self) -> bool {
+        matches!(self.state, State::Burning { .. })
+    }
+
+    /// Still on their feet, if on fire: bullets, cars and flames reach them.
+    pub fn can_be_hit(&self) -> bool {
+        self.alive() || self.burning()
     }
 
     /// Belongs to a mission.
@@ -212,7 +237,7 @@ impl Ped {
 
     /// Whether a point lies inside the body.
     pub fn covers(&self, point: Vec2, z: f32) -> bool {
-        self.alive() && self.position.distance(point) < 8.0 && (0.0..36.0).contains(&z)
+        self.can_be_hit() && self.position.distance(point) < 8.0 && (0.0..36.0).contains(&z)
     }
 }
 
@@ -239,13 +264,13 @@ impl NewPed {
         }
     }
 
-    pub fn driver_of(spec: &VehicleSpec, position: Vec2) -> Self {
-        let rng = &mut rand::thread_rng();
+    /// Whoever was at the wheel gets out.
+    pub fn driver_of(vehicle: &Vehicle, position: Vec2) -> Self {
         Self {
-            kind: spec.crew.map_or_else(|| PedKind::civilian(rng), PedKind::Law),
+            kind: vehicle.rider,
             position,
-            direction: rng.gen_range(0.0..360.0),
-            panicked: spec.crew.is_none(),
+            direction: rand::thread_rng().gen_range(0.0..360.0),
+            panicked: vehicle.spec.crew.is_none(),
             posted: false,
         }
     }
@@ -372,9 +397,9 @@ pub fn populate(
     let mut rng = rand::thread_rng();
     let here = player.position();
     let city = City::at(here);
-    // The streets of Devit City are wider.
-    let (markers, pavement, share) = match &collision.devit {
-        Some(devit) if city == City::Devit => (devit.people.clone(), 114.0, 0.7),
+    // The streets of Torina City are wider.
+    let (markers, pavement, share) = match &collision.torina {
+        Some(torina) if city == City::Torina => (torina.people.clone(), 114.0, 0.7),
         _ => {
             let markers = room_objects(include_str!("../assets/room399.tsv"))
                 .filter(|object| object.0 == "object2781")
@@ -441,6 +466,7 @@ pub fn spawn_arrivals(
                 grudge: new.posted,
                 posted: new.posted,
                 by_player: false,
+                charred: false,
                 figure,
             },
             Stepped::new(at),
@@ -547,7 +573,7 @@ pub fn run_over(
         }
         let way = vector_direction(vehicle.motion.velocity);
         for (entity, ped) in &peds {
-            if !ped.alive() || !vehicle.covers(ped.position, WIDTH) {
+            if !ped.can_be_hit() || !vehicle.covers(ped.position, WIDTH) {
                 continue;
             }
             // Over the bonnet, or thrown back over the roof.
@@ -591,16 +617,21 @@ pub fn suffer(
         let Ok(mut ped) = peds.get_mut(harm.target) else {
             continue;
         };
-        if !ped.alive() {
+        // Who burns is doomed already: more fire changes nothing, and nobody
+        // is blamed twice.
+        let burning = ped.burning();
+        if !ped.can_be_hit() || burning && harm.cause == Cause::Fire {
             continue;
         }
         let ped = &mut *ped;
         let distance = ped.position.distance(player.position());
         let law = ped.kind.crew().is_some();
-        effects.write(Effect::Blood {
-            at: ped.position,
-            z: 20.0,
-        });
+        if harm.cause != Cause::Fire {
+            effects.write(Effect::Blood {
+                at: ped.position,
+                z: 20.0,
+            });
+        }
         ped.by_player |= harm.by_player;
         ped.panic = PANIC_STEPS;
 
@@ -611,7 +642,7 @@ pub fn suffer(
             }
         }
         let survives = harm.cause == Cause::Bullet && ped.health > 4.0;
-        if harm.by_player {
+        if harm.by_player && !burning {
             blame(&mut crime, harm.cause, law, !survives);
         }
         if survives {
@@ -622,14 +653,22 @@ pub fn suffer(
 
         ped.health = 0.0;
         match harm.cause {
-            Cause::Bullet | Cause::Fire => {
+            Cause::Fire => {
+                // `burningman`: off in any direction, black and in flames.
+                ped.state = State::Burning { steps: 0 };
+                ped.direction = rand::thread_rng().gen_range(0.0..360.0);
+                ped.velocity = direction_vector(ped.direction) * BURNING_SPEED;
+                ped.charred = true;
+                audio.play_at(scream(ped.kind), distance);
+                commands.entity(ped.figure).insert(Charring);
+                set_alight(&mut commands, &mut library, harm.target);
+            }
+            Cause::Bullet => {
                 ped.state = State::Dying { steps: 0 };
                 ped.velocity = Vec2::ZERO;
                 // The sound of the bullet alone is the same for everybody.
-                if harm.cause == Cause::Bullet {
-                    audio.play_at(Sfx::PedestrianShot, distance);
-                }
-                if harm.cause == Cause::Fire || ped.kind.is_woman() {
+                audio.play_at(Sfx::PedestrianShot, distance);
+                if ped.kind.is_woman() {
                     audio.play_at(scream(ped.kind), distance);
                 }
             }
@@ -709,9 +748,36 @@ fn lie_down(
             ChildOf(ped.figure),
         ));
     };
-    let body = ped.kind.body_texture();
-    add(&format!("{kind}ped1legs"), ped.kind.legs_texture());
+    let (legs, body) = if ped.charred {
+        (CHARRED.to_string(), CHARRED.to_string())
+    } else {
+        (ped.kind.legs_texture().to_string(), ped.kind.body_texture())
+    };
+    add(&format!("{kind}ped1legs"), &legs);
     add(&format!("{kind}ped1body"), &body);
+}
+
+/// A figure that has caught fire; everything it wears turns black.
+#[derive(Component)]
+pub(crate) struct Charring;
+
+/// What burns is drawn with `background1423` all over, as `burningman` is.
+pub fn char_figures(
+    mut commands: Commands,
+    mut library: Library,
+    figures: Query<Entity, With<Charring>>,
+    children: Query<&Children>,
+    mut materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
+) {
+    for figure in &figures {
+        let black = library.solid(CHARRED);
+        for part in children.iter_descendants(figure) {
+            if let Ok(mut material) = materials.get_mut(part) {
+                material.0 = black.clone();
+            }
+        }
+        commands.entity(figure).remove::<Charring>();
+    }
 }
 
 /// Walking, running away, flying through the air and dying.
@@ -810,6 +876,37 @@ pub fn live(
                 if steps == 70 {
                     ped.state = State::Dead;
                     leave_remains(ped, &mut effects);
+                }
+            }
+            State::Burning { steps } => {
+                let falling = steps >= BURN_STEPS;
+                ped.velocity = if falling {
+                    let slower = (ped.velocity.length() - BURNING_SLOWS).max(0.0);
+                    ped.velocity.normalize_or_zero() * slower
+                } else {
+                    direction_vector(ped.direction) * BURNING_SPEED
+                };
+                // Off walls and cars as off a wall in the original.
+                step_on_foot(ped, &collision, &vehicles, on_foot, false, &mut rng);
+                if let Ok(mut pose) = poses.get_mut(ped.figure) {
+                    if falling {
+                        fall_dead(&mut pose, steps - BURN_STEPS);
+                    } else {
+                        pose.stride(&PED_RUN, BURNING_SPEED / 16.0, -BURNING_SPEED);
+                        pose.step();
+                    }
+                }
+                ped.state = State::Burning { steps: steps + 1 };
+                if steps + 1 >= BURN_STEPS + FALL_STEPS {
+                    // `deadburnedman`, with what it leaves behind.
+                    ped.state = State::Dead;
+                    let at = Transform::from_xyz(0.0, 0.6, 0.0)
+                        .with_rotation(Quat::from_rotation_y(180f32.to_radians()));
+                    lie_down(&mut commands, &mut library, ped, "dead", at);
+                    leave_remains(ped, &mut effects);
+                    for _ in 1..BURNT_MONEY {
+                        effects.write(Effect::Money { at: ped.position });
+                    }
                 }
             }
             State::Dead => continue,
@@ -1117,6 +1214,7 @@ mod tests {
             grudge: posted,
             posted,
             by_player: false,
+            charred: false,
             figure: Entity::PLACEHOLDER,
         }
     }
@@ -1169,6 +1267,19 @@ mod tests {
         }
         assert!(pose.waist < 0.1 && pose.rot[LEAN] == -90.0);
         assert!(BODY_HEIGHT + pose.waist < 5.0);
+    }
+
+    #[test]
+    fn the_burning_run_until_they_fall_and_can_still_be_hit() {
+        let mut ped = gangster(Vec2::ZERO, false);
+        ped.state = State::Burning { steps: 0 };
+        assert!(ped.burning() && !ped.alive() && ped.can_be_hit());
+        assert!(ped.covers(Vec2::new(3.0, 0.0), 20.0), "bullets and cars still find them");
+        // `burningman`: heal 20 down by 0.5 a step, then 40 steps on the ground.
+        assert_eq!(BURN_STEPS, (20.0f32 / 0.5) as u32 - 1);
+        assert_eq!(BURN_STEPS + FALL_STEPS, 79);
+        ped.state = State::Dead;
+        assert!(!ped.can_be_hit() && !ped.covers(Vec2::ZERO, 20.0));
     }
 
     #[test]

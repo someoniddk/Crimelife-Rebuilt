@@ -33,7 +33,10 @@ original game's own code. Where the two disagree, the original wins.
 - **The original town**, with traffic, pedestrians and buildings you can enter:
   Burgers World, Weapon-Nation, @NLINEspot and your homes
 - **Driving** with the original's car physics and body tilt, plus bikes that wheelie
-- **Ten weapons**, including the grappling gun, and a **tank** with a working cannon
+- **Eleven weapons**, including the grappling gun and Crimelife 2's
+  flamethrower, and a **tank** with a working cannon. A gun you already have
+  that you pick up only adds ammo; it does not take the place of the one in
+  your hand
 - **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you shoot
 - **Eight story missions**, all optional, plus races, taxi rides and other side jobs
 - **Achievements** with the original pop-up and sound
@@ -44,24 +47,47 @@ original game's own code. Where the two disagree, the original wins.
 
 - **Two characters**: play as Eric or as Franky, who now looks like the player of
   Crimelife 2. With Franky the friends swap roles in the missions
-- **Two towns**: Seaside City from Crimelife 3 and **Devit City** from
-  Crimelife 2. Devit City is a sandbox without story missions. It has streets,
-  traffic, police, cars and guns. You can go inside your house (save by the bed),
-  your other house (the wardrobe), the art gallery and the bowling alley, where
-  a game costs $50 and a strike pays $100. Its side jobs are five races, taxi
-  driver, firefighter, a garage that buys stolen cars, and paramedic: take
-  patients to the hospital in the ambulance before time runs out.
-  Devit City is still a work in progress: it has no shops
+- **Two towns**: Seaside City from Crimelife 3 and **Torina City** from
+  Crimelife 2. Torina City is a sandbox without story missions. It has streets,
+  traffic, police, cars and guns. Your house is the one by the museum where the
+  bus drops you off (save by the bed). The other house, near the cinema, is for
+  sale for $9700. You can also visit the art gallery, the cinema, the bowling
+  alley, where a game costs $50 and a strike pays $100, and Weapon-Nation, which
+  is the shop of Seaside City. Its side jobs are five races, taxi driver, firefighter, a garage
+  that buys stolen cars, and paramedic: take patients to the hospital in the
+  ambulance before time runs out. Torina City has no Burgers World or other shops
+- **Crimelife 2's own vehicles** in Torina City, parked and in the traffic: the
+  Buick, BMW, Kia Rio, H2, Mustang, taxi, pickup, box truck, ambulance, police
+  car with its light bar, school bus, bus, forklift and the chopper, which
+  people ride as they do Crimelife 3's bikes. The boats and the helicopter of
+  Crimelife 2 are not in the game
+- **Crimelife 2's pick-ups** in Torina City: three health packs, which heal you
+  if you are hurt, and stars, which take one star of your wanted level away. Two
+  places put a new star out again and again; you can take them in a car too
+- **Weapon-Nation's dealer**: step up to his counter and he lists everything
+  he sells, with what he says about each
+- **Crimelife 2's flamethrower**: the dealer sells it for $3000 with 300
+  fuel. It roars while you fire it. Flames and Molotovs set people on fire:
+  they turn black, run off burning and crackling, fall and burn out, as in the
+  original
+- **Bowling** is played inside a copy of the alley, so its walls, signs and
+  other lanes stay around you
 - Ride a bike into a wall too fast and you fly over the handlebars, as in the
   original. You land on the far side of anything low, lie there for a moment and get up
-- **Main menu** in the pause menu, to start over or change towns
+- **Main menu** in the pause menu, just above QUIT, to start over or change towns
 - People are solid: you walk around them instead of through them
-- A taxi cutscene at the start and a darker "wasted" scene
+- A cutscene at the start: a taxi in Seaside City, and in Torina City the bus of
+  Crimelife 2's own intro, with its own music, which drops you off at your house
+  with your bag
+- Houses for sale have the original's white glow with a turning FOR SALE sign
+- Bikes lean in one piece, wheels and all, and the people riding past are
+  townspeople instead of copies of you
+- A darker "wasted" scene
 - Controller support: DualSense, Xbox and Joy-Con
 - Settings for controls, graphics and sound
 - A car radio you can tune, with your own music if you like
 - Tanks crush cars, and the army's tanks shoot at you at five stars
-- Light poles and phone booths that can be knocked over, as in the original
+- Light poles in both towns and phone booths that can be knocked over, as in the originals
 - A main menu theme, "Livin' the Crime Life"
 - New ambience and shop voices, and a small park across from your house
 
@@ -117,7 +143,7 @@ Every key can be changed under **Settings > Controls**.
 
 Weapons: `1` pistol, `2` MK23, `3` shotgun, `4` Uzi, `5` grenade,
 `6` grappling gun, `7` Molotov, `8` AK-47, `9` RPG, `-` sniper rifle,
-`0` put away. In the tank, the left mouse button fires the cannon.
+`=` flamethrower, `0` put away. In the tank, the left mouse button fires the cannon.
 
 ### Controllers
 
@@ -169,7 +195,7 @@ own, and both mixed.
 Saves and settings are in `~/.local/share/crimelife3/`, or in
 `%APPDATA%\crimelife3` on Windows. The game saves by itself
 after each mission. To save into a slot, use the marker in one of your homes;
-in Devit City, it is next to the bed.
+in Torina City, it is next to the bed.
 
 ## For developers
 

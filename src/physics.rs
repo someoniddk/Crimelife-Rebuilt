@@ -120,6 +120,8 @@ pub const VESPA: Handling = bike(
 );
 pub const VAN: Handling = heavy(6.0, 10.0);
 pub const FIRE_TRUCK: Handling = heavy(4.0, 10.0);
+/// Crimelife 2's forklift, slow and quick to turn.
+pub const FORKLIFT: Handling = car([300.0, 320.0, 340.0, 360.0, 380.0], 2.5, 7.0);
 pub const TANK: Handling = Handling {
     turn: 2.5 / 5.0,
     gears: gears(

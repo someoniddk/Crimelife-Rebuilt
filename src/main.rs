@@ -4,6 +4,7 @@
 mod achievements;
 mod actors;
 mod ambience;
+mod arrival;
 mod audio;
 mod balls;
 mod beacons;
@@ -13,9 +14,10 @@ mod cities;
 mod clock;
 mod controls;
 mod crime;
-mod devit;
+mod torina;
 mod dialog;
 mod effects;
+mod flames;
 mod grapple;
 mod heroes;
 mod hud;
@@ -31,6 +33,7 @@ mod modelfmt;
 mod npcs;
 mod pad;
 mod physics;
+mod pickups;
 mod player;
 mod progress;
 mod radio;
@@ -113,6 +116,9 @@ fn main() {
         .add_message::<weapons::Shot>()
         .add_message::<street::Struck>()
         .add_message::<thrown::Throw>()
+        .add_message::<flames::Spray>()
+        .init_resource::<flames::Roar>()
+        .init_resource::<pickups::StarMakers>()
         .add_message::<vehicles::Spill>()
         .add_message::<progress::SaveGame>()
         .add_message::<achievements::Achievement>()
@@ -145,6 +151,7 @@ fn main() {
                     npcs::setup_people,
                     weapons::setup_weapons,
                     effects::setup_effects,
+                    flames::setup_flames,
                     balls::setup_balls,
                     street::setup_street,
                     grapple::setup_grapple,
@@ -191,6 +198,7 @@ fn main() {
                     hud::begin_notices,
                     progress::begin_game,
                     intro::direct,
+                    arrival::ride,
                 )
                     .chain(),
                 (
@@ -204,9 +212,10 @@ fn main() {
                     )
                         .chain()
                         .run_if(cities::in_seaside),
-                    (buildings::visit, bowling::play)
+                    // Weapon-Nation is in both towns.
+                    (buildings::visit, interiors::use_rooms, bowling::play)
                         .chain()
-                        .run_if(buildings::in_devit),
+                        .run_if(buildings::in_torina),
                     jobs::work,
                 )
                     .chain()
@@ -230,9 +239,12 @@ fn main() {
                     weapons::launch_bullets,
                     weapons::fly_bullets,
                     weapons::collect_weapons.run_if(intro::is_over),
+                    pickups::use_pickups.run_if(intro::is_over),
                     thrown::throw_things,
                     thrown::fly_thrown,
                     thrown::burn,
+                    flames::spray,
+                    flames::burn_on,
                     jobs::spray_water,
                 )
                     .chain()
@@ -246,6 +258,7 @@ fn main() {
                     achievements::keep_count,
                     npcs::suffer,
                     npcs::live,
+                    npcs::char_figures,
                     actors::run_actors_over,
                     vehicles::burn_and_explode,
                     effects::show_effects,
@@ -256,6 +269,8 @@ fn main() {
                     .chain()
                     .run_if(interiors::in_town),
                 (
+                    // Also indoors, so that it dies away behind a door.
+                    flames::roar,
                     actors::act,
                     crime::keep_score,
                     clock::tick,
@@ -279,7 +294,7 @@ fn main() {
             Update,
             (
                 (
-                    (settings::apply_settings, devit::open_city).chain(),
+                    (settings::apply_settings, torina::open_city).chain(),
                     menu::play_theme,
                     wasted::play,
                     intro::accompany,
@@ -298,8 +313,9 @@ fn main() {
                     player::camera_follow,
                     wasted::film_view,
                     intro::watch,
+                    arrival::show_bag,
                     grapple::show_grapple,
-                    effects::face_camera,
+                    (effects::face_camera, flames::face_flames, flames::sound_flames).chain(),
                     world::follow_sky_dome,
                 )
                     .chain(),

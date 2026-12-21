@@ -18,6 +18,13 @@ const VEHICLE_REACH: f32 = 46.0;
 const PLATE: f32 = 20.0;
 const PLATE_HEIGHT: f32 = 30.0;
 const PLATE_TURN: f32 = 120.0;
+/// The sign of `BUYhouse1` and `BUYhouse2`: a wall 32 wide from 15 to 47 up,
+/// turned 4 degrees a step like the letters.
+const SIGN: f32 = 32.0;
+const SIGN_HEIGHT: f32 = 31.0;
+const SIGN_TEXTURE: &str = "b_forsale";
+/// The glow of every beacon, light below and dark above.
+const GLOW_TEXTURE: &str = "b_background1436";
 
 /// The plate that turns in a mission's marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +56,8 @@ pub enum Glow {
     Aqua,
     /// The garage that pays for stolen cars.
     Red,
+    /// A house that can be bought, with a sign that turns in it.
+    ForSale,
 }
 
 impl Glow {
@@ -58,6 +67,17 @@ impl Glow {
             Self::Purple(_) => [190, 30, 190],
             Self::Aqua => [0, 255, 255],
             Self::Red => [255, 30, 30],
+            Self::ForSale => [255, 255, 255],
+        }
+    }
+
+    /// What turns in the middle: a picture, its size, how high up, and
+    /// whether it is kept upside down as Game Maker's walls want it.
+    fn plate(self) -> Option<(&'static str, f32, f32, bool)> {
+        match self {
+            Self::Purple(letter) => Some((letter.texture(), PLATE, PLATE_HEIGHT, false)),
+            Self::ForSale => Some((SIGN_TEXTURE, SIGN, SIGN_HEIGHT, true)),
+            _ => None,
         }
     }
 }
@@ -99,6 +119,7 @@ impl Beacons {
             Glow::Indoors => (RADIUS, 9.0),
             Glow::Red => (RADIUS, 20.0),
             Glow::Aqua => (RADIUS * 2.0, 70.0),
+            Glow::ForSale => (RADIUS, 50.0),
             _ => (RADIUS, 40.0),
         };
         self.list.push(Beacon {
@@ -143,13 +164,14 @@ pub fn begin_beacons(
 #[derive(Component)]
 pub(crate) struct Cylinder;
 
+/// `d3d_draw_cylinder` puts the top row of the picture at the bottom.
 fn cylinder() -> Mesh {
     let (mut positions, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     for side in 0..=SIDES {
         let part = side as f32 / SIDES as f32;
         let way = Vec2::from_angle(part * std::f32::consts::TAU);
         positions.extend([[way.x, 1.0, way.y], [way.x, 0.0, way.y]]);
-        uvs.extend([[part, 0.0], [part, 1.0]]);
+        uvs.extend([[part, 1.0], [part, 0.0]]);
     }
     for side in 0..SIDES {
         let first = side * 2;
@@ -182,7 +204,7 @@ pub fn draw_beacons(
         };
         visibility.set_if_neq(Visibility::Inherited);
         transform.set_if_neq(place(beacon));
-        let shine = library.shining("b_background1436", beacon.glow.colour());
+        let shine = library.shining(GLOW_TEXTURE, beacon.glow.colour());
         if material.0 != shine {
             material.0 = shine;
         }
@@ -191,7 +213,7 @@ pub fn draw_beacons(
         commands.spawn((
             Cylinder,
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(library.shining("b_background1436", beacon.glow.colour())),
+            MeshMaterial3d(library.shining(GLOW_TEXTURE, beacon.glow.colour())),
             place(beacon),
         ));
     }
@@ -200,7 +222,8 @@ pub fn draw_beacons(
 #[derive(Component)]
 pub(crate) struct Plate;
 
-/// Letters that turn above the missions, as the original draws them.
+/// Letters that turn above the missions and signs in houses for sale, as the
+/// original draws them.
 pub fn draw_letters(
     mut commands: Commands,
     mut library: Library,
@@ -212,33 +235,34 @@ pub fn draw_letters(
     >,
 ) {
     let turn = Quat::from_rotation_y((time.elapsed_secs() * PLATE_TURN).to_radians());
-    let place = |at: Vec2| {
-        Transform::from_translation(gm_to_bevy([at.x, at.y, PLATE_HEIGHT]))
+    let place = |at: Vec2, (_, size, height, flipped): (&str, f32, f32, bool)| {
+        let tall = if flipped { -size } else { size };
+        Transform::from_translation(gm_to_bevy([at.x, at.y, height]))
             .with_rotation(turn)
-            .with_scale(Vec3::splat(PLATE))
+            .with_scale(Vec3::new(size, tall, size))
     };
-    let mut wanted = beacons.list.iter().filter_map(|beacon| match beacon.glow {
-        Glow::Purple(letter) => Some((beacon.at, letter)),
-        _ => None,
-    });
+    let mut wanted = beacons
+        .list
+        .iter()
+        .filter_map(|beacon| Some((beacon.at, beacon.glow.plate()?)));
     for (mut transform, mut visibility, mut material) in &mut plates {
-        let Some((at, letter)) = wanted.next() else {
+        let Some((at, plate)) = wanted.next() else {
             visibility.set_if_neq(Visibility::Hidden);
             continue;
         };
         visibility.set_if_neq(Visibility::Inherited);
-        *transform = place(at);
-        let picture = library.solid(letter.texture());
+        *transform = place(at, plate);
+        let picture = library.solid(plate.0);
         if material.0 != picture {
             material.0 = picture;
         }
     }
-    for (at, letter) in wanted {
+    for (at, plate) in wanted {
         commands.spawn((
             Plate,
             Mesh3d(library.picture()),
-            MeshMaterial3d(library.solid(letter.texture())),
-            place(at),
+            MeshMaterial3d(library.solid(plate.0)),
+            place(at, plate),
         ));
     }
 }

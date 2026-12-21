@@ -22,7 +22,7 @@ use crate::progress::{Progress, SaveGame, HOUSES};
 use crate::steps::{Presses, Stepped};
 use crate::textures::Tiles;
 use crate::vehicles::{self, spawn_vehicle, DrivingState, VehicleSpec};
-use crate::weapons::{WeaponKind, WeaponState};
+use crate::weapons::{WeaponKind, WeaponState, FUEL};
 use crate::world::{CollisionWorld, RoomPlan, INDOORS};
 
 struct Plan {
@@ -40,11 +40,12 @@ const fn room(number: u32, start: [f32; 2], exit: [f32; 2]) -> Plan {
     }
 }
 
-const GUN_SHOP: usize = 3;
+/// Weapon-Nation; Torina City has a door into it too.
+pub(crate) const GUN_SHOP: usize = 3;
 const BURGERS: usize = 4;
 const ONLINE: usize = 5;
 /// Rooms of Crimelife 2, in `buildings.rs`, are numbered from here on.
-pub const DEVIT_ROOMS: usize = ROOMS.len();
+pub const TORINA_ROOMS: usize = ROOMS.len();
 
 /// The houses come first, in the order of `Progress::houses`.
 const ROOMS: [Plan; 6] = [
@@ -117,7 +118,8 @@ const COMPUTER: [f32; 2] = [360.0, 128.0];
 
 struct Ware {
     name: &'static str,
-    at: [f32; 2],
+    /// Where it lies on a table; the dealer has what lies nowhere.
+    at: Option<[f32; 2]>,
     price: u32,
     /// `None` is the body armour.
     kind: Option<WeaponKind>,
@@ -133,14 +135,34 @@ const fn ware(
 ) -> Ware {
     Ware {
         name,
-        at,
+        at: Some(at),
         price,
         kind,
         ammo,
     }
 }
 
-const WARES: [Ware; 10] = [
+impl Ware {
+    /// What the dealer says when it is sold.
+    fn sold(&self) -> Line {
+        match self.kind {
+            Some(WeaponKind::Pistol | WeaponKind::Mk23) => Line::WeaponsSoldPistol,
+            Some(WeaponKind::Shotgun) => Line::WeaponsSoldShotgun,
+            Some(WeaponKind::Rpg) => Line::WeaponsSoldRocket,
+            Some(WeaponKind::Flamethrower) => Line::WeaponsSoldFlamethrower,
+            Some(_) => Line::WeaponsSoldBig,
+            None => Line::WeaponsSoldArmor,
+        }
+    }
+
+    /// Its picture in the dealer's list: that of the corner of the screen,
+    /// or the vest that lies on the table (`tools/make_armor_icon.py`).
+    fn picture(&self) -> String {
+        self.kind.map_or_else(|| "hud_armor".into(), WeaponKind::icon)
+    }
+}
+
+const WARES: [Ware; 11] = [
     ware("PISTOL", [344.0, 112.0], 200, Some(WeaponKind::Pistol), 50),
     ware("PISTOL WITH SILENCER", [376.0, 112.0], 245, Some(WeaponKind::Mk23), 50),
     ware("UZI", [344.0, 136.0], 600, Some(WeaponKind::Uzi), 100),
@@ -151,8 +173,20 @@ const WARES: [Ware; 10] = [
     ware("GRENADES (+6)", [424.0, 112.0], 220, Some(WeaponKind::Grenade), 6),
     ware("MOLOTOV (+6)", [424.0, 144.0], 200, Some(WeaponKind::Molotov), 6),
     ware("BODY ARMOR", [424.0, 176.0], 240, None, 0),
+    // Crimelife 2's, which only the dealer has.
+    Ware {
+        name: "FLAMETHROWER",
+        at: None,
+        price: 3000,
+        kind: Some(WeaponKind::Flamethrower),
+        ammo: FUEL,
+    },
 ];
 const ARM_LENGTH: f32 = 44.0;
+/// In front of the counter, where one talks to the dealer behind it.
+const DEALER: [f32; 2] = [304.0, 178.0];
+/// Closer to the dealer than this, the wares on the table are not offered.
+const TALKING: f32 = 24.0;
 
 const CAR_SHOP: Vec2 = Vec2::new(2576.0, 2264.0);
 /// Bought cars wait here.
@@ -238,6 +272,16 @@ impl Place {
 /// Run condition for everything that only happens outdoors.
 pub fn in_town(place: Res<Place>) -> bool {
     !place.indoors()
+}
+
+/// Where one stands after coming into a room.
+pub fn entrance(room: usize) -> Vec2 {
+    spot(room, ROOMS[room].start)
+}
+
+/// The marker that leads out of a room.
+pub fn way_out(room: usize) -> Vec2 {
+    spot(room, ROOMS[room].exit)
 }
 
 /// North-west corner of a room.
@@ -380,9 +424,9 @@ pub fn use_doors(
         // Waking up in hospital also ends a visit.
         if player.x < INDOORS {
             place.inside = None;
-        } else if inside.room >= DEVIT_ROOMS {
+        } else if inside.room >= TORINA_ROOMS {
             // `buildings.rs` shows the way out of those.
-        } else if beacons.entered(spot(inside.room, ROOMS[inside.room].exit), Glow::Indoors) {
+        } else if beacons.entered(way_out(inside.room), Glow::Indoors) {
             go(&mut player, inside.back, inside.facing);
             match inside.room {
                 GUN_SHOP => audio.say(Line::WeaponsGoodbye),
@@ -415,8 +459,11 @@ pub fn use_doors(
     }
     let on_foot = driving.active.is_none() && crime.alive();
     for door in &DOORS {
+        // Houses for sale have the white glow and the sign of `BUYhouse1`.
+        let for_sale = progress.houses.get(door.room).is_some_and(|owned| !owned);
+        let glow = if for_sale { Glow::ForSale } else { Glow::Yellow };
         if !on_foot {
-            beacons.show(door.at, Glow::Yellow);
+            beacons.show(door.at, glow);
             continue;
         }
         if player.position().distance(door.at) < 70.0 {
@@ -428,10 +475,10 @@ pub fn use_doors(
                 house => format!("HOUSE FOR SALE, ${}", HOUSE[house].price),
             };
         }
-        if !beacons.entered(door.at, Glow::Yellow) {
+        if !beacons.entered(door.at, glow) {
             continue;
         }
-        if progress.houses.get(door.room).is_some_and(|owned| !owned) {
+        if for_sale {
             let price = HOUSE[door.room].price;
             dialogs.ask(
                 Question::BuyHouse(door.room),
@@ -449,7 +496,7 @@ pub fn use_doors(
             facing: door.facing,
         });
         place.fade = 1.0;
-        go(&mut player, spot(door.room, ROOMS[door.room].start), 270.0);
+        go(&mut player, entrance(door.room), 270.0);
         match door.room {
             GUN_SHOP => audio.say(Line::WeaponsWelcome),
             BURGERS => audio.say(Line::BurgersWelcome),
@@ -542,43 +589,87 @@ pub fn use_rooms(
     }
 
     if room == GUN_SHOP {
+        let dealer = spot(room, DEALER);
+        if beacons.entered(dealer, Glow::Indoors) {
+            audio.say(Line::WeaponsTalk);
+            dialogs.open(gun_shop(0));
+        }
+        let talking = here.distance(dealer) < TALKING;
+        if talking {
+            notices.offer = "WEAPON-NATION DEALER".into();
+        }
         let ware = WARES
             .iter()
             .enumerate()
-            .map(|(index, ware)| (index, ware, here.distance(spot(room, ware.at))))
-            .filter(|(_, _, distance)| *distance < ARM_LENGTH)
+            .filter_map(|(index, ware)| Some((index, ware, here.distance(spot(room, ware.at?)))))
+            .filter(|(_, _, distance)| *distance < ARM_LENGTH && !talking)
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((index, ware, _)) = ware {
             notices.offer = format!("{{pay}}  {}, ${}", ware.name, ware.price);
             if pays {
-                let text = format!("{}\nBUY THIS FOR {}$ ?", ware.name, ware.price);
-                dialogs.ask(Question::BuyWeapon(index), text);
+                dialogs.ask(Question::BuyWeapon(index), ware.question());
             }
         }
-        if let Some((index, true)) = dialogs.answer_to(|question| match question {
-            Question::BuyWeapon(index) => Some(index),
+        let answer = dialogs.answer_to(|question| match question {
+            Question::BuyWeapon(index) => Some((index, false)),
+            Question::OrderWeapon(index) => Some((index, true)),
             _ => None,
-        }) {
-            let ware = &WARES[index];
-            if crime.money < ware.price {
-                dialogs.say("Not enough money.");
-            } else {
-                crime.money -= ware.price;
-                match ware.kind {
-                    Some(kind) => weapons.buy(kind, ware.ammo),
-                    None => crime.armor = FULL_HEALTH,
-                }
-                audio.play(Sfx::Money);
-                match ware.kind {
-                    Some(WeaponKind::Pistol | WeaponKind::Mk23) => {
-                        audio.say(Line::WeaponsSoldPistol);
-                    }
-                    Some(_) => audio.say(Line::WeaponsSoldBig),
-                    None => {}
-                }
+        });
+        if let Some(((index, ordered), yes)) = answer {
+            if yes && sell(&WARES[index], &mut crime, &mut weapons, &audio, &mut dialogs) {
                 achieved.write(Achievement::ForSafety);
             }
+            // Back to the list, at the same ware, until the player leaves it.
+            if ordered {
+                dialogs.open(gun_shop(index));
+            }
         }
+    }
+}
+
+impl Ware {
+    fn question(&self) -> String {
+        format!("{}\nBUY THIS FOR {}$ ?", self.name, self.price)
+    }
+}
+
+/// Hands a ware over if the player can pay for it. Whether it was sold.
+fn sell(
+    ware: &Ware,
+    crime: &mut Crime,
+    weapons: &mut WeaponState,
+    audio: &GameAudio,
+    dialogs: &mut Dialogs,
+) -> bool {
+    if crime.money < ware.price {
+        audio.say(Line::WeaponsBroke);
+        dialogs.say("Not enough money.");
+        return false;
+    }
+    crime.money -= ware.price;
+    match ware.kind {
+        Some(kind) => weapons.buy(kind, ware.ammo),
+        None => crime.armor = FULL_HEALTH,
+    }
+    audio.play(Sfx::Money);
+    audio.say(ware.sold());
+    true
+}
+
+/// What the dealer of Weapon-Nation sells, at his counter.
+fn gun_shop(cursor: usize) -> Menu {
+    Menu {
+        kind: MenuKind::GunShop,
+        title: "WEAPON-NATION".into(),
+        rows: WARES
+            .iter()
+            .map(|ware| Row {
+                picture: Some(ware.picture()),
+                title: ware.name.into(),
+                detail: format!("${}", ware.price),
+            })
+            .collect(),
+        cursor,
     }
 }
 
@@ -679,6 +770,12 @@ pub fn use_menus(
             Choice::Picked(2) => close(&mut dialogs),
             _ => {}
         }
+    }
+    while let Some(choice) = dialogs.choice(MenuKind::GunShop) {
+        let Choice::Picked(index) = choice else { continue };
+        let Some(ware) = WARES.get(index) else { continue };
+        close(&mut dialogs);
+        dialogs.ask(Question::OrderWeapon(index), ware.question());
     }
     while let Some(choice) = dialogs.choice(MenuKind::CarShop) {
         let Choice::Picked(car) = choice else { continue };
@@ -822,6 +919,27 @@ mod tests {
     }
 
     #[test]
+    fn the_dealer_sells_everything_and_says_so() {
+        let menu = gun_shop(3);
+        assert_eq!((menu.kind, menu.cursor, menu.rows.len()), (MenuKind::GunShop, 3, WARES.len()));
+        for (row, ware) in menu.rows.iter().zip(&WARES) {
+            let picture = row.picture.as_ref().unwrap();
+            assert!(asset_root().join(format!("textures/{picture}.png")).is_file(), "{picture}");
+            assert_eq!(row.detail, format!("${}", ware.price));
+        }
+        // The flamethrower is only to be had from him; the rest lies on the tables.
+        let away: Vec<&str> = WARES.iter().filter(|ware| ware.at.is_none()).map(|ware| ware.name).collect();
+        assert_eq!(away, ["FLAMETHROWER"]);
+        let says = |kind| WARES.iter().find(|ware| ware.kind == kind).unwrap().sold();
+        assert_eq!(says(Some(WeaponKind::Pistol)), Line::WeaponsSoldPistol);
+        assert_eq!(says(Some(WeaponKind::Shotgun)), Line::WeaponsSoldShotgun);
+        assert_eq!(says(Some(WeaponKind::Rpg)), Line::WeaponsSoldRocket);
+        assert_eq!(says(Some(WeaponKind::Flamethrower)), Line::WeaponsSoldFlamethrower);
+        assert_eq!(says(Some(WeaponKind::Uzi)), Line::WeaponsSoldBig);
+        assert_eq!(says(None), Line::WeaponsSoldArmor);
+    }
+
+    #[test]
     fn everything_indoors_can_be_reached() {
         let world = world();
         for (index, room) in ROOMS.iter().enumerate() {
@@ -829,7 +947,10 @@ mod tests {
             assert!(!blocked_at(&world, start.x, start.y, 5.0), "room {}", room.number);
             let mut goals = vec![(room.exit, 18.0)];
             match index {
-                GUN_SHOP => goals.extend(WARES.iter().map(|ware| (ware.at, ARM_LENGTH - 2.0))),
+                GUN_SHOP => {
+                    goals.extend(WARES.iter().filter_map(|ware| Some((ware.at?, ARM_LENGTH - 2.0))));
+                    goals.push((DEALER, 12.0));
+                }
                 BURGERS => goals.push((COUNTER, 18.0)),
                 ONLINE => goals.push((COMPUTER, 18.0)),
                 house => {

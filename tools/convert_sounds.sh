@@ -66,8 +66,8 @@ seamless "room-tone-small-apartment.wav" 0 109 1 qsin 29 room
 seamless "rock-music-loop.mp3" 2 54.3636 0.3 tri -9 rock
 
 # All lines equally loud. A welcome waits for the door to close.
-voice() { # folder, file, target, pause in milliseconds
-    convert "Voices/$1 (Employee)/voice_preview_$2.mp3" \
+voice() { # folder, file, target, pause in milliseconds, subfolder
+    convert "Voices/$1 (Employee)/${5:-}voice_preview_$2.mp3" \
         "loudnorm=I=-16:TP=-1.5:LRA=7,adelay=${4:-0}:all=1" "$ogg" "voices/$3.ogg"
 }
 burgers="aerisita - sassy and comedic"
@@ -89,3 +89,28 @@ voice "Weapon-Nation" "$weapons" weapons_welcome 600
 voice "Weapon-Nation" "$weapons(2)" weapons_sold_pistol 400
 voice "Weapon-Nation" "$weapons(1)" weapons_sold_big 400
 voice "Weapon-Nation" "$weapons(3)" weapons_goodbye
+# The lines added later: talking to the dealer, the dearer wares, no money.
+added() { # number of the recording, target, pause in milliseconds
+    voice "Weapon-Nation" "$weapons$1" "$2" "${3:-0}" "NEW LINES/"
+}
+added "" weapons_talk 200
+added "(1)" weapons_sold_flamethrower 400
+added "(2)" weapons_sold_armor 400
+added "(5)" weapons_sold_shotgun 400
+added "(6)" weapons_sold_rocket 400
+added "(3)" weapons_broke_1
+added "(4)" weapons_broke_2
+
+# The flamethrower and people on fire. The loop and the bursts keep the
+# loudness they were recorded with; the quiet crackle is brought up to it.
+mkdir -p "$audio/fire"
+fire="Flamethrower and Fire sounds"
+mono="-ac 1 $wav"
+convert "$fire/flamethrower-loop.wav" anull "$mono" fire/flamethrower.wav
+# The second burst of the recording: how it catches, and how it dies away.
+convert "$fire/flamethrower_weapon_long_bursts.wav" \
+    "atrim=14.45:14.95,asetpts=PTS-STARTPTS,afade=t=out:st=0.35:d=0.15" "$mono" fire/ignite.wav
+convert "$fire/flamethrower_weapon_long_bursts.wav" \
+    "atrim=26.1:27.45,asetpts=PTS-STARTPTS,afade=t=in:d=0.03" "$mono" fire/release.wav
+convert "$fire/burning_wood_2.flac" \
+    "atrim=0:24,asetpts=PTS-STARTPTS,loudnorm=I=-24:TP=-3:LRA=7" "$mono" fire/burning.wav

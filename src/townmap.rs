@@ -7,7 +7,7 @@ use bevy::ui::UiTransform;
 
 use crate::audio::{GameAudio, Sfx};
 use crate::beacons::{Beacons, Glow};
-use crate::cities::{City, DEVIT_CORNER};
+use crate::cities::{City, TORINA_CORNER};
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
@@ -49,6 +49,12 @@ const HOUSE_ICONS: [Vec2; HOUSES] = [
     Vec2::new(496.0, 448.0),
     Vec2::new(528.0, 824.0),
 ];
+/// Torina City's doors in its room, as `places.tsv` has them: the house where
+/// the bus stops, the second house, and Weapon-Nation.
+const TORINA_HOME: Vec2 = Vec2::new(7912.0, 3312.0);
+const TORINA_HOUSE: Vec2 = Vec2::new(3000.0, 3088.0);
+const TORINA_SHOP: Vec2 = Vec2::new(6904.0, 1336.0);
+const GUN_SHOP: &str = "s_sprite6505_0";
 const LOCKED: &str = "s_sprite6510_0";
 const OWNED: &str = "s_sprite6511_0";
 const MISSION: &str = "s_sprite6539_0";
@@ -67,14 +73,21 @@ const LEGEND: [(&str, &str); 12] = [
     ("s_sprite6601_0", "Car Theft Job"),
 ];
 
-/// The picture of Devit City shows its whole room and nothing else.
-const DEVIT_PICTURE: Vec2 = Vec2::new(1609.0, 1309.0);
-const DEVIT_SCALE: f32 = 11.0;
+const TORINA_LEGEND: [(&str, &str); 4] = [
+    ("s_sprite6502_0", "Player position"),
+    (OWNED, "Safehouse"),
+    (LOCKED, "Locked safehouse"),
+    (GUN_SHOP, "Weapon-Nation"),
+];
+
+/// The picture of Torina City shows its whole room and nothing else.
+const TORINA_PICTURE: Vec2 = Vec2::new(1609.0, 1309.0);
+const TORINA_SCALE: f32 = 11.0;
 
 fn on_picture(position: Vec2) -> Vec2 {
     match City::at(position) {
         City::Seaside => position / SCALE + CORNER,
-        City::Devit => (position - DEVIT_CORNER) / DEVIT_SCALE,
+        City::Torina => (position - TORINA_CORNER) / TORINA_SCALE,
     }
 }
 
@@ -87,6 +100,10 @@ pub(crate) enum MapPart {
     House(usize),
     /// What there is in Seaside City, and what the signs mean.
     Seaside,
+    /// Torina City's second house, which is locked until bought.
+    SecondHouse,
+    /// What there is in Torina City, and what the signs mean.
+    Torina,
     Keys,
 }
 
@@ -135,7 +152,7 @@ pub fn use_map(
     let moved = motion.delta * MOUSE_SPEED + (way + stick) * KEY_SPEED * time.delta_secs();
     let picture = match City::at(player.position()) {
         City::Seaside => PICTURE,
-        City::Devit => DEVIT_PICTURE,
+        City::Torina => TORINA_PICTURE,
     };
     view.0 = (view.0 + moved).clamp(Vec2::ZERO, picture);
 }
@@ -201,6 +218,14 @@ pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
                             for (house, at) in HOUSE_ICONS.into_iter().enumerate() {
                                 map.spawn((MapPart::House(house), picture(LOCKED), icon(at)));
                             }
+                            let torina = |at: Vec2| icon(at / TORINA_SCALE);
+                            map.spawn((MapPart::Torina, picture(OWNED), torina(TORINA_HOME)));
+                            map.spawn((MapPart::Torina, picture(GUN_SHOP), torina(TORINA_SHOP)));
+                            map.spawn((
+                                MapPart::SecondHouse,
+                                picture(LOCKED),
+                                torina(TORINA_HOUSE),
+                            ));
                             map.spawn((MapPart::Mission, picture(MISSION), icon(Vec2::ZERO)));
                             map.spawn((
                                 MapPart::Player,
@@ -217,6 +242,19 @@ pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
                 ))
                 .with_children(|legend| {
                     for (number, (name, text)) in LEGEND.into_iter().enumerate() {
+                        let top = number as f32 * 20.0;
+                        legend.spawn((picture(name), icon(Vec2::new(12.0, top + 12.0))));
+                        legend.spawn((words(text), spot(25.0, top + 5.0, 110.0, 16.0)));
+                    }
+                });
+            screen
+                .spawn((
+                    MapPart::Torina,
+                    shade,
+                    spot(0.0, 0.0, 138.0, TORINA_LEGEND.len() as f32 * 20.0 + 4.0),
+                ))
+                .with_children(|legend| {
+                    for (number, (name, text)) in TORINA_LEGEND.into_iter().enumerate() {
                         let top = number as f32 * 20.0;
                         legend.spawn((picture(name), icon(Vec2::new(12.0, top + 12.0))));
                         legend.spawn((words(text), spot(25.0, top + 5.0, 110.0, 16.0)));
@@ -263,7 +301,7 @@ pub(crate) fn show_map(
         let begins = |glow| matches!(glow, Glow::Purple(_));
         beacons.list().iter().find(|beacon| begins(beacon.glow)).map(|beacon| beacon.at)
     });
-    let devit = City::at(player.position()) == City::Devit;
+    let torina = City::at(player.position()) == City::Torina;
     for (part, mut node, mut visibility, image, turn, text) in &mut parts {
         let mut visible = true;
         let mut put = |at: Vec2| {
@@ -287,15 +325,26 @@ pub(crate) fn show_map(
             }
             MapPart::Picture => {
                 put(-view.0.round());
-                if devit && node.width != Val::Px(DEVIT_PICTURE.x) {
+                if torina && node.width != Val::Px(TORINA_PICTURE.x) {
                     (node.width, node.height) =
-                        (Val::Px(DEVIT_PICTURE.x), Val::Px(DEVIT_PICTURE.y));
+                        (Val::Px(TORINA_PICTURE.x), Val::Px(TORINA_PICTURE.y));
                     if let Some(mut image) = image {
-                        image.image = assets.load("textures/devit_map.png");
+                        image.image = assets.load("textures/torina_map.png");
                     }
                 }
             }
-            MapPart::Seaside => visible = !devit,
+            MapPart::Seaside => visible = !torina,
+            MapPart::Torina => visible = torina,
+            MapPart::SecondHouse => {
+                visible = torina;
+                let name = if progress.second_house { OWNED } else { LOCKED };
+                let picture = assets.load(format!("textures/{name}.png"));
+                if let Some(mut image) = image {
+                    if image.image != picture {
+                        image.image = picture;
+                    }
+                }
+            }
             MapPart::Player => {
                 put(on_picture(player.position()) - ICON / 2.0);
                 let heading = heading(&player, &driving, &vehicles);
@@ -311,7 +360,7 @@ pub(crate) fn show_map(
                 }
                 None => visible = false,
             },
-            MapPart::House(_) if devit => visible = false,
+            MapPart::House(_) if torina => visible = false,
             MapPart::House(house) => {
                 let name = if progress.houses[*house] { OWNED } else { LOCKED };
                 let picture = assets.load(format!("textures/{name}.png"));
@@ -352,8 +401,23 @@ mod tests {
         });
         assert!(share > 0.9, "{share}");
 
-        let file = crate::modelfmt::asset_root().join("textures/devit_map.png");
+        let file = crate::modelfmt::asset_root().join("textures/torina_map.png");
         let size = image::image_dimensions(file).unwrap();
-        assert_eq!(DEVIT_PICTURE, Vec2::new(size.0 as f32, size.1 as f32));
+        assert_eq!(TORINA_PICTURE, Vec2::new(size.0 as f32, size.1 as f32));
+    }
+
+    #[test]
+    fn the_signs_of_torina_stand_at_its_doors() {
+        let town = crate::torina::Town::read().unwrap();
+        let door = |room: &str| {
+            town.doors.iter().find(|door| door.room == room).unwrap().at - TORINA_CORNER
+        };
+        assert_eq!(door("home"), TORINA_HOME);
+        assert_eq!(door("house2"), TORINA_HOUSE);
+        assert_eq!(door("weapons"), TORINA_SHOP);
+        for name in [GUN_SHOP, OWNED, LOCKED] {
+            let file = crate::modelfmt::asset_root().join(format!("textures/{name}.png"));
+            assert!(file.is_file(), "{name}");
+        }
     }
 }

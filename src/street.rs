@@ -1,5 +1,7 @@
-//! Light poles and phone booths, `obj_column1` and `obj_phonebooth`: people
-//! walk round them, and a vehicle that is fast enough knocks them over.
+//! Light poles and phone booths, `obj_column1` and `obj_phonebooth`, and the
+//! three kinds of light poles in Torina City, `labacolona`: people walk round
+//! them, and a vehicle that is fast enough knocks them over. The rules of
+//! Crimelife 2 are the same as those of Crimelife 3.
 //!
 //! In the original both tilt to a random side and end half in the ground. Here
 //! they fall the way they are hit and lie on the street.
@@ -9,10 +11,11 @@ use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
 use crate::library::Library;
-use crate::modelfmt::{gm_to_bevy, ModelCache};
+use crate::modelfmt::{asset_root, gm_to_bevy, ModelCache};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::PlayerState;
 use crate::steps::Stepped;
+use crate::torina::Drawing;
 use crate::world::{placed_rotation, room_objects, CollisionWorld};
 
 /// `d3d_transform_set_scaling(6.4, 6.4, 6.4)`
@@ -35,9 +38,43 @@ const SLIDE: f32 = 5.0;
 const REPAIR_DISTANCE: f32 = 2_600.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Pole,
     Booth,
+    Lamp(Lamp),
+}
+
+/// The light poles of Torina City.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lamp {
+    /// With an arm that holds the light.
+    Arm,
+    /// With a globe on top.
+    Globe,
+    /// Like the first, but twice as large.
+    Tall,
+}
+
+impl Lamp {
+    pub const ALL: [Self; 3] = [Self::Arm, Self::Globe, Self::Tall];
+
+    /// As `make_torina.py` calls it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Arm => "arm",
+            Self::Globe => "globe",
+            Self::Tall => "tall",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|lamp| lamp.name() == name)
+    }
+
+    pub fn drawing(self) -> Option<Drawing> {
+        let file = asset_root().join(format!("torina/lamp_{}.bin", self.name()));
+        Drawing::parse(&std::fs::read(file).ok()?)
+    }
 }
 
 impl Kind {
@@ -49,10 +86,12 @@ impl Kind {
         }
     }
 
-    fn model(self) -> (&'static str, &'static str) {
+    /// Model and texture; the lamps are drawings.
+    fn model(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Self::Pole => ("column1", "b_background709"),
-            Self::Booth => ("phonebooth", "b_tex_phonebooth"),
+            Self::Pole => Some(("column1", "b_background709")),
+            Self::Booth => Some(("phonebooth", "b_tex_phonebooth")),
+            Self::Lamp(_) => None,
         }
     }
 
@@ -62,12 +101,15 @@ impl Kind {
         match self {
             Self::Pole => (Vec2::ZERO, 2.5),
             Self::Booth => (Vec2::new(-4.5, 0.0), 8.0),
+            Self::Lamp(Lamp::Arm) => (Vec2::new(-3.0, 0.0), 3.0),
+            Self::Lamp(Lamp::Globe) => (Vec2::ZERO, 3.0),
+            Self::Lamp(Lamp::Tall) => (Vec2::new(-6.0, 0.0), 6.0),
         }
     }
 
     fn sound(self) -> Sfx {
         match self {
-            Self::Pole => Sfx::PoleHit,
+            Self::Pole | Self::Lamp(_) => Sfx::PoleHit,
             Self::Booth => Sfx::BoothHit,
         }
     }
@@ -79,6 +121,9 @@ impl Kind {
             // The arm points along -90 of the model.
             Self::Pole => &[0.0, 180.0],
             Self::Booth => &[0.0, 90.0, 180.0, 270.0],
+            Self::Lamp(Lamp::Globe) => &[],
+            // Here the arm points ahead.
+            Self::Lamp(_) => &[90.0, 270.0],
         };
         let turns = sides.iter().map(|side| turn_between(turned, towards + side));
         turns.min_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0)
@@ -104,7 +149,7 @@ pub struct Post {
 }
 
 impl Post {
-    fn new(kind: Kind, origin: Vec2, direction: f32) -> Self {
+    pub fn new(kind: Kind, origin: Vec2, direction: f32) -> Self {
         let (offset, radius) = kind.foot();
         let at = origin + direction_vector(direction) * offset.x;
         Self { kind, origin, direction, at, radius, standing: true, strength: STRENGTH }
@@ -261,7 +306,7 @@ pub fn setup_street(
     collision: Res<CollisionWorld>,
 ) {
     for (index, post) in collision.posts.iter().enumerate() {
-        let (model, texture) = post.kind.model();
+        let Some((model, texture)) = post.kind.model() else { continue };
         let corners = cache.models.get(model).map_or(Vec::new(), |model| {
             model.verts.iter().map(|vertex| gm_to_bevy(*vertex) * SCALE).collect()
         });
@@ -273,6 +318,35 @@ pub fn setup_street(
             Stepped::new(start),
             start,
         ));
+    }
+}
+
+/// Puts up the lamps of Torina City once that town is built.
+pub fn add_lamps(
+    commands: &mut Commands,
+    library: &mut Library,
+    collision: &mut CollisionWorld,
+    lamps: &[(Lamp, Vec2, f32)],
+) {
+    for lamp in Lamp::ALL {
+        let Some(drawing) = lamp.drawing() else {
+            error!("cannot load the light pole {}", lamp.name());
+            continue;
+        };
+        let corners: Vec<Vec3> = drawing.corners().collect();
+        for (_, at, direction) in lamps.iter().filter(|other| other.0 == lamp) {
+            let post = Post::new(Kind::Lamp(lamp), *at, *direction);
+            let start = upright(&post);
+            let item = Furniture {
+                post: collision.posts.len(),
+                corners: corners.clone(),
+                fall: None,
+                at_rest: true,
+            };
+            let pole = commands.spawn((item, Stepped::new(start), start)).id();
+            drawing.spawn_under(commands, library, pole);
+            collision.posts.push(post);
+        }
     }
 }
 
@@ -332,9 +406,20 @@ mod tests {
 
     const ROOM: &str = include_str!("../assets/room399.tsv");
 
+    const KINDS: [Kind; 5] = [
+        Kind::Pole,
+        Kind::Booth,
+        Kind::Lamp(Lamp::Arm),
+        Kind::Lamp(Lamp::Globe),
+        Kind::Lamp(Lamp::Tall),
+    ];
+
     fn corners(kind: Kind) -> Vec<Vec3> {
+        if let Kind::Lamp(lamp) = kind {
+            return lamp.drawing().expect("its file").corners().collect();
+        }
         let cache = crate::modelfmt::load_model_cache();
-        let model = &cache.models[kind.model().0];
+        let model = &cache.models[kind.model().unwrap().0];
         model.verts.iter().map(|vertex| gm_to_bevy(*vertex) * SCALE).collect()
     }
 
@@ -375,7 +460,7 @@ mod tests {
 
     #[test]
     fn they_fall_the_way_they_are_hit_and_lie_on_the_ground() {
-        for kind in [Kind::Pole, Kind::Booth] {
+        for kind in KINDS {
             let (post, corners) = (post(kind), corners(kind));
             let length = corners.iter().map(|corner| corner.y).fold(0.0, f32::max);
             for heading in (0..360).step_by(15) {
@@ -397,7 +482,11 @@ mod tests {
                     let low = seen.iter().map(|at| at.y).fold(f32::MAX, f32::min);
                     let high = seen.iter().map(|at| at.y).fold(f32::MIN, f32::max);
                     assert!((-0.6..0.01).contains(&low), "{kind:?} {heading}: {low}");
-                    let thick = if kind == Kind::Pole { 8.0 } else { 18.0 };
+                    let thick = match kind {
+                        Kind::Pole | Kind::Lamp(Lamp::Arm) => 8.0,
+                        Kind::Lamp(Lamp::Tall) => 14.0,
+                        _ => 18.0,
+                    };
                     assert!(high < thick, "{kind:?} {heading}: {high}");
                     let top = end.transform_point(Vec3::Y * length);
                     let way = Vec2::new(top.x, top.z) - fall.at;

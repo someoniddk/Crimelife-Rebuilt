@@ -207,6 +207,8 @@ pub struct Sockets {
     pub body: Entity,
     /// Right elbow; only figures with separate forearms have one.
     pub hand: Option<Entity>,
+    /// Left elbow.
+    pub left_hand: Option<Entity>,
     /// Right and left knee.
     pub knees: [Option<Entity>; 2],
 }
@@ -257,7 +259,7 @@ pub fn spawn_look(
         attach(commands, body, shape);
     }
 
-    let mut hand = None;
+    let (mut hand, mut left_hand) = (None, None);
     for (side, [arm, forearm]) in [[RIGHT_ARM, RIGHT_FOREARM], [LEFT_ARM, LEFT_FOREARM]]
         .into_iter()
         .enumerate()
@@ -277,6 +279,7 @@ pub fn spawn_look(
                 hand = Some(elbow);
                 commands.entity(part).insert(soft(true));
             } else {
+                left_hand = Some(elbow);
                 commands.entity(part).insert(soft(false));
             }
         }
@@ -302,7 +305,7 @@ pub fn spawn_look(
             knees[side] = Some(knee);
         }
     }
-    Sockets { body, hand, knees }
+    Sockets { body, hand, left_hand, knees }
 }
 
 /// Root transform of a figure standing at a room position.

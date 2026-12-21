@@ -137,7 +137,9 @@ class Reader:
     def font(self):
         self.version(540)
         font = {'font': self.text(), **self.ints('size bold italic first last')}
-        self.bytes(0x600 * 4)
+        # Of each letter: x, y, width, height, shift and offset.
+        cells = struct.unpack('<1536i', self.bytes(0x600 * 4))
+        font['letters'] = [cells[i:i + 6] for i in range(0, 1536, 6)]
         font['image'] = (self.int(), self.int(), self.packed())
         return font
 

@@ -1,2 +1,3 @@
 target/
 .sentry-native/
+__pycache__/

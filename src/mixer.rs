@@ -196,13 +196,19 @@ pub enum Slot {
     Shop,
     /// One of the recordings that play around the player.
     Ambience(usize),
+    /// The roar of the flamethrower while it is fired.
+    Flamethrower,
+    /// The crackle of the nearest person on fire.
+    Fire,
 }
 
 impl Slot {
     fn bus(self) -> Bus {
         match self {
             Self::Music | Self::Theme | Self::Shop => Bus::Music,
-            Self::Engine | Self::Skid | Self::Phone | Self::Taxi => Bus::Effects,
+            Self::Engine | Self::Skid | Self::Phone | Self::Taxi | Self::Flamethrower | Self::Fire => {
+                Bus::Effects
+            }
             Self::Rain | Self::Ambience(_) => Bus::Ambience,
         }
     }

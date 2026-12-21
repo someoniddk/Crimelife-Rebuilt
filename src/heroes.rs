@@ -10,7 +10,7 @@ use crate::library::Library;
 use crate::player::Headgear;
 use crate::progress::Progress;
 use crate::rig::{Outfit, Shape, Sockets};
-use crate::vehicles::{Rider, Vehicle};
+use crate::vehicles::{Rider, Stranger, Vehicle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Hero {
@@ -198,24 +198,28 @@ pub fn mark_clothes(
     }
 }
 
-/// Show who is played. People on motorcycles look like Eric, as they do in the
-/// original, unless it is the player who rides.
+/// Show who is played. On a bike that the player does not ride sits a
+/// townsperson, not the player's double.
+#[allow(clippy::type_complexity)]
 pub fn show_hero(
     progress: Res<Progress>,
     riders: Query<&Rider>,
     vehicles: Query<&Vehicle>,
-    mut looks: Query<(&Look, &ChildOf, &mut Visibility)>,
+    mut looks: Query<(&Look, &ChildOf, &mut Visibility), Without<Stranger>>,
+    mut strangers: Query<(&ChildOf, &mut Visibility), (With<Stranger>, Without<Look>)>,
 ) {
-    for (look, parent, mut visibility) in &mut looks {
-        let stranger = riders
+    let stranger_rides = |parent: &ChildOf| {
+        riders
             .get(parent.parent())
-            .is_ok_and(|rider| !vehicles.get(rider.0).is_ok_and(Vehicle::driven_by_player));
-        let shown = if stranger { Hero::Eric } else { progress.hero };
-        visibility.set_if_neq(if look.0 == shown {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+            .is_ok_and(|rider| !vehicles.get(rider.0).is_ok_and(Vehicle::driven_by_player))
+    };
+    let show = |shown: bool| if shown { Visibility::Inherited } else { Visibility::Hidden };
+    for (look, parent, mut visibility) in &mut looks {
+        let shown = look.0 == progress.hero && !stranger_rides(parent);
+        visibility.set_if_neq(show(shown));
+    }
+    for (parent, mut visibility) in &mut strangers {
+        visibility.set_if_neq(show(stranger_rides(parent)));
     }
 }
 

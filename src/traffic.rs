@@ -15,8 +15,8 @@ use crate::player::{blocked_at, CameraRig, PlayerState};
 use crate::roads::Lane;
 use crate::tanks::{STANDOFF, WAR};
 use crate::vehicles::{
-    spawn_vehicle, way_out, Autopilot, Driver, DrivingState, Vehicle, VehicleSpec, FBI_TRUCK,
-    POLICE_CAR, TANK, TRAFFIC_ROSTER,
+    self, spawn_vehicle, way_out, Autopilot, Driver, DrivingState, Vehicle, VehicleSpec,
+    FBI_TRUCK, TANK,
 };
 use crate::world::CollisionWorld;
 
@@ -36,16 +36,20 @@ const DIRECT_DISTANCE: f32 = 420.0;
 /// Tanks in town at once.
 const MOST_TANKS: usize = 2;
 
-fn roll_spec(wanted: u8, rng: &mut impl Rng) -> &'static VehicleSpec {
-    let civilian = TRAFFIC_ROSTER[rng.gen_range(0..TRAFFIC_ROSTER.len())];
+/// Torina City has the cars and the police car of Crimelife 2; the FBI and
+/// the army, which that game does not have, come in those of Crimelife 3.
+fn roll_spec(city: City, wanted: u8, rng: &mut impl Rng) -> &'static VehicleSpec {
+    let roster = vehicles::roster(city);
+    let civilian = roster[rng.gen_range(0..roster.len())];
+    let police = vehicles::police_car(city);
     match (wanted, rng.gen_range(0..8)) {
         (5.., 0..=1) => &TANK,
         (5.., 2..=3) => &FBI_TRUCK,
-        (5.., 4..=6) => &POLICE_CAR,
+        (5.., 4..=6) => police,
         (3..=4, 0..=1) => &FBI_TRUCK,
-        (3..=4, 2..=4) => &POLICE_CAR,
-        (1..=2, 0..=2) => &POLICE_CAR,
-        (0, 0) => &POLICE_CAR,
+        (3..=4, 2..=4) => police,
+        (1..=2, 0..=2) => police,
+        (0, 0) => police,
         _ => civilian,
     }
 }
@@ -99,7 +103,7 @@ pub fn renew_traffic(
         if !(nearest..1500.0).contains(&distance) || taken || intro.needs(spot) {
             continue;
         }
-        let spec = match roll_spec(crime.wanted, &mut rng) {
+        let spec = match roll_spec(City::at(here), crime.wanted, &mut rng) {
             spec if spec.has_cannon() && tanks >= MOST_TANKS => &FBI_TRUCK,
             spec => spec,
         };
@@ -181,7 +185,7 @@ pub fn steer_traffic(
         let shelling = chasing && vehicle.spec.has_cannon() && crime.wanted >= WAR;
         if chasing && !shelling && distance < ARREST_DISTANCE && driving.speed < 4.0 {
             let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
-            crew.write(NewPed::driver_of(vehicle.spec, spot));
+            crew.write(NewPed::driver_of(&vehicle, spot));
             vehicle.driver = Driver::Nobody;
             continue;
         }
@@ -280,7 +284,7 @@ mod tests {
         let mut rng = rand::thread_rng();
         let mut share = |wanted, crew| {
             (0..4000)
-                .filter(|_| roll_spec(wanted, &mut rng).crew == Some(crew))
+                .filter(|_| roll_spec(City::Seaside, wanted, &mut rng).crew == Some(crew))
                 .count()
         };
         assert!(share(0, Crew::Cop) < share(1, Crew::Cop));
@@ -288,5 +292,15 @@ mod tests {
         assert!(share(3, Crew::Fbi) > 0);
         assert_eq!(share(4, Crew::Army), 0);
         assert!(share(5, Crew::Army) > 0);
+    }
+
+    /// Torina City drives the cars of Crimelife 2, its police included.
+    #[test]
+    fn torina_drives_the_cars_of_crimelife_2() {
+        let mut rng = rand::thread_rng();
+        for _ in 0..400 {
+            let spec = roll_spec(City::Torina, 1, &mut rng);
+            assert!(spec.paint(0).starts_with("s_tex_cl2_"), "{}", spec.name);
+        }
     }
 }

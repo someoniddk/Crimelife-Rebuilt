@@ -14,7 +14,7 @@ use crate::cities::City;
 use crate::heroes::{Hero, Look, LEGS, SHOES, TORSO};
 use crate::library::Library;
 use crate::modelfmt::{gm_to_bevy, ModelCache};
-use crate::npcs::{Crew, NewPed};
+use crate::npcs::{Crew, NewPed, PedKind};
 use crate::pad::Pad;
 use crate::physics::{self, direction_vector, CarMotion, Controls, Handling};
 use crate::player::{blocked_at, CameraRig, Player, PlayerState, HATS, SPAWN_X, SPAWN_Y};
@@ -162,6 +162,11 @@ struct Ride {
     head: ([f32; 2], f32),
     /// Bikes lean into the corner by this multiple of the body roll.
     lean: f32,
+    /// How far the whole rider sits from where the poses were made: forwards,
+    /// to the left and up.
+    seat: [f32; 3],
+    /// Which of Franky's poses of `make_franky.py` fits the bike.
+    franky: &'static str,
 }
 
 pub struct VehicleSpec {
@@ -212,7 +217,10 @@ impl VehicleSpec {
     }
 
     pub fn is_tall(&self) -> bool {
-        matches!(self.name, "Fire truck" | "Tank")
+        // Crimelife 2 also lifts the camera above its box truck, the ambulance
+        // built on it and the school bus (`camzval = 40`).
+        matches!(self.name, "Fire truck" | "Tank" | "Bus" | "School bus")
+            || self.model == BOX_TRUCK.model
     }
 
     pub fn has_cannon(&self) -> bool {
@@ -325,6 +333,21 @@ pub const FBI_TRUCK: VehicleSpec = VehicleSpec {
     crew: Some(Crew::Fbi),
     ..car("FBI truck", "ambul", "fbitruck", 1, 3.6, 11.0, wheels(RIMS[2], 1.5, AMBULANCE_WHEELS))
 };
+/// The bus of Crimelife 2, whose wheels are a part of the model.
+pub const BUS: VehicleSpec = VehicleSpec {
+    handling: &physics::FIRE_TRUCK,
+    ..car("Bus", "bus", "bus", 1, 1.0, 23.0, None)
+};
+const CROSS_RIDE: Ride = Ride {
+    legs: "legsoncrossbike",
+    legs_offset: [0.0; 3],
+    body: "bdyoncrossbike",
+    body_offset: [0.0; 3],
+    head: ([-0.475, 1.581], 0.2),
+    lean: 4.0,
+    seat: [0.0; 3],
+    franky: "crossbike",
+};
 pub const CROSSBIKE: VehicleSpec = VehicleSpec {
     wheels: Some(Wheels {
         model: "bkwheel",
@@ -334,14 +357,7 @@ pub const CROSSBIKE: VehicleSpec = VehicleSpec {
         steer: 2.0,
     }),
     handling: &physics::CROSS_BIKE,
-    ride: Some(Ride {
-        legs: "legsoncrossbike",
-        legs_offset: [0.0; 3],
-        body: "bdyoncrossbike",
-        body_offset: [0.0; 3],
-        head: ([-0.475, 1.581], 0.2),
-        lean: 4.0,
-    }),
+    ride: Some(CROSS_RIDE),
     ..car("Cross bike", "crossbike", "crossbike", 3, 6.5, 12.0, None)
 };
 pub const STREET_BIKE: VehicleSpec = VehicleSpec {
@@ -360,6 +376,8 @@ pub const STREET_BIKE: VehicleSpec = VehicleSpec {
         body_offset: [0.0; 3],
         head: ([-0.173, 0.826], -24.7),
         lean: 4.0,
+        seat: [0.0; 3],
+        franky: "sbbike",
     }),
     ..car("Street bike", "sbbike", "sbbike", 3, 6.5, 11.0, None)
 };
@@ -379,6 +397,8 @@ pub const VESPA: VehicleSpec = VehicleSpec {
         body_offset: [-0.1, 0.0, 0.03],
         head: ([-0.872, 1.001], -9.8),
         lean: 2.0,
+        seat: [0.0; 3],
+        franky: "vespa",
     }),
     ..car("Vespa", "vespa", "vespa", 5, 6.5, 12.0, None)
 };
@@ -404,6 +424,151 @@ pub const TANK: VehicleSpec = VehicleSpec {
     ..car("Tank", "tank1", "tank", 1, 4.0, 25.0, None)
 };
 
+// The vehicles of Crimelife 2, made by `tools/crimelife2/make_vehicles.py`.
+// Their wheels stand where the Draw events of its objects put them
+// (`object955buick` and the rest), and are as large as those events make them.
+const BUICK_WHEELS: &[[f32; 3]] = &[
+    [19.0, -35.0, 7.0],
+    [-14.0, -35.0, 7.0],
+    [19.0, 26.0, 7.0],
+    [-14.0, 26.0, 7.0],
+];
+const BOX_TRUCK_WHEELS: &[[f32; 3]] = &[
+    [21.0, -42.0, 8.0],
+    [-16.0, -42.0, 8.0],
+    [21.0, 48.0, 8.0],
+    [-16.0, 48.0, 8.0],
+];
+const BMW_WHEELS: &[[f32; 3]] = &[
+    [18.0, -38.0, 7.0],
+    [-13.0, -38.0, 7.0],
+    [19.0, 28.0, 7.0],
+    [-14.0, 28.0, 7.0],
+];
+const HUMMER_WHEELS: &[[f32; 3]] = &[
+    [22.0, -35.0, 9.0],
+    [-16.0, -35.0, 9.0],
+    [22.0, 32.0, 9.0],
+    [-16.0, 32.0, 9.0],
+];
+const CRUISER_WHEELS: &[[f32; 3]] = &[
+    [18.0, -38.0, 7.0],
+    [-12.0, -38.0, 7.0],
+    [17.0, 21.0, 7.0],
+    [-14.0, 21.0, 7.0],
+];
+const RIO_WHEELS: &[[f32; 3]] = &[
+    [16.5, -27.0, 7.0],
+    [-13.0, -27.0, 7.0],
+    [16.5, 26.0, 7.0],
+    [-13.0, 26.0, 7.0],
+];
+const PICKUP_WHEELS: &[[f32; 3]] = &[
+    [19.5, -29.0, 7.0],
+    [-15.0, -29.0, 7.0],
+    [21.0, 26.0, 7.0],
+    [-16.0, 26.0, 7.0],
+];
+/// The cab and the Mustang.
+const SEDAN_WHEELS: &[[f32; 3]] = &[
+    [18.0, -33.0, 7.0],
+    [-13.0, -33.0, 7.0],
+    [19.0, 28.0, 7.0],
+    [-14.0, 28.0, 7.0],
+];
+const FORKLIFT_WHEELS: &[[f32; 3]] = &[
+    [13.0, 13.0, 5.0],
+    [-8.0, 13.0, 5.0],
+    [13.0, -17.0, 5.0],
+    [-8.0, -17.0, 5.0],
+];
+const CHOPPER_WHEELS: &[[f32; 3]] = &[
+    [1.5, -24.0, 7.0],
+    [1.5, 16.0, 7.0],
+];
+
+pub const BUICK: VehicleSpec = car(
+    "Buick", "cl2_buick", "cl2_buick", 4, 1.0, 16.0, wheels(RIMS[0], 1.5, BUICK_WHEELS),
+);
+pub const BOX_TRUCK: VehicleSpec = VehicleSpec {
+    handling: &physics::VAN,
+    ..car("Box truck", "cl2_boxtruck", "cl2_boxtruck", 1, 1.0, 6.0, wheels(RIMS[0], 1.7, BOX_TRUCK_WHEELS))
+};
+pub const BMW: VehicleSpec = car(
+    "BMW", "cl2_bmw", "cl2_bmw", 4, 1.0, 15.0, wheels(RIMS[1], 1.5, BMW_WHEELS),
+);
+pub const HUMMER: VehicleSpec = car(
+    "H2", "cl2_h2", "cl2_h2", 3, 1.0, 23.0, wheels(RIMS[4], 2.0, HUMMER_WHEELS),
+);
+pub const CRUISER: VehicleSpec = VehicleSpec {
+    crew: Some(Crew::Cop),
+    cargo: Some(("cl2_lightbar", "s_tex_cl2_lightbar_0")),
+    ..car("Police car", "cl2_police", "cl2_police", 1, 1.0, 17.0, wheels(RIMS[3], 1.5, CRUISER_WHEELS))
+};
+pub const RIO: VehicleSpec = car(
+    "Rio", "cl2_rio", "cl2_rio", 5, 1.0, 4.0, wheels(RIMS[1], 1.5, RIO_WHEELS),
+);
+pub const PICKUP: VehicleSpec = car(
+    "Pickup", "cl2_pickup", "cl2_pickup", 4, 1.0, 11.0, wheels(RIMS[1], 1.5, PICKUP_WHEELS),
+);
+pub const MEDIC_TRUCK: VehicleSpec = VehicleSpec {
+    handling: &physics::VAN,
+    ..car("Ambulance", "cl2_boxtruck", "cl2_ambulance", 1, 1.0, 6.0, wheels(RIMS[0], 1.7, BOX_TRUCK_WHEELS))
+};
+pub const CAB: VehicleSpec = car(
+    "Taxi", "cl2_taxi", "cl2_taxi", 1, 1.0, 4.0, wheels(RIMS[1], 1.5, SEDAN_WHEELS),
+);
+pub const FASTBACK: VehicleSpec = car(
+    "Mustang", "cl2_mustang", "cl2_mustang", 3, 1.0, 14.0, wheels(RIMS[1], 1.5, SEDAN_WHEELS),
+);
+pub const SCHOOL_BUS: VehicleSpec = VehicleSpec {
+    handling: &physics::FIRE_TRUCK,
+    cargo: Some(("cl2_schoolbus_wheels", "s_tex_cl2_buswheels_0")),
+    ..car("School bus", "cl2_schoolbus", "cl2_schoolbus", 1, 1.0, 8.0, None)
+};
+pub const FORKLIFT: VehicleSpec = VehicleSpec {
+    handling: &physics::FORKLIFT,
+    ..car("Forklift", "cl2_forklift", "cl2_forklift", 1, 1.0, 8.0, wheels("s_tx_wheel_5", 1.1, FORKLIFT_WHEELS))
+};
+/// Saved at the scale of the cross bike, whose riders sit on it: a little
+/// further back and lower, on its long and low seat.
+pub const CHOPPER: VehicleSpec = VehicleSpec {
+    wheels: Some(Wheels {
+        model: "cl2_chopper_wheel",
+        texture: RIMS[1],
+        scale: 1.0,
+        offsets: CHOPPER_WHEELS,
+        steer: 2.0,
+    }),
+    handling: &physics::STREET_BIKE,
+    ride: Some(Ride {
+        seat: [-2.0, 0.0, -4.0],
+        ..CROSS_RIDE
+    }),
+    ..car("Chopper", "cl2_chopper", "cl2_chopper", 1, 6.5, 11.5, None)
+};
+
+/// What drives through Torina City, as in `ped_car_par` of Crimelife 2.
+pub const TORINA_TRAFFIC: [&VehicleSpec; 9] = [
+    &BUICK, &BOX_TRUCK, &BMW, &HUMMER, &RIO, &CAB, &PICKUP, &FASTBACK, &CHOPPER,
+];
+
+/// What the townspeople of a town drive.
+pub fn roster(city: City) -> &'static [&'static VehicleSpec] {
+    match city {
+        City::Seaside => &TRAFFIC_ROSTER,
+        City::Torina => &TORINA_TRAFFIC,
+    }
+}
+
+/// The police car of a town.
+pub fn police_car(city: City) -> &'static VehicleSpec {
+    match city {
+        City::Seaside => &POLICE_CAR,
+        City::Torina => &CRUISER,
+    }
+}
+
 /// What the townspeople drive.
 pub const TRAFFIC_ROSTER: [&VehicleSpec; 15] = [
     &MUSTANG, &H2, &GOLF, &LOWRIDER, &STREET_BIKE, &VESPA, &CROSSBIKE, &PROBE, &SMART, &VAN,
@@ -412,10 +577,11 @@ pub const TRAFFIC_ROSTER: [&VehicleSpec; 15] = [
 /// Parking spots, and the way the cars on them face.
 /// For tests that look vehicles up by their names.
 #[cfg(test)]
-pub const ALL_VEHICLES: [&VehicleSpec; 22] = [
+pub const ALL_VEHICLES: [&VehicleSpec; 36] = [
     &MUSTANG, &LOWRIDER, &GOLF, &PROBE, &MERCURY, &TAXI, &RAM, &FATHER_RAM, &SMART, &H2, &VAN,
     &FIRE_TRUCK, &AMBULANCE, &POLICE_CAR, &FBI_TRUCK, &CROSSBIKE, &STREET_BIKE, &VESPA,
-    &DELIVERY_VESPA, &R8, &GALLARDO, &TANK,
+    &DELIVERY_VESPA, &R8, &GALLARDO, &TANK, &BUS, &BUICK, &BOX_TRUCK, &BMW, &HUMMER, &CRUISER,
+    &RIO, &PICKUP, &MEDIC_TRUCK, &CAB, &FASTBACK, &SCHOOL_BUS, &FORKLIFT, &CHOPPER,
 ];
 
 const PARKING_SPOTS: [(&str, f32); 4] = [
@@ -475,6 +641,8 @@ pub struct Vehicle {
     /// Of a tank that drives itself.
     pub gun: Gun,
     bump_pause: u32,
+    /// Who drives it when the player does not, and gets out when it is taken.
+    pub rider: PedKind,
 }
 
 impl Vehicle {
@@ -686,6 +854,12 @@ pub(crate) struct Wheel {
 #[require(Visibility)]
 pub(crate) struct Rider(pub Entity);
 
+/// The townsperson on a bike, in the clothes of `Vehicle::rider`; the looks of
+/// the heroes are for the player.
+#[derive(Component)]
+#[require(Transform, Visibility)]
+pub(crate) struct Stranger;
+
 /// What a rider may have on the head: the helmet (0), or something from the
 /// player's wardrobe.
 #[derive(Component)]
@@ -724,7 +898,8 @@ pub fn setup_vehicles(
     // Have every mesh and texture ready before traffic needs it.
     for spec in TRAFFIC_ROSTER
         .into_iter()
-        .chain([&POLICE_CAR, &FBI_TRUCK, &TANK])
+        .chain(TORINA_TRAFFIC)
+        .chain([&POLICE_CAR, &CRUISER, &FBI_TRUCK, &TANK])
     {
         for paint in 0..spec.paints {
             library.solid(&spec.paint(paint));
@@ -792,7 +967,11 @@ pub fn spawn_vehicle(
         held: false,
         gun: Gun::default(),
         bump_pause: 0,
+        rider: spec
+            .crew
+            .map_or_else(|| PedKind::civilian(&mut rand::thread_rng()), PedKind::Law),
     };
+    let rider_kind = vehicle.rider;
     let root = vehicle.root();
     let vehicle_half = vehicle.half;
     let shadow = if spec.ride.is_some() {
@@ -855,16 +1034,21 @@ pub fn spawn_vehicle(
         let [franky_body, franky_legs, franky_shoes] =
             [TORSO, LEGS, SHOES].map(|piece| Hero::Franky.first(library, piece));
         let helmet = library.solid("s_sprite2560_0");
+        // Townspeople wear what Eric does in the same places of the picture.
+        let stranger_body = library.solid(&rider_kind.body_texture());
+        let stranger_legs = library.solid(rider_kind.legs_texture());
+        let seat = Transform::from_translation(gm_to_bevy(ride.seat));
         let rider = commands
             .spawn((
                 Rider(entity),
-                Transform::default(),
+                seat,
                 Visibility::Hidden,
                 ChildOf(chassis),
             ))
             .id();
         let [eric, franky] =
             Hero::ALL.map(|hero| commands.spawn((Look(hero), ChildOf(rider))).id());
+        let stranger = commands.spawn((Stranger, ChildOf(rider))).id();
         let mut add = |look, model: &str, scale, offset, material| {
             commands.spawn((
                 Mesh3d(library.part(model, [scale; 3], offset)),
@@ -874,19 +1058,27 @@ pub fn spawn_vehicle(
             ));
         };
         add(eric, ride.legs, spec.scale, ride.legs_offset, eric_legs);
+        add(stranger, ride.legs, spec.scale, ride.legs_offset, stranger_legs);
         for piece in 0..4 {
             let model = format!("{}_{piece}", ride.body);
             add(eric, &model, spec.scale, ride.body_offset, eric_body.clone());
+            add(stranger, &model, spec.scale, ride.body_offset, stranger_body.clone());
         }
         // Franky's hair leaves no room for hats, so he always wears a helmet.
-        let sits = |part| format!("fk_{}_{part}", spec.model);
+        let sits = |part| format!("fk_{}_{part}", ride.franky);
         add(franky, &sits("body"), 1.0, [0.0; 3], franky_body);
         add(franky, &sits("legs"), 1.0, [0.0; 3], franky_legs);
         add(franky, &sits("shoes"), 1.0, [0.0; 3], franky_shoes);
-        add(franky, &sits("helmet"), 1.0, [0.0; 3], helmet);
+        add(franky, &sits("helmet"), 1.0, [0.0; 3], helmet.clone());
         let ([ahead, up], nose) = ride.head;
         let head = Transform::from_xyz(ahead * spec.scale, up * spec.scale, 0.0)
             .with_rotation(Quat::from_rotation_z(nose.to_radians()));
+        commands.spawn((
+            Mesh3d(library.part("helmet", [spec.scale; 3], [0.0; 3])),
+            MeshMaterial3d(helmet),
+            head,
+            ChildOf(stranger),
+        ));
         let hats = HATS.into_iter().enumerate();
         let hats = hats.map(|(number, model)| (model, format!("s_tex_hats_{number}")));
         let worn = std::iter::once(("helmet", "s_sprite2560_0".to_string())).chain(hats);
@@ -1029,7 +1221,7 @@ pub fn enter_and_leave(
     if let Driver::Autopilot(_) = vehicle.driver {
         // The driver is thrown out on the far side.
         let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
-        peds.write(NewPed::driver_of(vehicle.spec, spot));
+        peds.write(NewPed::driver_of(&vehicle, spot));
     }
     vehicle.driver = Driver::Player;
     vehicle.motion.velocity = Vec2::ZERO;
@@ -1438,10 +1630,7 @@ pub fn tilt_vehicles(
         let Ok(vehicle) = vehicles.get(chassis.0) else {
             continue;
         };
-        // A bike on one wheel turns about that wheel.
-        let rise = vehicle.wheelie.to_radians().sin() * vehicle.half.x * 0.5;
-        let at = Transform::from_xyz(0.0, vehicle.spec.body_height + rise, 0.0);
-        stepped.set(at.with_rotation(body_tilt(vehicle)));
+        stepped.set(body_place(vehicle));
     }
     for (wheel, mut stepped) in &mut wheels {
         let Ok(vehicle) = vehicles.get(wheel.vehicle) else {
@@ -1452,15 +1641,7 @@ pub fn tilt_vehicles(
             Some(wheels) if front => vehicle.motion.steering * wheels.steer,
             _ => 0.0,
         };
-        let mut at = wheel_place(wheel.offset, vehicle.motion.wheel_spin, turn);
-        if vehicle.spec.ride.is_some() {
-            // The wheels of a bike lean with it.
-            let lean = body_tilt(vehicle);
-            at.translation = lean * at.translation;
-            at.translation.y += vehicle.wheelie.to_radians().sin() * vehicle.half.x * 0.5;
-            at.rotation = lean * at.rotation;
-        }
-        stepped.set(at);
+        stepped.set(wheel_at(vehicle, wheel.offset, turn));
     }
     for (rider, mut visibility) in &mut riders {
         let ridden = vehicles
@@ -1474,6 +1655,31 @@ pub fn tilt_vehicles(
     }
 }
 
+/// Where the body is. A car rolls and pitches about its middle, on its springs.
+fn body_place(vehicle: &Vehicle) -> Transform {
+    let at = Transform::from_xyz(0.0, vehicle.spec.body_height, 0.0);
+    if vehicle.spec.ride.is_some() {
+        return bike_lean(vehicle) * at;
+    }
+    at.with_rotation(body_tilt(vehicle))
+}
+
+fn wheel_at(vehicle: &Vehicle, offset: [f32; 3], steering: f32) -> Transform {
+    let at = wheel_place(offset, vehicle.motion.wheel_spin, steering);
+    match vehicle.spec.ride {
+        Some(_) => bike_lean(vehicle) * at,
+        None => at,
+    }
+}
+
+/// A bike, body and wheels in one piece, leans about the ground under its
+/// middle; on one wheel it also rises, to turn about that wheel. The original
+/// tilts the wheels less than the body, which puts them through the frame.
+fn bike_lean(vehicle: &Vehicle) -> Transform {
+    let rise = vehicle.wheelie.to_radians().sin() * vehicle.half.x * 0.5;
+    Transform::from_xyz(0.0, rise, 0.0).with_rotation(body_tilt(vehicle))
+}
+
 fn body_tilt(vehicle: &Vehicle) -> Quat {
     let motion = &vehicle.motion;
     let roll = match &vehicle.spec.ride {
@@ -1482,6 +1688,17 @@ fn body_tilt(vehicle: &Vehicle) -> Quat {
     };
     let pitch = motion.pitch + vehicle.wheelie;
     Quat::from_rotation_z(pitch.to_radians()) * Quat::from_rotation_x(roll.to_radians())
+}
+
+/// A vehicle that stands somewhere.
+#[cfg(test)]
+pub fn parked(spec: &'static VehicleSpec, position: Vec2, heading: f32) -> Vehicle {
+    Vehicle {
+        spec,
+        half: half_size(&crate::modelfmt::load_model_cache(), spec),
+        motion: CarMotion { heading, ..default() },
+        ..tests::test_car(position, Vec2::ZERO)
+    }
 }
 
 #[cfg(test)]
@@ -1516,7 +1733,7 @@ mod tests {
         }
     }
 
-    fn test_car(position: Vec2, velocity: Vec2) -> Vehicle {
+    pub(super) fn test_car(position: Vec2, velocity: Vec2) -> Vehicle {
         Vehicle {
             spec: &MUSTANG,
             position,
@@ -1536,6 +1753,7 @@ mod tests {
             held: false,
             gun: Gun::default(),
             bump_pause: 0,
+            rider: PedKind::Man(0),
         }
     }
 
@@ -1666,7 +1884,7 @@ mod tests {
             wheel_position([17.0, -28.0, 7.0]),
             Vec3::new(28.0, 7.0, -17.0)
         );
-        for spec in TRAFFIC_ROSTER {
+        for spec in TRAFFIC_ROSTER.into_iter().chain(TORINA_TRAFFIC) {
             for offset in spec.wheels.as_ref().unwrap().offsets {
                 let wheel = wheel_position(*offset);
                 assert!(wheel.x.abs() > wheel.z.abs(), "{} {wheel}", spec.name);
@@ -1687,26 +1905,55 @@ mod tests {
     }
 
     #[test]
+    fn the_wheels_of_a_bike_stay_where_they_are_on_its_frame() {
+        for spec in [&STREET_BIKE, &CROSSBIKE, &VESPA, &CHOPPER] {
+            let mut bike = test_car(Vec2::ZERO, Vec2::ZERO);
+            bike.spec = spec;
+            let on_frame = |bike: &Vehicle, offset| {
+                let frame = body_place(bike).compute_affine();
+                frame.inverse() * wheel_at(bike, offset, 0.0).compute_affine()
+            };
+            let offsets = spec.wheels.as_ref().unwrap().offsets;
+            let upright: Vec<_> = offsets.iter().map(|offset| on_frame(&bike, *offset)).collect();
+            bike.motion.roll = 5.0;
+            bike.motion.pitch = 3.0;
+            bike.wheelie = 20.0;
+            assert!(body_place(&bike).rotation.angle_between(Quat::IDENTITY) > 0.3);
+            for (offset, before) in offsets.iter().zip(upright) {
+                let after = on_frame(&bike, *offset);
+                assert!(after.abs_diff_eq(before, 1e-3), "{}: {before:?} {after:?}", spec.name);
+            }
+        }
+    }
+
+    #[test]
     fn every_model_and_texture_exists() {
         let cache = crate::modelfmt::load_model_cache();
         let textures = crate::modelfmt::asset_root().join("textures");
-        let specs = TRAFFIC_ROSTER
-            .into_iter()
-            .chain(FIXED_VEHICLES.map(|fixed| fixed.1))
-            .chain([&POLICE_CAR, &FBI_TRUCK, &TANK, &FATHER_RAM]);
+        let specs = ALL_VEHICLES.into_iter().chain(FIXED_VEHICLES.map(|fixed| fixed.1));
         for spec in specs {
             let mut models = vec![spec.model.to_string()];
+            let mut pictures: Vec<String> = (0..spec.paints).map(|paint| spec.paint(paint)).collect();
             models.extend(spec.second_model.map(String::from));
-            models.extend(spec.wheels.as_ref().map(|wheels| wheels.model.to_string()));
+            if let Some(wheels) = &spec.wheels {
+                models.push(wheels.model.to_string());
+                pictures.push(wheels.texture.to_string());
+            }
+            if let Some((model, texture)) = spec.cargo {
+                models.push(model.to_string());
+                pictures.push(texture.to_string());
+            }
             if let Some(ride) = &spec.ride {
                 models.push(ride.legs.to_string());
                 models.extend((0..4).map(|piece| format!("{}_{piece}", ride.body)));
+                let franky = ["body", "legs", "shoes", "helmet"];
+                models.extend(franky.map(|part| format!("fk_{}_{part}", ride.franky)));
             }
             for model in models {
                 assert!(cache.models.contains_key(&model), "{}: {model}", spec.name);
             }
-            for paint in 0..spec.paints {
-                let file = textures.join(format!("{}.png", spec.paint(paint)));
+            for picture in pictures {
+                let file = textures.join(format!("{picture}.png"));
                 assert!(file.exists(), "{file:?}");
             }
             let half = half_size(&cache, spec);

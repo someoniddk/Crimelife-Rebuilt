@@ -23,6 +23,9 @@ pub struct Progress {
     /// Next vehicle wanted by the garage.
     pub thefts: usize,
     pub houses: [bool; HOUSES],
+    /// Torina City's second house, `SafeHouse2`, once bought; the first one,
+    /// where the bus stops, is the player's from the start.
+    pub second_house: bool,
     /// One bit for each achievement.
     pub achievements: u32,
     /// `global.playersteps`
@@ -50,6 +53,7 @@ impl Default for Progress {
             thefts: 0,
             // The third house has been Eric's all along.
             houses: [false, false, true],
+            second_house: false,
             achievements: 0,
             walked: 0.0,
             run_over: 0,
@@ -109,6 +113,7 @@ impl Saved {
             ("races", p.races.to_string()),
             ("thefts", p.thefts.to_string()),
             ("houses", list(p.houses.iter().map(|own| (*own as u8).to_string()).collect())),
+            ("second_house", (p.second_house as u8).to_string()),
             ("achievements", p.achievements.to_string()),
             ("walked", p.walked.to_string()),
             ("run_over", p.run_over.to_string()),
@@ -159,6 +164,7 @@ impl Saved {
                 houses: std::array::from_fn(|house| {
                     owned.get(house).map_or(first.houses[house], |own| *own == 1)
                 }),
+                second_house: number::<u8>(&rows, "second_house") == Some(1),
                 achievements: number(&rows, "achievements").unwrap_or(0),
                 walked: number(&rows, "walked").unwrap_or(0.0),
                 run_over: number(&rows, "run_over").unwrap_or(0),
@@ -332,7 +338,7 @@ impl Saved {
     pub fn summary(&self) -> String {
         let houses = self.progress.houses.iter().filter(|owned| **owned).count();
         let hero = self.progress.hero.name();
-        if self.progress.city == City::Devit {
+        if self.progress.city == City::Torina {
             let city = self.progress.city.name();
             return format!(
                 "{hero}, {city}    ${}    {:02}:{:02}",
@@ -410,10 +416,6 @@ pub fn begin_game(
             warn!("cannot put the last game aside: {error}");
         }
     }
-    // The taxi only knows the way through Seaside City.
-    if next.as_ref().map_or(progress.city, |saved| saved.progress.city) == City::Devit {
-        intro.cancel();
-    }
     if let Some(saved) = next {
         saved.apply(&mut progress, &mut crime, &mut clock, &mut weapons);
         // `CL3_INTRO` shows it without starting a new game.
@@ -470,12 +472,13 @@ mod tests {
                 races: 2,
                 thefts: 7,
                 houses: [true, false, true],
+                second_house: true,
                 achievements: 0b101,
                 walked: 12.5,
                 run_over: 31,
                 blown_up: 4,
                 hero: Hero::Franky,
-                city: City::Devit,
+                city: City::Torina,
                 clothes: [12, 2, 4],
             },
             money: 12_345,
@@ -494,6 +497,7 @@ mod tests {
         assert_eq!(Saved::read("missions x\nmoney 3\n"), None);
         let old = Saved::read("missions 2\nmoney 50\n").unwrap();
         assert_eq!((old.progress.houses, old.hours), ([false, false, true], 8));
+        assert!(!old.progress.second_house);
         assert_eq!((old.progress.hero, old.progress.city), (Hero::Eric, City::Seaside));
         // Nobody wears what he does not have.
         let odd = "missions 2\nmoney 50\nhero Eric\nclothes 12 2 4\n";

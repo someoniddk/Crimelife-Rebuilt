@@ -4,7 +4,7 @@ use std::fs;
 use std::sync::Arc;
 
 use crate::cities::City;
-use crate::devit::DevitPlan;
+use crate::torina::TorinaPlan;
 use crate::layers::{separate, Triangle};
 use crate::modelfmt::{
     asset_root, build_mesh, cutout_material, gm_to_bevy, wall_mesh, ModelCache,
@@ -31,8 +31,8 @@ pub struct CollisionWorld {
     rooms: Vec<RoomPlan>,
     /// Poles and phone booths.
     pub posts: Vec<Post>,
-    /// What is solid in Devit City, once one is there.
-    pub devit: Option<DevitPlan>,
+    /// What is solid in Torina City, once one is there.
+    pub torina: Option<TorinaPlan>,
 }
 
 /// Rooms inside buildings lie this far east of the town.
@@ -239,8 +239,8 @@ impl CollisionWorld {
         if x > INDOORS {
             return self.room_height(Vec2::new(x, y)) > 0.0;
         }
-        if City::at(Vec2::new(x, y)) == City::Devit {
-            return self.devit.as_ref().is_none_or(|plan| plan.blocked(Vec2::new(x, y)));
+        if City::at(Vec2::new(x, y)) == City::Torina {
+            return self.torina.as_ref().is_none_or(|plan| plan.blocked(Vec2::new(x, y)));
         }
         for chunk in &self.chunks {
             // The original map pieces spawn their 256px collision sprite at
@@ -278,8 +278,8 @@ impl CollisionWorld {
         if point.x > INDOORS {
             return self.room_height(point);
         }
-        if City::at(point) == City::Devit {
-            return self.devit.as_ref().map_or(0.0, |plan| plan.height(point));
+        if City::at(point) == City::Torina {
+            return self.torina.as_ref().map_or(0.0, |plan| plan.height(point));
         }
         HeightMap::index(point)
             .and_then(|index| self.heights.0.get(index).copied())

@@ -441,9 +441,9 @@ impl MainMenu {
             }
             Page::Pause => items.extend([
                 button(112.0, 160.0, 150.0, "RESUME", Deed::Resume),
-                button(112.0, 208.0, 150.0, "MAIN MENU", Deed::Ask(Ask::Leave)),
-                button(112.0, 256.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
-                button(112.0, 304.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
+                button(112.0, 208.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
+                button(112.0, 256.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
+                button(112.0, 304.0, 150.0, "MAIN MENU", Deed::Ask(Ask::Leave)),
                 quit(348.0),
             ]),
             Page::Load => {
@@ -1337,7 +1337,7 @@ fn draw_item(
         What::City(city) => {
             let (name, detail) = match city {
                 City::Seaside => ("city_seaside", "The town of Crimelife 3"),
-                City::Devit => ("city_devit", "The town of Crimelife 2 (work in progress)"),
+                City::Torina => ("city_torina", "The town of Crimelife 2 (work in progress)"),
             };
             draw_card(shapes, area, chosen, city.name(), detail);
             let area = [left + 10.0, top + 10.0, width - 20.0, 250.0];
@@ -1819,8 +1819,8 @@ mod tests {
         assert_eq!(press(&mut menu, Deed::Back), (Some(Page::Hero), None));
         assert_eq!(menu.cursor, Hero::Franky as usize);
         press(&mut menu, Deed::Play(Hero::Franky));
-        let begun = Begin::New(Hero::Franky, City::Devit);
-        assert_eq!(press(&mut menu, Deed::Go(City::Devit)), (None, Some(begun)));
+        let begun = Begin::New(Hero::Franky, City::Torina);
+        assert_eq!(press(&mut menu, Deed::Go(City::Torina)), (None, Some(begun)));
         assert!(menu.in_game);
     }
 
@@ -1836,11 +1836,11 @@ mod tests {
         let leave = menu.items().into_iter().position(|item| {
             matches!(&item.what, What::Button(label, Deed::Ask(Ask::Leave)) if label == "MAIN MENU")
         });
-        assert_eq!(leave, Some(1), "right under RESUME");
+        assert_eq!(leave, Some(3), "right above QUIT");
         perform(Deed::Ask(Ask::Leave), &mut settings, &mut menu, &mut beginning, &mut exit);
         assert_eq!(menu.cursor, 1, "NO is chosen first");
         perform(Deed::No, &mut settings, &mut menu, &mut beginning, &mut exit);
-        assert!(!menu.restart && menu.page == Some(Page::Pause) && menu.cursor == 1);
+        assert!(!menu.restart && menu.page == Some(Page::Pause) && menu.cursor == 3);
         perform(Deed::Ask(Ask::Leave), &mut settings, &mut menu, &mut beginning, &mut exit);
         perform(Deed::Yes, &mut settings, &mut menu, &mut beginning, &mut exit);
         assert!(menu.restart && beginning.0.is_none());
@@ -1919,7 +1919,7 @@ mod tests {
             "hero_eric",
             "hero_franky",
             "city_seaside",
-            "city_devit",
+            "city_torina",
         ] {
             assert!(asset_root().join(format!("textures/{name}.png")).is_file(), "{name}");
         }

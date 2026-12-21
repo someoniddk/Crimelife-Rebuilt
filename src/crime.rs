@@ -113,6 +113,22 @@ impl Crime {
         };
     }
 
+    /// One star less, with the police calmed down to the middle of the stars
+    /// that are left, so that they neither come back nor go at once.
+    /// `false` if the player was not wanted.
+    pub fn lose_star(&mut self) -> bool {
+        if self.wanted == 0 {
+            return false;
+        }
+        self.wanted -= 1;
+        let stars = self.wanted as usize;
+        self.nerves = match stars {
+            0 => 0.0,
+            _ => (STARS[stars - 1].1 + STARS[stars].0) / 2.0,
+        };
+        true
+    }
+
     pub fn forget(&mut self) {
         self.wanted = 0;
         self.nerves = 0.0;
@@ -192,6 +208,28 @@ pub fn visit_paint_shop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The star of Torina City takes one star away, and it stays away.
+    #[test]
+    fn a_star_that_is_taken_away_stays_away() {
+        for wanted in 1..=5u8 {
+            let mut crime = Crime::default();
+            crime.upset(MOST_NERVES);
+            for _ in 0..10 {
+                crime.step();
+            }
+            while crime.wanted > wanted {
+                crime.lose_star();
+            }
+            assert_eq!(crime.wanted, wanted);
+            assert!(crime.lose_star());
+            for _ in 0..30 {
+                crime.step();
+            }
+            assert_eq!(crime.wanted, wanted - 1);
+        }
+        assert!(!Crime::default().lose_star());
+    }
 
     #[test]
     fn stars_follow_the_originals_thresholds() {

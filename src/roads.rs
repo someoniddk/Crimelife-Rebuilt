@@ -7,7 +7,7 @@
 use bevy::math::Vec2;
 use rand::Rng;
 
-use crate::cities::{City, DEVIT_CORNER};
+use crate::cities::{City, TORINA_CORNER};
 
 /// Distance between the middle of the road and the middle of a lane.
 const LANE: f32 = 36.0;
@@ -110,9 +110,9 @@ const STREETS: &[(usize, usize)] = &[
     (24, 29),
 ];
 
-/// Corners of Devit City, whose numbers begin here.
-const DEVIT: usize = CROSSINGS.len() + BENDS.len();
-const DEVIT_CORNERS: [Vec2; 41] = [
+/// Corners of Torina City, whose numbers begin here.
+const TORINA: usize = CROSSINGS.len() + BENDS.len();
+const TORINA_CORNERS: [Vec2; 41] = [
     // 0: the northern side of the boulevard, and 5: the southern one
     Vec2::new(2640.0, 770.0),
     Vec2::new(5180.0, 770.0),
@@ -163,7 +163,7 @@ const DEVIT_CORNERS: [Vec2; 41] = [
     Vec2::new(15360.0, 2560.0),
     Vec2::new(17280.0, 3440.0),
 ];
-const DEVIT_STREETS: &[(usize, usize)] = &[
+const TORINA_STREETS: &[(usize, usize)] = &[
     (0, 1),
     (1, 2),
     (2, 3),
@@ -221,10 +221,10 @@ const DEVIT_STREETS: &[(usize, usize)] = &[
 fn corner(index: usize) -> Vec2 {
     if index < CROSSINGS.len() {
         CROSSINGS[index]
-    } else if index < DEVIT {
+    } else if index < TORINA {
         BENDS[index - CROSSINGS.len()]
     } else {
-        DEVIT_CORNER + DEVIT_CORNERS[index - DEVIT]
+        TORINA_CORNER + TORINA_CORNERS[index - TORINA]
     }
 }
 
@@ -232,7 +232,7 @@ fn corner(index: usize) -> Vec2 {
 fn streets(city: City) -> impl Iterator<Item = (usize, usize)> {
     let (streets, first) = match city {
         City::Seaside => (STREETS, 0),
-        City::Devit => (DEVIT_STREETS, DEVIT),
+        City::Torina => (TORINA_STREETS, TORINA),
     };
     streets.iter().map(move |&(a, b)| (first + a, first + b))
 }
@@ -250,7 +250,7 @@ impl Lane {
     }
 
     fn city(self) -> City {
-        if self.from < DEVIT { City::Seaside } else { City::Devit }
+        if self.from < TORINA { City::Seaside } else { City::Torina }
     }
 
     fn ahead(self) -> Vec2 {
@@ -305,7 +305,7 @@ impl Lane {
     pub fn next_towards(self, target: Vec2) -> Lane {
         let goal = Lane::nearest(target, self.direction());
         let city = self.city();
-        let count = DEVIT + DEVIT_CORNERS.len();
+        let count = TORINA + TORINA_CORNERS.len();
         let mut cost: Vec<f32> = vec![f32::INFINITY; count];
         for end in [goal.from, goal.to] {
             cost[end] = corner(end).distance(target);
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn lanes_are_on_the_right_and_free_of_obstacles() {
         let mut world = town_collision();
-        world.devit = Some(crate::devit::Town::read().unwrap().plan);
+        world.torina = Some(crate::torina::Town::read().unwrap().plan);
         for lane in City::ALL.into_iter().flat_map(Lane::all) {
             let mut along = 0.0;
             while along <= lane.length() {
@@ -397,8 +397,8 @@ mod tests {
 
     #[test]
     fn the_police_find_their_way_from_anywhere() {
-        let devit = DEVIT_CORNER + Vec2::new(17280.0, 2000.0);
-        for target in [Vec2::new(7470.0, 5200.0), Vec2::new(4000.0, 8352.0), devit] {
+        let torina = TORINA_CORNER + Vec2::new(17280.0, 2000.0);
+        for target in [Vec2::new(7470.0, 5200.0), Vec2::new(4000.0, 8352.0), torina] {
             for start in Lane::all(City::at(target)) {
                 let mut lane = start;
                 let mut crossings = 0;

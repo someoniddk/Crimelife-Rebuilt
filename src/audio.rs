@@ -30,6 +30,8 @@ const MUSIC_GAIN: f32 = 0.3;
 const THEME_GAIN: f32 = 0.7;
 const SPEECH_GAIN: f32 = 0.85;
 const HEARING: f32 = 1000.0;
+const FLAMETHROWER_GAIN: f32 = 0.55;
+const FIRE_GAIN: f32 = 0.8;
 const DIAL: &str = "audio/radio/tuning.ogg";
 
 #[derive(Clone, Copy)]
@@ -86,6 +88,13 @@ pub enum Sfx {
     Crush,
     PoleHit,
     BoothHit,
+    /// The bus of Torina City's intro stops, waits and drives off.
+    BusStop,
+    /// The flamethrower catches as the trigger is pulled, and dies away after.
+    FlameIgnite,
+    FlameRelease,
+    /// A health pack or a star of Torina City is taken (Crimelife 2's sound 10).
+    Pickup,
 }
 
 impl Sfx {
@@ -112,7 +121,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 50] = [
+    const TABLE: [(&'static str, f32); 54] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -163,11 +172,15 @@ impl Sfx {
         ("0671_sndCarsmsh", 0.9),
         ("0252_kolonahit", 0.9),
         ("0260_sound260", 0.9),
+        ("bus/stop", 0.7),
+        ("fire/ignite", 0.6),
+        ("fire/release", 0.6),
+        ("pickups/take", 0.7),
     ];
 }
 
 /// What the people behind the counters say.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     BurgersWelcome,
     BurgersOrder,
@@ -180,11 +193,18 @@ pub enum Line {
     WeaponsSoldPistol,
     WeaponsSoldBig,
     WeaponsGoodbye,
+    /// Talking to the dealer at his counter.
+    WeaponsTalk,
+    WeaponsSoldShotgun,
+    WeaponsSoldRocket,
+    WeaponsSoldFlamethrower,
+    WeaponsSoldArmor,
+    WeaponsBroke,
 }
 
 impl Line {
     /// In declaration order: every way to say it, as files in `audio/voices`.
-    const FILES: [&'static [&'static str]; 11] = [
+    const FILES: [&'static [&'static str]; 17] = [
         &["burgers_welcome"],
         &["burgers_order_1", "burgers_order_2"],
         &["burgers_sold_1", "burgers_sold_2", "burgers_sold_3", "burgers_sold_4"],
@@ -196,6 +216,12 @@ impl Line {
         &["weapons_sold_pistol"],
         &["weapons_sold_big"],
         &["weapons_goodbye"],
+        &["weapons_talk"],
+        &["weapons_sold_shotgun"],
+        &["weapons_sold_rocket"],
+        &["weapons_sold_flamethrower"],
+        &["weapons_sold_armor"],
+        &["weapons_broke_1", "weapons_broke_2"],
     ];
 }
 
@@ -222,8 +248,10 @@ impl Engine {
 
     fn for_vehicle(name: &str) -> Self {
         match name {
-            "Van" | "Ambulance" | "Fire truck" | "FBI truck" => Self::Heavy,
-            "Street bike" => Self::StreetBike,
+            "Van" | "Ambulance" | "Fire truck" | "FBI truck" | "Box truck" | "School bus" => {
+                Self::Heavy
+            }
+            "Street bike" | "Chopper" => Self::StreetBike,
             "Cross bike" => Self::CrossBike,
             "Vespa" => Self::Vespa,
             "Tank" => Self::Tank,
@@ -271,6 +299,10 @@ pub struct GameAudio {
     skid: Arc<Clip>,
     rain: Arc<Clip>,
     phone: Arc<Clip>,
+    /// Of the bus in Torina City's intro.
+    bus_engine: Arc<Clip>,
+    flamethrower: Arc<Clip>,
+    burning: Arc<Clip>,
     /// Every way to say each line, and how often it was said already, so that
     /// they take turns.
     lines: Vec<(Vec<Arc<Clip>>, AtomicUsize)>,
@@ -374,6 +406,27 @@ impl GameAudio {
             ENGINE_GAIN * nearness * nearness,
             engine_pitch(speed),
         );
+    }
+
+    /// The same for the bus that brings the player to Torina City.
+    pub fn bus(&self, distance: Option<f32>) {
+        let nearness = (1.0 - distance.unwrap_or(HEARING) / HEARING).max(0.0);
+        let clip = distance.map(|_| &self.bus_engine);
+        self.mixer.set_loop(Slot::Taxi, clip, ENGINE_GAIN * nearness, 1.0);
+    }
+
+    /// Call every frame: whether the flamethrower is being fired.
+    pub fn flamethrower(&self, firing: bool) {
+        let clip = firing.then_some(&self.flamethrower);
+        self.mixer.set_loop(Slot::Flamethrower, clip, FLAMETHROWER_GAIN, 1.0);
+    }
+
+    /// Call every frame: how far away the nearest person on fire is, if
+    /// anybody burns, in room pixels.
+    pub fn fire(&self, distance: Option<f32>) {
+        let nearness = (1.0 - distance.unwrap_or(HEARING) / HEARING).max(0.0);
+        let clip = distance.filter(|_| nearness > 0.0).map(|_| &self.burning);
+        self.mixer.set_loop(Slot::Fire, clip, FIRE_GAIN * nearness * nearness, 1.0);
     }
 
     pub fn play(&self, sound: Sfx) {
@@ -544,6 +597,9 @@ pub fn setup_audio(mut commands: Commands, mut sources: ResMut<Assets<MixerSourc
         skid: Arc::new(load_clip("0002_sndSkid").into_loop()),
         rain: Arc::new(load_clip("0637_snd_Rain").into_loop()),
         phone: Arc::new(load_clip("0654_phone_ringtone").into_loop()),
+        bus_engine: Arc::new(load_clip("bus/engine").into_loop()),
+        flamethrower: Arc::new(load_clip("fire/flamethrower").into_loop()),
+        burning: Arc::new(load_clip("fire/burning").into_loop()),
         lines: Line::FILES
             .iter()
             .map(|ways| {
@@ -624,12 +680,13 @@ mod tests {
             .iter()
             .map(|(name, _)| *name)
             .chain(Engine::FILES)
-            .chain(["0002_sndSkid", "0637_snd_Rain", "0654_phone_ringtone"]);
+            .chain(["0002_sndSkid", "0637_snd_Rain", "0654_phone_ringtone", "bus/engine"])
+            .chain(["fire/flamethrower", "fire/burning"]);
         for name in names {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::BoothHit as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::Pickup as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Tank as usize + 1, Engine::FILES.len());
     }
 
@@ -638,7 +695,7 @@ mod tests {
         for name in Line::FILES.into_iter().flatten() {
             assert!(read_ogg(&voice_path(name)).is_ok(), "{name}");
         }
-        assert_eq!(Line::WeaponsGoodbye as usize + 1, Line::FILES.len());
+        assert_eq!(Line::WeaponsBroke as usize + 1, Line::FILES.len());
     }
 
     #[test]
@@ -649,6 +706,7 @@ mod tests {
     #[test]
     fn the_music_of_the_intro_decodes() {
         assert!(read_ogg(&asset_root().join(crate::intro::MUSIC)).is_ok());
+        assert!(read_ogg(&asset_root().join(crate::arrival::MUSIC)).is_ok());
     }
 
     #[test]

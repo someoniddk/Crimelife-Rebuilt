@@ -1,5 +1,5 @@
 //! Ways to earn money besides the story: races, the taxi, the fire brigade,
-//! the garage that pays for stolen cars and, in Devit City, the ambulance. All
+//! the garage that pays for stolen cars and, in Torina City, the ambulance. All
 //! of them can be left alone. Each town has its own streets for them; a saved
 //! game is always in one town, so its races and thefts count for that one.
 
@@ -61,14 +61,14 @@ const SEASIDE: Work = Work {
 
 /// Crimelife 2 has none of these: its streets are chosen from its map, with
 /// Crimelife 3's rewards and times.
-const DEVIT: Work = Work {
+const TORINA: Work = Work {
     race_marker: Vec2::new(-34650.0, 1700.0),
-    races: &DEVIT_RACES,
-    addresses: &DEVIT_ADDRESSES,
+    races: &TORINA_RACES,
+    addresses: &TORINA_ADDRESSES,
     // A yard by the docks.
     garage: Vec2::new(-25440.0, 2980.0),
     garage_marker: Vec2::new(-25370.0, 3030.0),
-    thefts: &DEVIT_THEFTS,
+    thefts: &TORINA_THEFTS,
     // On the street before the hospital.
     hospital: Some(Vec2::new(-33328.0, 4620.0)),
 };
@@ -76,7 +76,7 @@ const DEVIT: Work = Work {
 fn work_in(city: City) -> &'static Work {
     match city {
         City::Seaside => &SEASIDE,
-        City::Devit => &DEVIT,
+        City::Torina => &TORINA,
     }
 }
 
@@ -176,7 +176,7 @@ const ADDRESSES: [Vec2; 11] = [
     Vec2::new(5408.0, 2032.0),
     Vec2::new(6288.0, 2256.0),
 ];
-const DEVIT_RACES: [Race; 5] = [
+const TORINA_RACES: [Race; 5] = [
     Race {
         reward: 200,
         start: Vec2::new(-37000.0, 1144.0),
@@ -213,7 +213,7 @@ const DEVIT_RACES: [Race; 5] = [
         points: &[[-36370.0, 11000.0], [-36403.0, 9500.0], [-36398.0, 8000.0], [-36464.0, 6500.0], [-36387.0, 5000.0], [-36300.0, 4200.0], [-36656.0, 3965.0], [-37360.0, 3965.0], [-37360.0, 764.0], [-33538.0, 764.0]],
     },
 ];
-const DEVIT_ADDRESSES: [Vec2; 11] = [
+const TORINA_ADDRESSES: [Vec2; 11] = [
     Vec2::new(-36480.0, 592.0),
     Vec2::new(-37520.0, 1232.0),
     Vec2::new(-37528.0, 1776.0),
@@ -259,17 +259,18 @@ const THEFTS: [(&str, &str, u32); 15] = [
     ("FBI Truck", "FBI truck", 900),
     ("Tank", "Tank", 5000),
 ];
-/// What can be found in Devit City: parked there or driving by.
-const DEVIT_THEFTS: [(&str, &str, u32); 12] = [
-    ("Impala", "Lowrider", 300),
-    ("Dodge Ram", "Ram", 350),
-    ("Golf GTI", "Golf", 380),
-    ("Mercury", "Mercury", 380),
-    ("Van", "Van", 400),
+/// What can be found in Torina City: parked there or driving by. Those are
+/// the cars of Crimelife 2, and Crimelife 3's fire engine.
+const TORINA_THEFTS: [(&str, &str, u32); 12] = [
+    ("Buick", "Buick", 300),
+    ("Kia Rio", "Rio", 320),
+    ("Pickup", "Pickup", 350),
+    ("Box Truck", "Box truck", 400),
     ("Mustang", "Mustang", 420),
     ("Taxi", "Taxi", 420),
+    ("BMW", "BMW", 450),
     ("Hummer H2", "H2", 500),
-    ("MCB-250", "Cross bike", 500),
+    ("Chopper", "Chopper", 550),
     ("Ambulance", "Ambulance", 600),
     ("Fire Truck", "Fire truck", 700),
     ("Cop Car", "Police car", 800),
@@ -914,7 +915,7 @@ mod tests {
     use crate::vehicles::{self, ALL_VEHICLES};
     use crate::world::town_collision;
 
-    const TOWNS: [(City, &Work); 2] = [(City::Seaside, &SEASIDE), (City::Devit, &DEVIT)];
+    const TOWNS: [(City, &Work); 2] = [(City::Seaside, &SEASIDE), (City::Torina, &TORINA)];
 
     #[test]
     fn the_garage_only_asks_for_vehicles_that_exist() {
@@ -927,13 +928,13 @@ mod tests {
         assert_eq!(THEFTS[14].1, vehicles::TANK.name);
     }
 
-    /// The vehicles the garage of Devit City wants can be found there: parked,
+    /// The vehicles the garage of Torina City wants can be found there: parked,
     /// or in the traffic that drives by.
     #[test]
-    fn devit_has_what_its_garage_wants() {
-        let parked = crate::devit::parked_names();
-        let passing = vehicles::TRAFFIC_ROSTER.map(|spec| spec.name);
-        for (_, name, _) in DEVIT_THEFTS {
+    fn torina_has_what_its_garage_wants() {
+        let parked = crate::torina::parked_names();
+        let passing = vehicles::TORINA_TRAFFIC.map(|spec| spec.name);
+        for (_, name, _) in TORINA_THEFTS {
             assert!(parked.contains(&name) || passing.contains(&name), "{name}");
         }
         for job in [TAXI.name, FIRE_TRUCK.name, AMBULANCE.name] {
@@ -946,7 +947,7 @@ mod tests {
         for (city, work) in TOWNS {
             let world = match city {
                 City::Seaside => town_collision(),
-                City::Devit => crate::devit::collision(),
+                City::Torina => crate::torina::collision(),
             };
             let mut spots: Vec<Vec2> = work.addresses.to_vec();
             spots.extend([work.race_marker, work.garage, work.garage_marker]);
@@ -964,11 +965,11 @@ mod tests {
         }
     }
 
-    /// Each leg of a race in Devit City is a street with room for a car.
+    /// Each leg of a race in Torina City is a street with room for a car.
     #[test]
-    fn devit_races_run_on_open_streets() {
-        let world = crate::devit::collision();
-        for (number, race) in DEVIT.races.iter().enumerate() {
+    fn torina_races_run_on_open_streets() {
+        let world = crate::torina::collision();
+        for (number, race) in TORINA.races.iter().enumerate() {
             let mut last = race.start;
             for point in race.points.iter().map(|point| Vec2::from_array(*point)) {
                 let steps = (last.distance(point) / 8.0).ceil() as usize;
@@ -1001,20 +1002,20 @@ mod tests {
         }
     }
 
-    /// From the taxi a car gets to every place of work in Devit City, and
+    /// From the taxi a car gets to every place of work in Torina City, and
     /// close enough to every address to pick somebody up.
     #[test]
-    fn cars_get_to_all_work_in_devit() {
-        let world = crate::devit::collision();
-        let start = crate::devit::job_cars()[0].1;
+    fn cars_get_to_all_work_in_torina() {
+        let world = crate::torina::collision();
+        let start = crate::torina::job_cars()[0].1;
         let mut goals: Vec<(Vec2, f32)> = vec![
-            (DEVIT.race_marker, 30.0),
-            (DEVIT.garage, 30.0),
-            (DEVIT.hospital.unwrap(), 30.0),
+            (TORINA.race_marker, 30.0),
+            (TORINA.garage, 30.0),
+            (TORINA.hospital.unwrap(), 30.0),
         ];
-        goals.extend(crate::devit::job_cars().iter().map(|car| (car.1, 30.0)));
-        goals.extend(DEVIT.addresses.iter().map(|at| (*at, 110.0)));
-        for race in DEVIT.races {
+        goals.extend(crate::torina::job_cars().iter().map(|car| (car.1, 30.0)));
+        goals.extend(TORINA.addresses.iter().map(|at| (*at, 110.0)));
+        for race in TORINA.races {
             goals.push((race.start, 30.0));
             goals.extend(race.points.iter().map(|point| (Vec2::from_array(*point), GATE)));
         }
@@ -1037,12 +1038,12 @@ mod tests {
     }
 
     #[test]
-    fn only_devit_has_an_ambulance_job() {
+    fn only_torina_has_an_ambulance_job() {
         assert!(SEASIDE.hospital.is_none());
-        let world = crate::devit::collision();
-        let hospital = DEVIT.hospital.unwrap();
+        let world = crate::torina::collision();
+        let hospital = TORINA.hospital.unwrap();
         // In front of the hospital's door.
-        let door = crate::cities::City::Devit.hospital_door().0;
+        let door = crate::cities::City::Torina.hospital_door().0;
         assert!(hospital.distance(door) < 250.0, "{hospital} {door}");
         assert!(!blocked_at(&world, hospital.x, hospital.y, 30.0));
     }

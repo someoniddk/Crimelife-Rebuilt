@@ -1,20 +1,21 @@
-//! Inside Devit City: Crimelife 2's own house and the second one, the museum
-//! and the bowling alley. `tools/crimelife2/make_rooms.py` has taken them out of
+//! Inside Torina City: the player's house by the museum, where the bus stops,
+//! the second one near the cinema, which is for sale, the museum, the bowling
+//! alley and the cinema. `tools/crimelife2/make_rooms.py` has taken them out of
 //! the original; they lie among the rooms of `interiors.rs`, far east of both
 //! towns, and the town stands still while one is inside.
 
 use bevy::prelude::*;
 
 use crate::actors::{roam, spawn_actor, Role};
-use crate::audio::{GameAudio, Sfx};
+use crate::audio::{GameAudio, Line, Sfx};
 use crate::beacons::{Beacons, Glow};
 use crate::bowling::Bowling;
 use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
-use crate::devit::{Door, Drawing};
+use crate::torina::{Door, Drawing};
 use crate::dialog::{Dialogs, Question};
 use crate::hud::Notices;
-use crate::interiors::{change_clothes, corner, Place, DEVIT_ROOMS};
+use crate::interiors::{change_clothes, corner, entrance, way_out, Place, GUN_SHOP, TORINA_ROOMS};
 use crate::library::Library;
 use crate::menu::MainMenu;
 use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy};
@@ -29,8 +30,15 @@ use crate::world::{CollisionWorld, RoomPlan, INDOORS};
 
 /// The rooms one walks into, in the order of their numbers in `Place`. The
 /// bowling lane comes last; nobody walks there.
-pub const HALLS: [&str; 5] = ["home", "house2", "museum", "bowling", "lane"];
-pub const LANE: usize = 4;
+pub const HALLS: [&str; 6] = ["home", "house2", "museum", "bowling", "cinema", "lane"];
+pub const LANE: usize = 5;
+const BOWLING: usize = 3;
+/// What Torina City's second house costs; in Crimelife 2 it was free. As much
+/// as the cheaper house of Seaside City.
+pub const SECOND_HOUSE_PRICE: u32 = 9700;
+/// The door of Crimelife 2's weapon shop leads into Weapon-Nation of
+/// Crimelife 3.
+const SHOP: &str = "weapons";
 /// What a game of bowling costs: `bowlplay`.
 pub const BOWLING_PRICE: u32 = 50;
 /// A white picture, for what is drawn in a colour alone.
@@ -53,6 +61,9 @@ pub struct Hall {
     pub pins: Vec<Vec2>,
     pub ball: Option<Vec2>,
     pub view: Option<Vec2>,
+    /// The lane of the bowling game lies in a copy of the alley, `alley.bin`,
+    /// moved this far.
+    pub alley: Option<Vec2>,
     /// What stands in the way: corners and height.
     pub solids: Vec<(Vec2, Vec2, f32)>,
     /// A room without a ceiling shows the colour of the room above its walls:
@@ -80,6 +91,7 @@ impl Hall {
                 "pin" => hall.pins.push(spot(1)?),
                 "ball" => hall.ball = Some(spot(1)?),
                 "view" => hall.view = Some(spot(1)?),
+                "alley" => hall.alley = Some(Vec2::new(number(1)?, number(2)?)),
                 "cover" => {
                     let [_, b, g, r] = u32::from_str_radix(fields.get(2)?, 16).ok()?.to_be_bytes();
                     hall.cover = Some((number(1)?, [r, g, b]));
@@ -150,7 +162,7 @@ impl Hall {
     }
 }
 
-/// The rooms of Devit City and the doors into them.
+/// The rooms of Torina City and the doors into them.
 #[derive(Resource, Default)]
 pub struct Buildings {
     pub halls: Vec<Hall>,
@@ -159,8 +171,41 @@ pub struct Buildings {
 
 impl Buildings {
     pub fn hall(&self, room: usize) -> Option<&Hall> {
-        self.halls.get(room.checked_sub(DEVIT_ROOMS)?)
+        self.halls.get(room.checked_sub(TORINA_ROOMS)?)
     }
+}
+
+/// The colour of the room all around what a room draws: Game Maker fills
+/// what nothing covers with it, so it is a ceiling, four walls and a floor
+/// below everything, in the coordinates of the room, seen from inside.
+fn shell(size: Vec2, drawing: &Drawing, height: f32) -> Mesh {
+    let (mut low, mut high) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(size.x, size.y, height));
+    for corner in drawing.corners() {
+        // Back in Game Maker's axes.
+        let corner = Vec3::new(corner.x, corner.z, corner.y);
+        (low, high) = (low.min(corner), high.max(corner));
+    }
+    let (low, high) = (low - Vec3::ONE, Vec3::new(high.x + 1.0, high.y + 1.0, height));
+    let point = |x: bool, y: bool, z: bool| {
+        let pick = |up: bool, axis: usize| if up { high[axis] } else { low[axis] };
+        gm_to_bevy([pick(x, 0), pick(y, 1), pick(z, 2)]).to_array()
+    };
+    let mut positions = Vec::new();
+    for x in [false, true] {
+        for y in [false, true] {
+            for z in [false, true] {
+                positions.push(point(x, y, z));
+            }
+        }
+    }
+    // Corner `x * 4 + y * 2 + z`; each face twice, so that it shows from
+    // either side.
+    let faces = [[0, 2, 6, 4], [1, 5, 7, 3], [0, 4, 5, 1], [2, 3, 7, 6], [0, 1, 3, 2], [4, 6, 7, 5]];
+    let mut indices = Vec::new();
+    for [a, b, c, d] in faces {
+        indices.extend([a, b, c, a, c, d, a, c, b, a, d, c]);
+    }
+    build_mesh(positions, vec![[0.0, 0.0]; 8], indices)
 }
 
 /// Where one comes out of a door: where its marker puts them, or, if something
@@ -185,30 +230,34 @@ pub fn open(
     doors: &[Door],
 ) -> Buildings {
     let mut buildings = Buildings::default();
+    let folder = asset_root().join("torina/rooms");
+    let drawing = |name: &str| {
+        let data = std::fs::read(folder.join(format!("{name}.bin"))).ok()?;
+        Drawing::parse(&data)
+    };
     for (number, name) in HALLS.iter().enumerate() {
-        let at = corner(DEVIT_ROOMS + number);
-        let folder = asset_root().join("devit/rooms");
-        let drawing = std::fs::read(folder.join(format!("{name}.bin")))
-            .ok()
-            .and_then(|data| Drawing::parse(&data));
+        let at = corner(TORINA_ROOMS + number);
         let hall = std::fs::read_to_string(folder.join(format!("{name}.tsv")))
             .ok()
             .and_then(|text| Hall::parse(&text, at));
-        let (Some(drawing), Some(hall)) = (drawing, hall) else {
+        // The bowling game is played inside a copy of the alley, as large and
+        // as dark above as the alley itself.
+        let alley = hall.as_ref().and_then(|hall| hall.alley).zip(buildings.halls.get(BOWLING));
+        let look = match alley {
+            Some((shift, bowling)) => drawing("alley").map(|alley| (alley, at + shift, bowling.size, bowling.cover)),
+            None => drawing(name).zip(hall.as_ref()).map(|(drawing, hall)| (drawing, at, hall.size, hall.cover)),
+        };
+        let (Some((drawing, place, size, cover)), Some(hall)) = (look, hall) else {
             error!("cannot load the room {name} from {}", folder.display());
             buildings.halls.push(Hall::default());
             continue;
         };
-        drawing.build(commands, library, tiles, at);
-        if let Some((height, colour)) = hall.cover {
-            let corners = [Vec2::ZERO, Vec2::new(hall.size.x, 0.0), hall.size, Vec2::new(0.0, hall.size.y)];
-            let positions = corners.map(|c| gm_to_bevy([c.x, c.y, 0.0]).to_array()).to_vec();
-            // Seen from below.
-            let mesh = build_mesh(positions, vec![[0.0, 0.0]; 4], vec![0, 1, 2, 0, 2, 3]);
+        drawing.build(commands, library, tiles, place);
+        if let Some((height, colour)) = cover {
             commands.spawn((
-                Mesh3d(library.meshes.add(mesh)),
+                Mesh3d(library.meshes.add(shell(size, &drawing, height))),
                 MeshMaterial3d(library.coloured(PLAIN, colour)),
-                Transform::from_translation(gm_to_bevy([at.x, at.y, height])),
+                Transform::from_translation(gm_to_bevy([place.x, place.y, 0.0])),
             ));
         }
         world.add_room(hall.plan(at));
@@ -224,17 +273,22 @@ pub fn open(
         buildings.halls.push(hall);
     }
     for door in doors {
-        match HALLS.iter().position(|name| *name == door.room) {
-            Some(number) => buildings.doors.push((DEVIT_ROOMS + number, door.clone())),
-            None => warn!("a door leads to the unknown room {}", door.room),
-        }
+        let room = match HALLS.iter().position(|name| *name == door.room) {
+            Some(number) => TORINA_ROOMS + number,
+            None if door.room == SHOP => GUN_SHOP,
+            None => {
+                warn!("a door leads to the unknown room {}", door.room);
+                continue;
+            }
+        };
+        buildings.doors.push((room, door.clone()));
     }
     buildings
 }
 
-/// Run condition: the game is played in Devit City.
-pub fn in_devit(progress: Res<Progress>) -> bool {
-    progress.city == crate::cities::City::Devit
+/// Run condition: the game is played in Torina City.
+pub fn in_torina(progress: Res<Progress>) -> bool {
+    progress.city == crate::cities::City::Torina
 }
 
 /// Walking in and out, saving, changing clothes, and the way to the lane.
@@ -246,7 +300,7 @@ pub fn visit(
     (mut beacons, mut dialogs, mut notices): (ResMut<Beacons>, ResMut<Dialogs>, ResMut<Notices>),
     (mut menu, mut clock, mut crime): (ResMut<MainMenu>, ResMut<Clock>, ResMut<Crime>),
     (mut player, mut camera, mut weapons): (ResMut<PlayerState>, ResMut<CameraRig>, ResMut<WeaponState>),
-    (progress, mut bowling): (Res<Progress>, ResMut<Bowling>),
+    (mut progress, mut bowling): (ResMut<Progress>, ResMut<Bowling>),
     mut saves: MessageWriter<SaveGame>,
     mut figure: Query<&mut Stepped, With<Player>>,
 ) {
@@ -265,12 +319,22 @@ pub fn visit(
     };
 
     if let Some(room) = place.inside() {
-        let Some(hall) = buildings.hall(room) else { return };
         // Waking up in hospital also ends a visit.
         if player.x < INDOORS {
             place.forget();
             return;
         }
+        // What there is to do in the shop, `interiors::use_rooms` sees to.
+        if room == GUN_SHOP {
+            if beacons.entered(way_out(GUN_SHOP), Glow::Indoors) {
+                if let Some((back, facing)) = place.leave() {
+                    go(&mut player, back, facing);
+                    audio.say(Line::WeaponsGoodbye);
+                }
+            }
+            return;
+        }
+        let Some(hall) = buildings.hall(room) else { return };
         if beacons.entered(hall.exit, Glow::Indoors) {
             if let Some((back, facing)) = place.leave() {
                 go(&mut player, back, facing);
@@ -325,45 +389,87 @@ pub fn visit(
         return;
     }
 
+    let mut bought = false;
+    if let Some(yes) = dialogs.answer(Question::BuySecondHouse) {
+        if yes && crime.money < SECOND_HOUSE_PRICE {
+            dialogs.say("Not enough money.");
+        } else if yes {
+            crime.money -= SECOND_HOUSE_PRICE;
+            progress.second_house = true;
+            audio.play(Sfx::Money);
+            bought = true;
+        }
+    }
     let on_foot = driving.active.is_none() && crime.alive() && !player.down();
     for (room, door) in &buildings.doors {
+        let for_sale = for_sale(door, &progress);
+        // As in Seaside City: the white glow and the sign of `BUYhouse1`.
+        let glow = if for_sale { Glow::ForSale } else { Glow::Yellow };
         if !on_foot {
-            beacons.show(door.at, Glow::Yellow);
+            beacons.show(door.at, glow);
             continue;
         }
         if player.position().distance(door.at) < 70.0 {
             notices.offer = match door.room.as_str() {
-                "home" => "YOUR HOUSE",
-                "house2" => "YOUR OTHER HOUSE",
-                "museum" => "MUSEUM",
-                "bowling" => "BOWLING",
-                _ => "",
-            }
-            .into();
+                "home" => "YOUR HOUSE".into(),
+                "house2" if for_sale => format!("HOUSE FOR SALE, ${SECOND_HOUSE_PRICE}"),
+                "house2" => "YOUR OTHER HOUSE".into(),
+                "museum" => "MUSEUM".into(),
+                "bowling" => "BOWLING".into(),
+                "cinema" => "CINEMA".into(),
+                SHOP => "WEAPON-NATION".into(),
+                _ => String::new(),
+            };
+        }
+        let entered = beacons.entered(door.at, glow);
+        if entered && for_sale {
+            dialogs.ask(
+                Question::BuySecondHouse,
+                format!("Purchase this house for {SECOND_HOUSE_PRICE}$?"),
+            );
+            continue;
+        }
+        // Into the house that has just been bought, as in Seaside City.
+        let bought = bought && door.room == "house2";
+        if !(entered || bought) {
+            continue;
+        }
+        let back = outside(&world, door);
+        if *room == GUN_SHOP {
+            weapons.put_away();
+            place.enter(GUN_SHOP, back, vector_direction(door.out));
+            go(&mut player, entrance(GUN_SHOP), 270.0);
+            audio.say(Line::WeaponsWelcome);
+            break;
         }
         let Some(hall) = buildings.hall(*room) else { continue };
-        if beacons.entered(door.at, Glow::Yellow) && hall.size != Vec2::ZERO {
+        if hall.size != Vec2::ZERO {
             weapons.put_away();
-            place.enter(*room, outside(&world, door), vector_direction(door.out));
+            place.enter(*room, back, vector_direction(door.out));
             go(&mut player, hall.start, hall.facing());
             break;
         }
     }
 }
 
+/// Whether a door is that of a house still for sale.
+fn for_sale(door: &Door, progress: &Progress) -> bool {
+    door.room == "house2" && !progress.second_house
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::devit::Town;
+    use crate::torina::Town;
 
     fn halls() -> Vec<Hall> {
         HALLS
             .iter()
             .enumerate()
             .map(|(number, name)| {
-                let path = asset_root().join(format!("devit/rooms/{name}.tsv"));
-                let text = std::fs::read_to_string(&path).expect("a room of Devit City");
-                Hall::parse(&text, corner(DEVIT_ROOMS + number)).expect(name)
+                let path = asset_root().join(format!("torina/rooms/{name}.tsv"));
+                let text = std::fs::read_to_string(&path).expect("a room of Torina City");
+                Hall::parse(&text, corner(TORINA_ROOMS + number)).expect(name)
             })
             .collect()
     }
@@ -372,7 +478,7 @@ mod tests {
     fn every_room_is_there_and_has_a_way_out() {
         let halls = halls();
         for (name, hall) in HALLS.iter().zip(&halls) {
-            let data = std::fs::read(asset_root().join(format!("devit/rooms/{name}.bin"))).unwrap();
+            let data = std::fs::read(asset_root().join(format!("torina/rooms/{name}.bin"))).unwrap();
             let drawing = Drawing::parse(&data).expect(name);
             for texture in drawing.textures() {
                 let path = asset_root().join(format!("textures/{texture}.png"));
@@ -389,9 +495,100 @@ mod tests {
         assert!(halls[LANE].ball.is_some() && halls[LANE].view.is_some());
         // Nothing of one room reaches into the next.
         for (number, hall) in halls.iter().enumerate() {
-            let next = corner(DEVIT_ROOMS + number + 1);
-            assert!(corner(DEVIT_ROOMS + number).x + hall.size.x < next.x);
+            let next = corner(TORINA_ROOMS + number + 1);
+            assert!(corner(TORINA_ROOMS + number).x + hall.size.x < next.x);
         }
+    }
+
+    #[test]
+    fn the_second_house_is_for_sale_until_bought_and_the_shop_is_weapon_nation() {
+        let town = Town::read().unwrap();
+        let mut buildings = Buildings::default();
+        for door in &town.doors {
+            let room = match door.room.as_str() {
+                SHOP => GUN_SHOP,
+                name => TORINA_ROOMS + HALLS.iter().position(|hall| *hall == name).unwrap(),
+            };
+            buildings.doors.push((room, door.clone()));
+        }
+        let mut progress = Progress::default();
+        let sale: Vec<&str> = buildings
+            .doors
+            .iter()
+            .filter(|(_, door)| for_sale(door, &progress))
+            .map(|(_, door)| door.room.as_str())
+            .collect();
+        assert_eq!(sale, ["house2"]);
+        // The bus stops at the player's own house, by the museum; the one for
+        // sale is near the cinema.
+        let (stop, _) = crate::arrival::home();
+        let nearest = |to: Vec2| {
+            let doors = buildings.doors.iter().map(|(_, door)| door);
+            doors.min_by(|a, b| a.at.distance(to).total_cmp(&b.at.distance(to))).unwrap()
+        };
+        assert_eq!(nearest(stop).room, "home");
+        assert!(nearest(stop).at.distance(stop) < 300.0);
+        let cinema = buildings.doors.iter().find(|(_, door)| door.room == "cinema").unwrap();
+        let house2 = buildings.doors.iter().find(|(_, door)| door.room == "house2").unwrap();
+        assert!(house2.1.at.distance(cinema.1.at) < house2.1.at.distance(nearest(stop).at));
+        progress.second_house = true;
+        assert!(!buildings.doors.iter().any(|(_, door)| for_sale(door, &progress)));
+        let shop = buildings.doors.iter().filter(|(room, _)| *room == GUN_SHOP).count();
+        assert_eq!(shop, 1);
+    }
+
+    #[test]
+    fn the_game_of_bowling_is_played_inside_a_copy_of_the_alley() {
+        let halls = halls();
+        let lane = &halls[LANE];
+        // The middle lane of room 388 is 64 pixels right of and below that
+        // of room 387: both `object2665`.
+        assert_eq!(lane.alley, Some(Vec2::new(-64.0, -64.0)));
+        let data = std::fs::read(asset_root().join("torina/rooms/alley.bin")).unwrap();
+        let alley = Drawing::parse(&data).expect("alley.bin");
+        for texture in alley.textures() {
+            assert!(asset_root().join(format!("textures/{texture}.png")).is_file(), "{texture}");
+        }
+        // Everything the game shows lies inside the copy.
+        let at = corner(TORINA_ROOMS + LANE) + lane.alley.unwrap();
+        let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
+        for corner in alley.corners() {
+            let spot = at + Vec2::new(corner.x, corner.z);
+            (low, high) = (low.min(spot), high.max(spot));
+        }
+        let shown = lane.pins.iter().copied().chain([lane.ball.unwrap(), lane.view.unwrap()]);
+        for spot in shown {
+            assert!(spot.cmpgt(low + 40.0).all() && spot.cmplt(high - 40.0).all(), "{spot}");
+        }
+        assert!(halls[BOWLING].cover.is_some());
+    }
+
+    #[test]
+    fn one_walks_from_the_door_of_the_cinema_to_its_screen() {
+        let halls = halls();
+        let mut world = CollisionWorld::default();
+        let number = HALLS.iter().position(|name| *name == "cinema").unwrap();
+        let at = corner(TORINA_ROOMS + number);
+        let hall = &halls[number];
+        world.add_room(hall.plan(at));
+        // In front of the first row, below the screen of `object2394`.
+        let screen = at + Vec2::new(448.0, 200.0);
+        let step = 4.0;
+        let mut seen = std::collections::HashSet::from([IVec2::ZERO]);
+        let mut open = vec![IVec2::ZERO];
+        let mut reached = false;
+        while let Some(cell) = open.pop() {
+            let here = hall.start + cell.as_vec2() * step;
+            reached |= here.distance(screen) < 20.0;
+            for way in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+                let next = cell + way;
+                let spot = hall.start + next.as_vec2() * step;
+                if !blocked_at(&world, spot.x, spot.y, 7.0) && seen.insert(next) {
+                    open.push(next);
+                }
+            }
+        }
+        assert!(reached, "through the lobby and the doors of the hall");
     }
 
     #[test]
@@ -399,7 +596,7 @@ mod tests {
         let mut halls = halls();
         let mut world = CollisionWorld::default();
         for (number, hall) in halls.iter().enumerate() {
-            world.add_room(hall.plan(corner(DEVIT_ROOMS + number)));
+            world.add_room(hall.plan(corner(TORINA_ROOMS + number)));
         }
         for hall in &mut halls[..LANE] {
             let before = [hall.bed, hall.wardrobe, hall.bowl, Some(hall.exit)];
@@ -416,13 +613,16 @@ mod tests {
             assert!((24.0..40.0).contains(&apart), "{apart} from the way out");
         }
         let mut town = Town::read().unwrap();
-        world.devit = Some(std::mem::take(&mut town.plan));
-        assert_eq!(town.doors.len(), 4);
+        world.torina = Some(std::mem::take(&mut town.plan));
+        assert_eq!(town.doors.len(), 6);
         for door in &town.doors {
-            let hall = &halls[HALLS.iter().position(|name| *name == door.room).unwrap()];
             let out = outside(&world, door);
             assert!(!blocked_at(&world, out.x, out.y, 7.0), "{}: outside", door.room);
             assert!(out.distance(door.at) > 20.0, "{}: out of the marker", door.room);
+            if door.room == SHOP {
+                continue;
+            }
+            let hall = &halls[HALLS.iter().position(|name| *name == door.room).unwrap()];
             let start = hall.start;
             assert!(!blocked_at(&world, start.x, start.y, 5.0), "{}: start", door.room);
             // From where one comes in, one can walk up to everything there is to

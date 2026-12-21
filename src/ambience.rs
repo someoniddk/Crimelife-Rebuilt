@@ -154,8 +154,8 @@ pub(crate) fn surround_player(
         night: clock.is_night(),
         snow: clock.snowing(),
         rain: clock.raining(),
-        shore: match &collision.devit {
-            Some(devit) if City::at(at) == City::Devit => devit.distance_to_sea(at),
+        shore: match &collision.torina {
+            Some(torina) if City::at(at) == City::Torina => torina.distance_to_sea(at),
             _ => distance_to_shore(at),
         },
         fire: fires

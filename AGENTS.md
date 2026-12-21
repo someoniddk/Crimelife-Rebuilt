@@ -24,22 +24,31 @@ Rust modules:
 - `src/modelfmt.rs` — `.mod` loading, GameMaker→Bevy coordinate conversion, shared mesh builders.
 - `src/world.rs` — room 399 reconstruction, map chunks, collision masks, sea/sky.
 - `src/player.rs` — player rig, camera, movement, animation.
-- `src/npcs.rs` — `pedman1` pedestrian rig, sidewalk movement, pedestrian animation, mission NPC.
+- `src/npcs.rs` — `pedman1` pedestrian rig, sidewalk movement, pedestrian animation, mission NPC. `State::Burning` is CL3's `burningman`: charred (`background1423`), runs 39 steps at 4, falls for 40, leaves 3 notes.
+- `src/flames.rs` — Crimelife 2's flamethrower flames (`object2683`, `Spray` → `Jet`) and the fire on burning people (`Fire`, `sprite2588`). Sounds: `roar` (FixedUpdate, also indoors) plays `Sfx::FlameIgnite`/`FlameRelease`; `sound_flames` (Update) sets the loops `Slot::Flamethrower` and `Slot::Fire` (nearest burning person), silent behind dialogs and the menu. The recordings are cut by the fire part of `tools/convert_sounds.sh` into `assets/audio/fire/`.
 - `src/vehicles.rs` — vehicle specs/meshes, drivable cars, HUD/minimap, traffic (active rewrite area).
 - `src/weapons.rs` — pickups, held weapons, firing, weapon models.
 - `src/missions.rs` — story mission state and markers.
 - `src/audio.rs` — extracted sounds, engine loops, door/horn/collision effects.
 
 - `src/heroes.rs` — Eric and Franky: looks, clothes, and the names swapped in mission texts.
-- `src/cities.rs` — Seaside City and Devit City: bounds, hospital doors, `in_seaside` run condition.
-- `src/devit.rs` — Devit City (Crimelife 2's room `City1`), placed at x = -40000; map, collision, parked cars (plus a taxi and a fire engine for the side jobs), guns, doors. It is the sandbox: no story missions; shops are still missing.
-- `src/buildings.rs` — Devit's interiors (home `SafeHouse1`, `SafeHouse2`, `MuseumIN`, `bowinglIN`), as rooms past `interiors::DEVIT_ROOMS`; doors, saving by the bed, the wardrobe.
-- `src/bowling.rs` — the bowling game of Crimelife 2's room 387 ($50; 8+ pins pay $100, 7 pay $40).
-- `src/jobs.rs` — side jobs with per-town data (`Work`: races, addresses, garage, hospital); Devit adds the ambulance job. A save is in one town, so `races`/`thefts` count for that town.
+- `src/cities.rs` — Seaside City and Torina City: bounds, hospital doors, `in_seaside` run condition.
+- `src/torina.rs` — Torina City (Crimelife 2's room `City1`), placed at x = -40000; map, collision, parked cars (plus CL2's cab and CL3's fire engine for the side jobs), guns, health packs and stars, doors. It is the sandbox: no story missions; Weapon-Nation is its only shop.
+- `src/arrival.rs` — the bus intro of Torina City (Crimelife 2's `introcam1`, `object2505`, `object2506`, `object2508`); `src/intro.rs` has the taxi of Seaside City and what both share (bars, caption, music, skipping).
+- `src/street.rs` — light poles and phone booths that can be knocked over; Torina's lamps (`assets/torina/lamp_*.bin`, `lamp` rows of `places.tsv`) join `CollisionWorld::posts` when the town opens.
+- `src/buildings.rs` — Torina's interiors (`home` = `SafeHouse1`, `house2` = `SafeHouse2`, `MuseumIN`, `bowinglIN`, `CinemaIN`), as rooms past `interiors::TORINA_ROOMS`; doors, saving by the bed, the wardrobe. The bus stops at `house2enter` by the museum, so that door is `home`; `house1enter`, near the cinema, is `house2`, which is for sale (`SECOND_HOUSE_PRICE`, save row `second_house`). A saved game goes on at `arrival::home()`. The `weapons` door (CL2's `weaponshop1enter`) leads into Seaside's `GUN_SHOP`.
+- Weapon-Nation (`interiors.rs`): `WARES` on the tables (pay key) and the dealer's list (`MenuKind::GunShop`, the glow at `DEALER`); the flamethrower has no table spot. Voice lines in `audio::Line`; the clerk's later recordings (`NEW LINES/`) are converted by the `added` part of `tools/convert_sounds.sh`. `hud_armor.png` is made by `tools/make_armor_icon.py`.
+- Weapon pickups (`WeaponState::take`): a new gun is drawn; one already owned only adds ammo.
+- `src/bowling.rs` — the bowling game of Crimelife 2's room 387 ($50; 8+ pins pay $100, 7 pay $40). It is drawn inside `alley.bin`, a copy of room 388 without its pins and people, moved by the `alley` row of `lane.tsv` (made by `make_rooms.py::alley`) so its middle lane is the lane of the game; `buildings::open` draws it in place of `lane.bin`, with the hall's black ceiling.
+- Crimelife 2's vehicles (`vehicles.rs`, `BUICK` … `CHOPPER`, models `cl2_*`): each body is saved already turned and sized as its Draw event does it, so its spec has scale 1 and the event's height as `body_height`. Wheels are `wheel.mod` with that event's positions and sizes. The chopper is saved at the cross bike's scale (6.5) and borrows its rider (`CROSS_RIDE`, moved by `Ride::seat`). Torina's traffic is `TORINA_TRAFFIC` and its police `CRUISER` (`vehicles::roster`, `police_car`); the FBI and the tank stay Crimelife 3's. Names shared with Crimelife 3's cars (Taxi, Ambulance, Police car, Mustang, H2) keep the side jobs and the garage working.
+- `src/pickups.rs` — CL2's `healthpak`, `want_star` and `cre_star` (every 3000 steps a new star where none is); `places.tsv` rows `health`, `star`, `starmaker`. `Crime::lose_star` leaves the police nerves in the middle of the stars that are left.
+- `src/jobs.rs` — side jobs with per-town data (`Work`: races, addresses, garage, hospital); Torina adds the ambulance job. A save is in one town, so `races`/`thefts` count for that town.
+- `src/beacons.rs` — the glowing cylinders (bright at the bottom, as `d3d_draw_cylinder` maps them) and what turns in them: mission letters, and the FOR SALE sign (`Glow::ForSale`, `BUYhouse1`/`BUYhouse2`) at houses not yet bought.
+- Bikes: `vehicles::bike_lean` turns body and wheels together about the ground (the original tilts the wheels less than the body, which put them through the frame). `Vehicle::rider` is the townsperson who rides it and gets out when it is taken; `vehicles::Stranger` shows them in their own clothes on the bike-sitting models.
 - Bike crash: `vehicles::Spill` (sent by `move_vehicles` and `npcs::run_over`), `vehicles::spill_rider`, and the tumble in `player.rs`.
-- `src/menu.rs` — the pause menu's MAIN MENU starts the game again with `CL3_MAIN_MENU=1`, which opens the main menu instead of the splash.
+- `src/menu.rs` — the pause menu's MAIN MENU (just above QUIT) starts the game again with `CL3_MAIN_MENU=1`, which opens the main menu instead of the splash.
 
-Crimelife 2's assets (`assets/devit/`, `cl2_*`, `fk_*`, `devit_*`) are generated; change `tools/crimelife2/make_devit.py`, `make_rooms.py` (interiors, pins, ball, arrow) and `make_franky.py`, not the files.
+Crimelife 2's assets (`assets/torina/`, `cl2_*`, `fk_*`, `torina_*`) are generated; change `tools/crimelife2/make_torina.py`, `make_rooms.py` (interiors, pins, ball, arrow), `make_flamethrower.py` (flamethrower models, flames, HUD icon; `make_torina.py` runs it, as it clears all `cl2_*` pictures first), `make_vehicles.py` and `make_pickups.py` (both run by `make_torina.py`), `make_arrival.py` (bus, bag, caption, bus sounds, and the music `introsnd`: a MIDI file played through `../gm.sf2` with the system's `libfluidsynth.so.3`, saved as `assets/audio/torina_intro.ogg`) and `make_franky.py`, not the files.
 
 Assets are in `assets/`: `room399.tsv`, `world_defs.tsv`, `collisions.tsv`, `models/*.mod`, `textures/`, `audio/`.
 
@@ -75,9 +84,10 @@ Useful debug env vars:
 - `CL3_FREEZE=1` — disables player input, pedestrian motion, pickup spin, and mission-marker animation for repeatable screenshots.
 - `CL3_SHOT=/path.png` — saves a screenshot automatically at frame 180.
 - `CL3_DIR=<degrees>` — overrides the player's initial facing.
-- `CL3_HERO=Franky`, `CL3_CITY="Devit City"` — who and where, for runs without the menu.
+- `CL3_HERO=Franky`, `CL3_CITY="Torina City"` — who and where, for runs without the menu.
+- `CL3_INTRO=1` — plays the intro in screenshot runs too; with `CL3_SHOT_AGAIN=1` the screenshot is taken again every 180 frames.
 
-There is no automated test suite. The practical verification loop is: `cargo check` → deterministic screenshot run → compare against original screenshots/reference frames. F12 also saves a screenshot.
+`cargo test --offline` runs the tests. Beyond them, the practical verification loop is: `cargo check` → deterministic screenshot run → compare against original screenshots/reference frames. F12 also saves a screenshot.
 
 ## Coordinate, scale, and timing conventions
 

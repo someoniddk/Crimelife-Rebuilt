@@ -6,7 +6,7 @@ use bevy::window::PrimaryWindow;
 use std::collections::VecDeque;
 
 use crate::beacons::{Beacon, Beacons, Glow};
-use crate::cities::{City, DEVIT_CORNER};
+use crate::cities::{City, TORINA_CORNER};
 use crate::clock::Clock;
 use crate::crime::{Crime, PaintShop, FULL_HEALTH};
 use crate::dialog::Dialogs;
@@ -35,10 +35,10 @@ const MAP_PICTURE: Vec2 = Vec2::new(566.0, 462.0);
 /// visible part at `x/22 - 37` with the player 55 further on, which makes 18;
 /// the streets of the picture fit those of the town a little better like this.
 const MAP_CORNER: Vec2 = Vec2::new(16.5, 18.5);
-/// The same for Devit City.
-const DEVIT_PICTURE: Vec2 = Vec2::new(924.0, 774.0);
-const DEVIT_MAP_CORNER: Vec2 = Vec2::new(60.0, 60.0);
-const DEVIT_MAP: &str = "devit_minimap";
+/// The same for Torina City.
+const TORINA_PICTURE: Vec2 = Vec2::new(924.0, 774.0);
+const TORINA_MAP_CORNER: Vec2 = Vec2::new(60.0, 60.0);
+const TORINA_MAP: &str = "torina_minimap";
 const MAP_DOTS: usize = 12;
 const STARS: u8 = 5;
 const BEACON_DOTS: usize = 24;
@@ -163,7 +163,11 @@ pub fn setup_hud(mut commands: Commands, assets: Res<AssetServer>) {
         lit: picture("s_sprite6464_0".into()),
         unlit: picture("s_sprite6465_0".into()),
         speed: (0..16).map(|i| picture(format!("s_sprite5117_{i}"))).collect(),
-        weapons: (0..11).map(|i| picture(format!("s_HUD_Weapons_{i}"))).collect(),
+        // In the order of `WeaponKind::id`, the empty hand first.
+        weapons: std::iter::once("s_HUD_Weapons_0".to_string())
+            .chain(WeaponKind::ALL.map(WeaponKind::icon))
+            .map(picture)
+            .collect(),
         pop_up: (0..4).map(|i| picture(format!("s_sprite5141_{i}"))).collect(),
         countdown: (0..6).map(|i| picture(format!("s_spr_321go_{i}"))).collect(),
     };
@@ -522,7 +526,7 @@ pub fn scale_hud(
 fn on_picture(position: Vec2) -> Vec2 {
     match City::at(position) {
         City::Seaside => position / MAP_SCALE + MAP_CORNER,
-        City::Devit => (position - DEVIT_CORNER) / MAP_SCALE + DEVIT_MAP_CORNER,
+        City::Torina => (position - TORINA_CORNER) / MAP_SCALE + TORINA_MAP_CORNER,
     }
 }
 
@@ -536,7 +540,7 @@ pub(crate) fn update_hud(
     ),
     (notices, beacons): (Res<Notices>, Res<Beacons>),
     (clock, place, camera): (Res<Clock>, Res<Place>, Res<CameraRig>),
-    (assets, mut in_devit): (Res<AssetServer>, Local<bool>),
+    (assets, mut in_torina): (Res<AssetServer>, Local<bool>),
     driving: Res<DrivingState>,
     player: Res<PlayerState>,
     weapons: Res<WeaponState>,
@@ -634,12 +638,12 @@ pub(crate) fn update_hud(
             }
             HudPart::Map => {
                 (node.left, node.top) = (Val::Px(-corner.x), Val::Px(-corner.y));
-                if City::at(player.position()) == City::Devit && !*in_devit {
-                    *in_devit = true;
+                if City::at(player.position()) == City::Torina && !*in_torina {
+                    *in_torina = true;
                     (node.width, node.height) =
-                        (Val::Px(DEVIT_PICTURE.x), Val::Px(DEVIT_PICTURE.y));
+                        (Val::Px(TORINA_PICTURE.x), Val::Px(TORINA_PICTURE.y));
                     if let Some(mut image) = image {
-                        image.image = assets.load(format!("textures/{DEVIT_MAP}.png"));
+                        image.image = assets.load(format!("textures/{TORINA_MAP}.png"));
                     }
                 }
             }
@@ -677,7 +681,7 @@ pub(crate) fn update_hud(
                     // missions have a mark of their own.
                     visible = match beacon.glow {
                         Glow::Purple(_) => false,
-                        Glow::Yellow => aimed || spot == on_map(beacon.at),
+                        Glow::Yellow | Glow::ForSale => aimed || spot == on_map(beacon.at),
                         _ => true,
                     };
                     let [r, g, b] = beacon.glow.colour();
@@ -804,10 +808,10 @@ mod tests {
         });
         assert!(share > 0.9, "{share}");
 
-        let file = crate::modelfmt::asset_root().join(format!("textures/{DEVIT_MAP}.png"));
+        let file = crate::modelfmt::asset_root().join(format!("textures/{TORINA_MAP}.png"));
         let picture = image::open(file).unwrap().to_rgb8();
-        assert_eq!(DEVIT_PICTURE, Vec2::new(picture.width() as f32, picture.height() as f32));
-        let share = crate::roads::share_on_asphalt(City::Devit, |position| {
+        assert_eq!(TORINA_PICTURE, Vec2::new(picture.width() as f32, picture.height() as f32));
+        let share = crate::roads::share_on_asphalt(City::Torina, |position| {
             let at = on_picture(position);
             let [r, g, b] = picture.get_pixel(at.x as u32, at.y as u32).0.map(i32::from);
             r.max(g).max(b) - r.min(g).min(b) < 25 && (60..150).contains(&((r + g + b) / 3))

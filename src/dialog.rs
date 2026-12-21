@@ -19,7 +19,11 @@ pub enum Question {
     StartJob,
     CancelJob,
     BuyHouse(usize),
+    /// Torina City's second house.
+    BuySecondHouse,
     BuyWeapon(usize),
+    /// A ware picked from the dealer's list.
+    OrderWeapon(usize),
     BuyBurger,
     BuyCar(usize),
     Save,
@@ -34,6 +38,8 @@ pub enum MenuKind {
     Computer,
     CarShop,
     Wardrobe,
+    /// What the dealer of Weapon-Nation sells.
+    GunShop,
 }
 
 #[derive(Clone, Default)]

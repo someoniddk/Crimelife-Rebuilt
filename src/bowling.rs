@@ -1,4 +1,4 @@
-//! Bowling in Devit City's alley: Crimelife 2's room 387.
+//! Bowling in Torina City's alley: Crimelife 2's room 387.
 //!
 //! The ball goes from side to side (`vispath`) until the player holds it;
 //! then an arrow swings (`object2667`) until they throw. Pins (`korina`) that
@@ -12,10 +12,10 @@ use rand::Rng;
 use crate::audio::{GameAudio, Sfx};
 use crate::buildings::{Hall, HALLS};
 use crate::crime::Crime;
-use crate::devit::Drawing;
+use crate::torina::Drawing;
 use crate::dialog::{Dialogs, Question};
 use crate::hud::Notices;
-use crate::interiors::{corner, Place, DEVIT_ROOMS};
+use crate::interiors::{corner, Place, TORINA_ROOMS};
 use crate::library::Library;
 use crate::modelfmt::{asset_root, gm_to_bevy};
 use crate::physics::direction_vector;
@@ -37,6 +37,9 @@ const SWING_SPEED: f32 = 4.0;
 /// `object2667`: from 45 to 135 degrees, 5 a step; 10 steps before a throw.
 const ARROW_TURN: f32 = 5.0;
 const ARROW_WAIT: u32 = 10;
+/// Game Maker draws the sprite of `object2667` flat at the height of its
+/// depth, 2: above the lane, which lies at 0.5.
+const ARROW_HEIGHT: f32 = 2.0;
 /// `object2700`.
 const RESULT_STEPS: u32 = 48;
 /// After a game one stands by the lanes: `character` in room 389.
@@ -299,7 +302,7 @@ impl Bowling {
     /// A new throw on `lane`, in the coordinates of the world.
     pub fn start(&mut self, lane: &Hall) {
         let (Some(ball), Some(view)) = (lane.ball, lane.view) else { return };
-        let room = corner(DEVIT_ROOMS + HALLS.len() - 1);
+        let room = corner(TORINA_ROOMS + HALLS.len() - 1);
         let local = |at: Vec2| at - room;
         let pins: Vec<Vec2> = lane.pins.iter().map(|at| local(*at)).collect();
         self.throw = Some(Throw::new(&pins, local(ball), local(view)));
@@ -309,7 +312,7 @@ impl Bowling {
 
 fn shapes() -> Option<[Drawing; 3]> {
     let read = |name: &str| {
-        let data = std::fs::read(asset_root().join(format!("devit/rooms/{name}.bin"))).ok()?;
+        let data = std::fs::read(asset_root().join(format!("torina/rooms/{name}.bin"))).ok()?;
         Drawing::parse(&data)
     };
     Some([read("pin")?, read("ball")?, read("arrow")?])
@@ -336,7 +339,7 @@ pub fn play(
             }
         } else {
             // Back in the hall, by the lanes.
-            player.place(corner(DEVIT_ROOMS + 3) + AFTER, 90.0);
+            player.place(corner(TORINA_ROOMS + 3) + AFTER, 90.0);
             if let Ok((mut stepped, mut visibility)) = body.single_mut() {
                 stepped.jump(player.root());
                 *visibility = Visibility::Inherited;
@@ -349,7 +352,7 @@ pub fn play(
         }
         return;
     };
-    if place.inside() != Some(DEVIT_ROOMS + 3) {
+    if place.inside() != Some(TORINA_ROOMS + 3) {
         // Somebody left by other means; the game is over.
         bowling.throw = None;
         return;
@@ -375,7 +378,7 @@ pub fn play(
         spawn(Shown::Arrow, &shapes[2]);
     }
 
-    let lane = corner(DEVIT_ROOMS + HALLS.len() - 1);
+    let lane = corner(TORINA_ROOMS + HALLS.len() - 1);
     // Nobody is seen; the view follows `visview`.
     player.hold(lane + throw.view + Vec2::new(0.0, 45.0), 90.0);
     if let Ok((mut stepped, mut visibility)) = body.single_mut() {
@@ -413,7 +416,7 @@ pub fn show(
 ) {
     let Some(throw) = &bowling.throw else { return };
     (camera.yaw, camera.pitch) = (90.0, -16.0);
-    let lane = corner(DEVIT_ROOMS + HALLS.len() - 1);
+    let lane = corner(TORINA_ROOMS + HALLS.len() - 1);
     let at = |spot: Vec2, z: f32| gm_to_bevy([lane.x + spot.x, lane.y + spot.y, z]);
     for (shown, mut transform, mut visibility) in &mut shown {
         *visibility = Visibility::Inherited;
@@ -428,7 +431,7 @@ pub fn show(
             Shown::Ball => Transform::from_translation(at(throw.ball, throw.ball_z))
                 .with_rotation(Quat::from_rotation_y(throw.ball_direction.to_radians())),
             Shown::Arrow => match throw.phase {
-                Phase::Aiming(direction, ..) => Transform::from_translation(at(throw.ball, 0.5))
+                Phase::Aiming(direction, ..) => Transform::from_translation(at(throw.ball, ARROW_HEIGHT))
                     .with_rotation(Quat::from_rotation_y(direction.to_radians())),
                 _ => {
                     *visibility = Visibility::Hidden;
@@ -445,7 +448,7 @@ mod tests {
     use rand::SeedableRng;
 
     fn lane() -> Throw {
-        let path = asset_root().join("devit/rooms/lane.tsv");
+        let path = asset_root().join("torina/rooms/lane.tsv");
         let hall = Hall::parse(&std::fs::read_to_string(path).unwrap(), Vec2::ZERO).unwrap();
         Throw::new(&hall.pins, hall.ball.unwrap(), hall.view.unwrap())
     }
@@ -456,7 +459,7 @@ mod tests {
         let mut presses = Presses { fire: true, ..default() };
         assert!(!bowling.take_click(&mut presses));
         assert!(presses.fire, "the gun still gets the click");
-        let path = asset_root().join("devit/rooms/lane.tsv");
+        let path = asset_root().join("torina/rooms/lane.tsv");
         let lane = Hall::parse(&std::fs::read_to_string(path).unwrap(), Vec2::ZERO).unwrap();
         bowling.start(&lane);
         assert!(bowling.take_click(&mut presses));

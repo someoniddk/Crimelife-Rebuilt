@@ -1,4 +1,5 @@
-//! How a new game begins: a taxi brings Eric home.
+//! How a new game begins: a taxi brings Eric home. In Torina City it is a bus;
+//! that ride is in `arrival.rs`, what both have in common is here.
 //!
 //! The route, the pace, the cameras and the music are the original's
 //! (`object7240taxi` and `mis_cam0` to `mis_cam6`). There the taxi vanishes at
@@ -7,13 +8,15 @@
 
 use bevy::prelude::*;
 
+use crate::arrival::{self, Ride};
 use crate::audio::{GameAudio, Sfx, Track};
+use crate::cities::City;
 use crate::dialog::{Dialogs, Question};
 use crate::library::Library;
 use crate::modelfmt::{asset_root, ModelCache};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{stroll, CameraRig, FollowCamera, Player, PlayerState, SPAWN_X, SPAWN_Y};
-use crate::progress::bare_run;
+use crate::progress::{bare_run, Progress};
 use crate::rig::Pose;
 use crate::roads::Lane;
 use crate::steps::{Presses, Stepped};
@@ -97,6 +100,8 @@ const DRIVES_OFF: u32 = 58;
 const VIEW_TURNS: u32 = 66;
 const END: u32 = 108;
 
+/// Size of the picture with the name of Torina City.
+const CAPTION: Vec2 = Vec2::new(154.0, 28.0);
 /// Share of the screen that each black bar covers.
 const BAR: f32 = 0.125;
 /// Steps until the first picture is there.
@@ -157,13 +162,13 @@ impl Route {
     }
 
     /// Which way a car points here: its front and rear wheels are on the line.
-    fn heading(&self, along: f32) -> f32 {
+    pub fn heading(&self, along: f32) -> f32 {
         const AXLE: f32 = 25.0;
         let along = along.clamp(0.5, self.length() - 0.5);
         vector_direction(self.point(along + AXLE) - self.point(along - AXLE))
     }
 
-    fn distance(&self, to: Vec2) -> f32 {
+    pub fn distance(&self, to: Vec2) -> f32 {
         self.0
             .windows(2)
             .map(|pair| {
@@ -181,15 +186,17 @@ fn pace(speed: f32, left: f32) -> f32 {
 }
 
 #[derive(Default)]
-enum Stage {
+pub(crate) enum Stage {
     /// Until it is known whether this is a new game.
     #[default]
     Waiting,
     Riding(Scene),
+    /// On the way to the house in Torina City.
+    Bus(Ride),
     Over,
 }
 
-struct Scene {
+pub(crate) struct Scene {
     steps: u32,
     along: f32,
     speed: f32,
@@ -209,15 +216,17 @@ struct Leaving {
 
 #[derive(Resource)]
 pub struct Intro {
-    stage: Stage,
+    pub(crate) stage: Stage,
     route: Route,
     onward: Route,
-    taxi: Option<Entity>,
+    pub(crate) bus_route: Route,
+    /// The taxi or the bus.
+    pub(crate) taxi: Option<Entity>,
     leaving: Option<Leaving>,
     music: Track,
     loud: f32,
     /// How black the picture is after the intro was skipped.
-    curtain: f32,
+    pub(crate) curtain: f32,
 }
 
 impl Default for Intro {
@@ -226,6 +235,7 @@ impl Default for Intro {
             stage: Stage::Waiting,
             route: Route::new(&ROUTE),
             onward: Route::new(&ONWARD),
+            bus_route: arrival::route(),
             taxi: None,
             leaving: None,
             music: Track::Off,
@@ -248,8 +258,16 @@ impl Intro {
         }
     }
 
-    /// No other car may appear in the way of the taxi.
+    pub(crate) fn begin_music(&mut self, file: std::path::PathBuf) {
+        self.music = Track::load(file, 0.0);
+        self.loud = 1.0;
+    }
+
+    /// No other car may appear in the way of the taxi or the bus.
     pub fn needs(&self, spot: Vec2) -> bool {
+        if matches!(self.stage, Stage::Bus(_)) {
+            return arrival::needs(&self.bus_route, spot);
+        }
         let coming = matches!(self.stage, Stage::Riding(_)) && self.route.distance(spot) < 30.0;
         coming || (self.leaving.is_some() && OVERTAKING.distance(spot) < 900.0)
     }
@@ -260,13 +278,14 @@ pub fn is_over(intro: Res<Intro>) -> bool {
     intro.is_over()
 }
 
-fn stand_at_home(
+fn stand_at(
+    (home, facing): (Vec2, f32),
     player: &mut PlayerState,
     rig: &mut CameraRig,
     body: &mut Query<(&mut Stepped, &mut Pose, &mut Visibility), (With<Player>, Without<Vehicle>)>,
 ) {
-    player.place(HOME, FACING_STREET);
-    (rig.yaw, rig.pitch) = (FACING_STREET, -4.0);
+    player.place(home, facing);
+    (rig.yaw, rig.pitch) = (facing, -4.0);
     if let Ok((mut stepped, _, mut visibility)) = body.single_mut() {
         stepped.jump(player.root());
         *visibility = Visibility::Inherited;
@@ -280,6 +299,7 @@ pub fn direct(
     mut library: Library,
     cache: Res<ModelCache>,
     audio: Res<GameAudio>,
+    progress: Res<Progress>,
     mut intro: ResMut<Intro>,
     mut presses: ResMut<Presses>,
     mut player: ResMut<PlayerState>,
@@ -289,8 +309,12 @@ pub fn direct(
 ) {
     let intro = &mut *intro;
     if matches!(intro.stage, Stage::Waiting) {
-        if bare_run() {
+        // `CL3_INTRO` shows it in screenshot runs too.
+        if bare_run() && std::env::var_os("CL3_INTRO").is_none() {
             intro.stage = Stage::Over;
+            return;
+        }
+        if progress.city == City::Torina {
             return;
         }
         intro.stage = Stage::Riding(Scene {
@@ -300,8 +324,7 @@ pub fn direct(
             camera: 0,
             stopped: None,
         });
-        intro.music = Track::load(asset_root().join(MUSIC), 0.0);
-        intro.loud = 1.0;
+        intro.begin_music(asset_root().join(MUSIC));
         let (at, way) = (intro.route.point(0.0), intro.route.heading(0.0));
         let taxi = spawn_vehicle(&mut commands, &mut library, &cache, &TAXI, at, way, 0);
         commands.entity(taxi).entry::<Vehicle>().and_modify(|mut taxi| {
@@ -369,7 +392,7 @@ pub fn direct(
             }
         }
         if since >= END {
-            stand_at_home(&mut player, &mut rig, &mut body);
+            stand_at((HOME, FACING_STREET), &mut player, &mut rig, &mut body);
             intro.stage = Stage::Over;
         }
     }
@@ -456,7 +479,8 @@ pub fn accompany(
     let skip = dialogs.answer(Question::SkipIntro) == Some(true);
     // The key that closed a question does not open the next one.
     let free = !dialogs.busy() && !std::mem::replace(&mut *was_busy, dialogs.busy());
-    let riding = matches!(intro.stage, Stage::Riding(_));
+    let on_bus = matches!(intro.stage, Stage::Bus(_));
+    let riding = on_bus || matches!(intro.stage, Stage::Riding(_));
     if riding && skip {
         if let Some(taxi) = intro.taxi.take() {
             commands.entity(taxi).despawn();
@@ -464,7 +488,13 @@ pub fn accompany(
         intro.leaving = None;
         intro.stage = Stage::Over;
         intro.curtain = 1.0;
-        stand_at_home(&mut player, &mut rig, &mut body);
+        let home = if on_bus { arrival::home() } else { (HOME, FACING_STREET) };
+        stand_at(home, &mut player, &mut rig, &mut body);
+        if on_bus {
+            audio.hush();
+            audio.bus(None);
+            arrival::welcome(&mut dialogs);
+        }
     } else if riding && free && keys.just_pressed(KeyCode::Enter) {
         dialogs.ask(Question::SkipIntro, "SKIP INTRO?");
         *was_busy = true;
@@ -490,6 +520,11 @@ pub fn accompany(
         _ => 0.0,
     };
     let place = intro.taxi.and_then(|taxi| taxis.get(taxi).ok());
+    if let Stage::Bus(ride) = &intro.stage {
+        let ends = place.filter(|_| ride.hums()).zip(camera.single().ok());
+        audio.bus(ends.map(|(bus, eye)| bus.translation.distance(eye.translation)));
+        return;
+    }
     let opening = matches!(&intro.stage, Stage::Riding(scene) if scene.steps <= OPENING);
     audio.taxi(place.filter(|_| !opening).zip(camera.single().ok()).map(|(taxi, eye)| {
         (speed, taxi.translation.distance(eye.translation))
@@ -501,9 +536,22 @@ pub fn watch(
     intro: Res<Intro>,
     fixed: Res<Time<Fixed>>,
     taxis: Query<&Transform, (With<Vehicle>, Without<FollowCamera>)>,
-    mut camera: Query<&mut Transform, With<FollowCamera>>,
+    mut last: Local<Vec2>,
+    mut camera: Query<(&mut Transform, &mut Projection), With<FollowCamera>>,
 ) {
-    let (Stage::Riding(scene), Ok(mut view)) = (&intro.stage, camera.single_mut()) else {
+    if let (Stage::Bus(ride), Ok((mut view, mut projection))) = (&intro.stage, camera.single_mut())
+    {
+        // Once it is a part of the traffic, nobody looks at it any more.
+        if let Some(bus) = intro.taxi.and_then(|bus| taxis.get(bus).ok()) {
+            *last = Vec2::new(bus.translation.x, bus.translation.z);
+        }
+        *view = ride.view(*last, fixed.overstep_fraction());
+        if let Projection::Perspective(lens) = &mut *projection {
+            lens.fov = Ride::field_of_view();
+        }
+        return;
+    }
+    let (Stage::Riding(scene), Ok((mut view, _))) = (&intro.stage, camera.single_mut()) else {
         return;
     };
     let Some(taxi) = intro.taxi.and_then(|taxi| taxis.get(taxi).ok()) else {
@@ -534,9 +582,11 @@ pub(crate) enum IntroPart {
     Bar,
     Black,
     Skip,
+    /// "Torina City 2007'"
+    Caption,
 }
 
-pub fn setup_intro(mut commands: Commands) {
+pub fn setup_intro(mut commands: Commands, assets: Res<AssetServer>) {
     let whole = Node {
         position_type: PositionType::Absolute,
         width: Val::Percent(100.0),
@@ -563,6 +613,22 @@ pub fn setup_intro(mut commands: Commands) {
         ZIndex(16),
         BackgroundColor(Color::BLACK),
         whole,
+    ));
+    // At 430, 450 of 640 by 480 in the original; here there has to be room for
+    // the key that skips all this.
+    commands.spawn((
+        IntroPart::Caption,
+        Visibility::Hidden,
+        ZIndex(14),
+        ImageNode::new(assets.load("textures/torina_caption.png")),
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(100.0 * 390.0 / 640.0),
+            top: Val::Percent(100.0 * 444.0 / 480.0),
+            height: Val::Percent(100.0 * 28.0 / 480.0),
+            aspect_ratio: Some(CAPTION.x / CAPTION.y),
+            ..default()
+        },
     ));
     commands.spawn((
         IntroPart::Skip,
@@ -600,12 +666,15 @@ pub fn show_intro(
             let start = 1.0 - ease(steps, CURTAIN * 0.5, CURTAIN * 1.5);
             (1.0 - ease(since, VIEW_TURNS as f32, END as f32), start.max(change))
         }
+        Stage::Bus(ride) => (1.0, ride.darkness()),
         Stage::Over => (0.0, intro.curtain),
     };
+    let caption = matches!(&intro.stage, Stage::Bus(ride) if ride.shows_caption());
     for (part, mut visibility, mut node, background) in &mut parts {
         let shown = match part {
             IntroPart::Bar => bars > 0.0,
             IntroPart::Black => black > 0.0,
+            IntroPart::Caption => caption,
             IntroPart::Skip => bars == 1.0 && black < 1.0,
         };
         visibility.set_if_neq(if shown { Visibility::Inherited } else { Visibility::Hidden });

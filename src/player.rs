@@ -265,6 +265,9 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         let outfit = hero.outfit(&mut library);
         let sockets = spawn_look(&mut commands, root, look, &outfit);
         hero.put_on_shoes(&mut commands, &mut library, &sockets);
+        if let Some(hand) = sockets.left_hand {
+            crate::arrival::give_bag(&mut commands, &mut library, hand);
+        }
         sockets
     });
     // Only Eric has anything for it.

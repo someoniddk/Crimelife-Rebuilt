@@ -7,6 +7,7 @@ use crate::audio::{GameAudio, Sfx};
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::effects::Effect;
+use crate::flames::Spray;
 use crate::actors::Actor;
 use crate::grapple::Grapple;
 use crate::heroes::{Hero, TORSO};
@@ -26,6 +27,10 @@ const SCALE: f32 = 6.4;
 /// The arms stay up this long after a shot, `shooting`.
 const SHOOTING_STEPS: u32 = 6;
 const PICKUP_REACH: f32 = 22.0;
+/// What a flamethrower holds, and what Weapon-Nation sells with one.
+pub const FUEL: u16 = 300;
+/// `object2683` leaves at 8, and half as fast again as the player runs.
+const FLAME_SPEED: f32 = 8.0;
 
 /// Steps between two shells of the tank: `shotdel` goes from 29 down to -1.
 const CANNON_STEPS: u32 = 30;
@@ -51,13 +56,16 @@ pub enum WeaponKind {
     Ak47 = 8,
     Rpg = 9,
     Sniper = 10,
+    /// Crimelife 2's weapon 8, made by `tools/crimelife2/make_flamethrower.py`.
+    Flamethrower = 11,
 }
 
-/// Weapon numbers of the original, 0 being the empty hand.
-const KINDS: usize = 11;
+/// Weapon numbers of the original, 0 being the empty hand, and Crimelife 2's
+/// flamethrower after them.
+const KINDS: usize = 12;
 
 impl WeaponKind {
-    const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Pistol,
         Self::Mk23,
         Self::Shotgun,
@@ -68,10 +76,19 @@ impl WeaponKind {
         Self::Ak47,
         Self::Rpg,
         Self::Sniper,
+        Self::Flamethrower,
     ];
 
     pub fn id(self) -> usize {
         self as usize
+    }
+
+    /// Its picture in the corner of the screen and in the dealer's list.
+    pub fn icon(self) -> String {
+        match self {
+            Self::Flamethrower => "hud_flamethrower".into(),
+            _ => format!("s_HUD_Weapons_{}", self.id()),
+        }
     }
 
     fn action(self) -> Action {
@@ -86,6 +103,7 @@ impl WeaponKind {
             Self::Ak47 => Action::Ak47,
             Self::Rpg => Action::Rpg,
             Self::Sniper => Action::Sniper,
+            Self::Flamethrower => Action::Flamethrower,
         }
     }
 
@@ -101,6 +119,7 @@ impl WeaponKind {
             Self::Sniper => "sniperinhand",
             Self::Ak47 => "ak47inhand",
             Self::Rpg => "rpg",
+            Self::Flamethrower => "cl2_flamethrower",
         }
     }
 
@@ -116,6 +135,7 @@ impl WeaponKind {
             Self::Sniper => "sniperaiming",
             Self::Ak47 => "ak47aiming",
             Self::Rpg => "rpgaiming",
+            Self::Flamethrower => "cl2_flamethroweraiming",
         }
     }
 
@@ -134,7 +154,7 @@ impl WeaponKind {
                 "pltargetinggrenade2",
                 "pltargetinggrenade3",
             ],
-            Self::Shotgun | Self::Ak47 | Self::Sniper => &[
+            Self::Shotgun | Self::Ak47 | Self::Sniper | Self::Flamethrower => &[
                 "pltargetingshotgun0",
                 "pltargetingshotgun1",
                 "pltargetingshotgun2",
@@ -161,14 +181,17 @@ impl WeaponKind {
         match self {
             Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => "fk_aim_pistol",
             Self::Grenade | Self::Molotov => "fk_aim_throw",
-            Self::Shotgun | Self::Ak47 | Self::Sniper => "fk_aim_long",
+            Self::Shotgun | Self::Ak47 | Self::Sniper | Self::Flamethrower => "fk_aim_long",
             Self::Rpg => "fk_aim_rocket",
         }
     }
 
     /// Needs both hands all the time.
     fn two_handed(self) -> bool {
-        matches!(self, Self::Shotgun | Self::Ak47 | Self::Rpg | Self::Sniper)
+        matches!(
+            self,
+            Self::Shotgun | Self::Ak47 | Self::Rpg | Self::Sniper | Self::Flamethrower
+        )
     }
 
     /// Sideways place of the gun in the hand, in model units.
@@ -191,6 +214,8 @@ impl WeaponKind {
             Self::Sniper => Vec3::new(4.1, 0.36, 0.7),
             Self::Grenade => Vec3::new(0.48, 0.97, 2.36),
             Self::Molotov => Vec3::new(0.74, 1.1, 2.15),
+            // The nozzle, as `make_flamethrower.py` finds it, 0.1 further on.
+            Self::Flamethrower => Vec3::new(2.87, 0.45, 0.7),
         }
     }
 
@@ -205,6 +230,7 @@ impl WeaponKind {
             Self::Sniper => "s_tex_weapons_9",
             Self::Ak47 => "s_tex_weapons_7",
             Self::Rpg => "s_tex_weapons_8",
+            Self::Flamethrower => "cl2_s208_8",
         }
     }
 
@@ -218,6 +244,7 @@ impl WeaponKind {
             Self::Grappler => 1,
             Self::Sniper => 20,
             Self::Rpg => 8,
+            Self::Flamethrower => FUEL,
         }
     }
 
@@ -230,11 +257,13 @@ impl WeaponKind {
             Self::Rpg => 21,
             Self::Grenade | Self::Grappler | Self::Molotov => 11,
             Self::Sniper => 41,
+            // `canshoot` above 1: a flame every other step.
+            Self::Flamethrower => 2,
         }
     }
 
     fn automatic(self) -> bool {
-        matches!(self, Self::Uzi | Self::Ak47)
+        matches!(self, Self::Uzi | Self::Ak47 | Self::Flamethrower)
     }
 
     /// Degrees the view jumps with each shot.
@@ -243,14 +272,15 @@ impl WeaponKind {
             Self::Uzi | Self::Ak47 => 0.25,
             Self::Pistol | Self::Mk23 => 0.5,
             Self::Shotgun | Self::Rpg | Self::Sniper => 1.8,
-            Self::Grenade | Self::Grappler | Self::Molotov => 0.0,
+            Self::Grenade | Self::Grappler | Self::Molotov | Self::Flamethrower => 0.0,
         }
     }
 
-    /// Nothing is heard when something is thrown.
+    /// Nothing is heard when something is thrown, nor, in Crimelife 2, from
+    /// the flamethrower.
     fn sound(self) -> Option<Sfx> {
         Some(match self {
-            Self::Grenade | Self::Molotov => return None,
+            Self::Grenade | Self::Molotov | Self::Flamethrower => return None,
             Self::Grappler => Sfx::Grapple,
             Self::Sniper => Sfx::SniperFire,
             Self::Pistol => Sfx::PistolFire,
@@ -338,10 +368,15 @@ impl WeaponState {
         self.selected.map(|kind| (kind, self.ammo[kind.id()]))
     }
 
+    /// A gun from the ground. One that is new is drawn at once; for one the
+    /// player has already there is only more ammo, and what is in hand stays.
     pub fn take(&mut self, kind: WeaponKind) {
+        let new = !self.has(kind);
         let ammo = &mut self.ammo[kind.id()];
         *ammo = ammo.saturating_add(kind.ammo_per_pickup());
-        self.selected = Some(kind);
+        if new {
+            self.selected = Some(kind);
+        }
     }
 
     fn has(&self, kind: WeaponKind) -> bool {
@@ -546,7 +581,7 @@ pub(crate) fn setup_weapons(mut commands: Commands, mut library: Library, body: 
 pub fn spawn_pickup(commands: &mut Commands, library: &mut Library, kind: WeaponKind, at: Vec2) {
     let start = Transform::from_translation(gm_to_bevy([at.x, at.y, 10.0]));
     // Guns hang upright in their models; lay them on their side.
-    let lie = if kind == WeaponKind::Rpg { 0.0 } else { 90f32 };
+    let lie = if matches!(kind, WeaponKind::Rpg | WeaponKind::Flamethrower) { 0.0 } else { 90f32 };
     let turn = Quat::from_rotation_z(lie.to_radians());
     let middle = library.middle(kind.model()) * SCALE;
     commands
@@ -631,7 +666,7 @@ pub(crate) fn use_weapon(
     mut camera: ResMut<CameraRig>,
     mut state: ResMut<WeaponState>,
     mut shots: MessageWriter<Shot>,
-    mut throws: MessageWriter<Throw>,
+    (mut throws, mut sprays): (MessageWriter<Throw>, MessageWriter<Spray>),
     mut grapple: ResMut<Grapple>,
     mut effects: MessageWriter<Effect>,
     peds: Query<&Ped>,
@@ -697,6 +732,20 @@ pub(crate) fn use_weapon(
                 direction: camera.yaw,
                 pitch: camera.pitch,
                 burns: kind == WeaponKind::Molotov,
+            });
+            return;
+        }
+        WeaponKind::Flamethrower => {
+            state.ammo[kind.id()] -= 1;
+            // `object294` flashes at the nozzle, and `object2683` flies off.
+            effects.write(Effect::Muzzle {
+                at: from.truncate(),
+                z: from.z,
+            });
+            sprays.write(Spray {
+                from: from.truncate().extend(player.z),
+                direction: camera.yaw,
+                speed: FLAME_SPEED + player.vel.length() * 1.5,
             });
             return;
         }
@@ -899,7 +948,7 @@ pub(crate) fn fly_bullets(
                 let flees = by_player && rand::random::<f32>() < 1.0 / 6.0;
                 if flees && matches!(vehicle.driver, Driver::Autopilot(_)) {
                     let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
-                    leavers.write(NewPed::driver_of(vehicle.spec, spot));
+                    leavers.write(NewPed::driver_of(&vehicle, spot));
                     vehicle.driver = Driver::Nobody;
                 }
             }
@@ -1030,6 +1079,31 @@ mod tests {
         state.take(WeaponKind::Uzi);
         assert_eq!(state.loaded(), Some((WeaponKind::Uzi, 160)));
         assert!(!state.has(WeaponKind::Pistol));
+    }
+
+    #[test]
+    fn every_weapon_has_its_picture_in_the_order_of_the_numbers() {
+        for (index, kind) in WeaponKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind.id(), index + 1);
+            let path = crate::modelfmt::asset_root().join(format!("textures/{}.png", kind.icon()));
+            assert!(path.is_file(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_gun_one_has_already_only_adds_ammo() {
+        let mut state = WeaponState::default();
+        state.take(WeaponKind::Uzi);
+        state.take(WeaponKind::Pistol);
+        assert_eq!(state.loaded().map(|(kind, _)| kind), Some(WeaponKind::Pistol));
+        // An Uzi dropped by somebody: more bullets, and the pistol stays in hand.
+        state.take(WeaponKind::Uzi);
+        assert_eq!(state.loaded().map(|(kind, _)| kind), Some(WeaponKind::Pistol));
+        assert_eq!(state.ammo()[WeaponKind::Uzi.id()], 160);
+        // Nor does one with an empty hand draw it.
+        state.selected = None;
+        state.take(WeaponKind::Pistol);
+        assert!(state.loaded().is_none());
     }
 
     #[test]
