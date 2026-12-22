@@ -91,7 +91,7 @@ const LAST_STRETCH: f32 = 260.0;
 const KERB: Vec2 = Vec2::new(3840.0, SPAWN_Y);
 const HOME: Vec2 = Vec2::new(SPAWN_X, SPAWN_Y);
 /// `cam_par.direction = 90`
-const FACING_STREET: f32 = 90.0;
+pub const FACING_STREET: f32 = 90.0;
 
 // Steps after the taxi has stopped.
 const DOOR_OPENS: u32 = 16;

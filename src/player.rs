@@ -34,6 +34,12 @@ pub const SPAWN_Y: f32 = 6352.0;
 
 const WALK_SPEED: f32 = 3.0;
 const RUN_SPEED: f32 = 6.0;
+/// The trainer's flight on foot: speed, with Shift, and up or down a step.
+const FLY_SPEED: f32 = 10.0;
+const FLY_RUN_SPEED: f32 = 24.0;
+const FLY_CLIMB: f32 = 6.0;
+/// Higher than this the player reaches no vehicle.
+const REACHES_UP: f32 = 10.0;
 const JUMP_SPEED: f32 = 4.0;
 const GRAVITY: f32 = 0.5;
 const WIDTH: f32 = 5.0;
@@ -91,6 +97,8 @@ pub struct PlayerState {
     held: bool,
     /// In the sea.
     swim: Option<Swim>,
+    /// The trainer lets the player fly about, outdoors.
+    pub flying: bool,
 }
 
 /// How the swimmer floats and strokes.
@@ -135,6 +143,7 @@ impl Default for PlayerState {
             tumble: None,
             held: false,
             swim: None,
+            flying: false,
         }
     }
 }
@@ -160,8 +169,14 @@ impl PlayerState {
             x: position.x,
             y: position.y,
             dir: direction,
+            flying: self.flying,
             ..default()
         };
+    }
+
+    /// Too high up to get into anything.
+    pub fn out_of_reach(&self) -> bool {
+        self.z > REACHES_UP
     }
 
     /// Stand somewhere after having died.
@@ -554,6 +569,12 @@ pub fn walk(
         (input, 1.0)
     };
     let running = doing.pressed(Action::Run) && !weapons.aiming();
+    if state.flying && state.x < INDOORS {
+        fly(&mut state, &doing, input * pace, running);
+        move_limbs(&state, &mut pose, false);
+        stepped.set(state.root());
+        return;
+    }
     let swimming = state.swimming();
     if swimming {
         // Each key adds 1 to the motion, and letting go of them stops it.
@@ -665,6 +686,23 @@ pub fn walk(
         move_limbs(&state, &mut pose, running);
     }
     stepped.set(state.root());
+}
+
+/// The trainer's flight: no walls, no gravity, never into the sea.
+fn fly(state: &mut PlayerState, doing: &Doing, input: Vec2, running: bool) {
+    state.swim = None;
+    let top = if running { FLY_RUN_SPEED } else { FLY_SPEED };
+    state.vel = input * top;
+    if state.vel != Vec2::ZERO {
+        state.dir = vector_direction(state.vel);
+    }
+    let up = doing.pressed(Action::Jump) as i32 - doing.pressed(Action::Descend) as i32;
+    state.z = (state.z.max(0.0) + up as f32 * FLY_CLIMB).max(0.0);
+    state.on_ground = state.z == 0.0;
+    state.vertical_vel = 0.0;
+    let to = state.position() + state.vel;
+    let [low, high] = City::at(state.position()).bounds();
+    (state.x, state.y) = to.clamp(low, high).into();
 }
 
 /// `objplswiming`: the walk of the legs, both arms stroking together, the body
@@ -818,7 +856,11 @@ pub fn camera_follow(
     let mut view = NORMAL_VIEW + (AIM_VIEW - NORMAL_VIEW) * rig.aim;
     if let Some((vehicle, at)) = driving.active.and_then(|active| vehicles.get(active).ok()) {
         let tall = vehicle.spec.is_tall();
-        let (distance, height) = if tall { (200.0, 42.0) } else { (110.0, 24.0) };
+        let (distance, height) = match () {
+            _ if vehicle.spec.flies() => (230.0, 60.0),
+            _ if tall => (200.0, 42.0),
+            _ => (110.0, 24.0),
+        };
         let (sin, cos) = rig.pitch.to_radians().sin_cos();
         let way = gm_to_bevy((direction_vector(rig.yaw) * cos).extend(sin).to_array());
         let target = at.translation + Vec3::Y * height;
@@ -827,7 +869,9 @@ pub fn camera_follow(
         let free = (1..=PIECES)
             .find(|piece| {
                 let point = target - way * distance * *piece as f32 / PIECES as f32;
-                collision.in_building(Vec2::new(point.x, point.z))
+                let flat = Vec2::new(point.x, point.z);
+                // A helicopter is watched over the roofs it flies over.
+                collision.in_building(flat) && collision.height_at(flat) > point.y
             })
             .map_or(1.0, |piece| ((piece - 2) as f32 / PIECES as f32).max(0.3));
         rig.drive_room = free.min(rig.drive_room + (free - rig.drive_room) * ease);
@@ -990,6 +1034,38 @@ mod tests {
             app.update();
         }
         app.world().resource::<PlayerState>()
+    }
+
+    #[test]
+    fn a_flyer_neither_swims_nor_boards() {
+        // Over the beach and out over the sea, rising.
+        let mut app = walker(Vec2::new(6000.0, 9600.0), 270.0);
+        app.world_mut().resource_mut::<PlayerState>().flying = true;
+        let mut doing = app.world_mut().resource_mut::<Doing>();
+        doing.press(Action::Forward);
+        doing.press(Action::Jump);
+        let state = steps(&mut app, 30);
+        assert!(!state.swimming() && state.y > 9800.0, "{}", state.y);
+        assert_eq!(state.z, 180.0);
+        assert!(state.out_of_reach());
+        // Straight through a wall.
+        let world = crate::world::town_collision();
+        let start = Vec2::new(4200.0, 6500.0);
+        let wall = (1..400).map(|step| start + Vec2::X * step as f32 * 10.0)
+            .find(|at| world.solid(at.x, at.y)).unwrap();
+        let mut app = walker(wall - Vec2::X * 30.0, 0.0);
+        app.world_mut().resource_mut::<PlayerState>().flying = true;
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        assert!(steps(&mut app, 20).x > wall.x + 50.0, "it went through");
+        // Down again with the descend key, and flying stays on when placed.
+        let mut doing = app.world_mut().resource_mut::<Doing>();
+        doing.release(Action::Forward);
+        doing.press(Action::Descend);
+        let state = steps(&mut app, 5);
+        assert_eq!(state.z, 0.0);
+        let mut state = PlayerState { flying: true, ..default() };
+        state.place(Vec2::ZERO, 0.0);
+        assert!(state.flying);
     }
 
     #[test]

@@ -236,17 +236,19 @@ enum Engine {
     CrossBike,
     Vespa,
     Tank,
+    Helicopter,
 }
 
 impl Engine {
     /// In declaration order.
-    const FILES: [&'static str; 6] = [
+    const FILES: [&'static str; 7] = [
         "0253_sndEngine",
         "0657_sndEngine2",
         "0506_sndSBbike",
         "0658_sndDirtBike",
         "0256_sndVespa",
         "0670_sndTank",
+        "0666_helicopter_loop",
     ];
 
     fn for_vehicle(name: &str) -> Self {
@@ -258,6 +260,7 @@ impl Engine {
             "Cross bike" => Self::CrossBike,
             "Vespa" => Self::Vespa,
             "Tank" => Self::Tank,
+            "Helicopter" => Self::Helicopter,
             _ => Self::Car,
         }
     }
@@ -652,7 +655,8 @@ pub(crate) fn update_vehicle_audio(
         Slot::Engine,
         Some(&audio.engines[engine as usize]),
         ENGINE_GAIN,
-        engine_pitch(driving.speed),
+        // The rotor does not change its note.
+        if matches!(engine, Engine::Helicopter) { 1.0 } else { engine_pitch(driving.speed) },
     );
 
     let skidding = driving.skid > 0.05 && !matches!(engine, Engine::Tank);
@@ -695,7 +699,7 @@ mod tests {
             assert!(read_wav(&path).is_ok(), "{name}");
         }
         assert_eq!(Sfx::HitWater as usize + 1, Sfx::TABLE.len());
-        assert_eq!(Engine::Tank as usize + 1, Engine::FILES.len());
+        assert_eq!(Engine::Helicopter as usize + 1, Engine::FILES.len());
     }
 
     #[test]

@@ -184,6 +184,8 @@ pub fn buttons(action: Action, driving: bool) -> &'static [PadButton] {
         (A::Reverse | A::BikeReverse, true) => &[B::LeftTrigger],
         (A::Handbrake, true) => &[B::South],
         (A::Wheelie, true) => &[B::LeftShoulder],
+        (A::Climb, true) => &[B::South],
+        (A::Descend, true) => &[B::LeftShoulder],
         (A::Fire, true) => &[B::RightShoulder],
         (A::Horn, true) => &[B::LeftStick],
         (A::NextSong, true) => &[B::West],
@@ -225,8 +227,8 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
             ("Steer", "LEFT STICK".into()),
             ("Accelerate", wheel(Action::Accelerate)),
             ("Brake / reverse", wheel(Action::Reverse)),
-            ("Handbrake", wheel(Action::Handbrake)),
-            ("Wheelie (bikes)", wheel(Action::Wheelie)),
+            ("Handbrake / climb", wheel(Action::Handbrake)),
+            ("Wheelie / descend", wheel(Action::Wheelie)),
             ("Tank, fire engine", wheel(Action::Fire)),
             ("Horn", format!("CLICK {}", "LEFT STICK")),
             (
@@ -611,11 +613,18 @@ mod tests {
     fn no_button_does_two_things_at_once() {
         for driving in [false, true] {
             let all = Action::ALL.into_iter();
-            let used: Vec<PadButton> =
-                all.flat_map(|action| buttons(action, driving)).copied().collect();
-            for (number, button) in used.iter().enumerate() {
-                assert!(!used[number + 1..].contains(button), "{button:?} {driving}");
+            let given: Vec<(Action, PadButton)> = all
+                .flat_map(|action| buttons(action, driving).iter().map(move |button| (action, *button)))
+                .collect();
+            // Only what can never be wanted at once, as the helicopter's climb
+            // and the handbrake of a car.
+            for (number, (action, button)) in given.iter().enumerate() {
+                let clash = given[number + 1..]
+                    .iter()
+                    .any(|(other, again)| again == button && !action.may_share(*other));
+                assert!(!clash, "{button:?} {driving}");
             }
+            let used: Vec<PadButton> = given.iter().map(|(_, button)| *button).collect();
             // These are taken outside of the list.
             assert!(!used.contains(&PadButton::Start));
             let cycles = used.contains(&PadButton::LeftShoulder);

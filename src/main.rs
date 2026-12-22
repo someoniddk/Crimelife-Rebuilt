@@ -51,6 +51,8 @@ mod thrown;
 mod townmap;
 mod traffic;
 mod vehicles;
+mod flight;
+mod trainer;
 mod wasted;
 mod water;
 mod weapons;
@@ -130,6 +132,7 @@ fn main() {
         .init_resource::<beacons::Beacons>()
         .init_resource::<bowling::Bowling>()
         .init_resource::<cinema::Cinema>()
+        .init_resource::<trainer::Trainer>()
         .init_resource::<clock::Clock>()
         .init_resource::<dialog::Dialogs>()
         .init_resource::<grapple::Grapple>()
@@ -197,6 +200,7 @@ fn main() {
                 .after(InputSystems),
         )
         .add_systems(FixedFirst, steps::begin_step)
+        .add_systems(Update, (trainer::open_trainer, trainer::use_trainer).chain())
         // One room step of the original.
         .add_systems(
             FixedUpdate,
@@ -271,7 +275,7 @@ fn main() {
                     effects::show_effects,
                     effects::move_effects,
                     (
-                        vehicles::moor_jet_ski,
+                        vehicles::moor_vehicles,
                         water::stir_water,
                         water::race_jet_skis,
                         water::splash_about,

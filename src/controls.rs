@@ -28,6 +28,9 @@ pub enum Action {
     Handbrake,
     Wheelie,
     Horn,
+    /// The helicopter goes up, and down.
+    Climb,
+    Descend,
     NextSong,
     LastSong,
     RadioSwitch,
@@ -67,7 +70,7 @@ pub type Pair = [Option<Input>; 2];
 
 impl Action {
     /// In the order of the settings page.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::Forward,
         Self::Back,
         Self::Left,
@@ -81,6 +84,8 @@ impl Action {
         Self::Handbrake,
         Self::Wheelie,
         Self::Horn,
+        Self::Climb,
+        Self::Descend,
         Self::NextSong,
         Self::LastSong,
         Self::RadioSwitch,
@@ -120,6 +125,8 @@ impl Action {
             Self::Handbrake => "Handbrake",
             Self::Wheelie => "Wheelie (bikes)",
             Self::Horn => "Horn",
+            Self::Climb => "Helicopter: climb",
+            Self::Descend => "Helicopter: descend",
             Self::NextSong => "Radio: next song",
             Self::LastSong => "Radio: previous song",
             Self::RadioSwitch => "Radio on / off",
@@ -164,6 +171,8 @@ impl Action {
             Self::SteerRight => two(KeyD, ArrowRight),
             Self::Wheelie => one(Key(ArrowDown)),
             Self::Horn => one(Key(KeyH)),
+            Self::Climb => one(Key(Space)),
+            Self::Descend => one(Key(ControlLeft)),
             Self::NextSong => one(Key(KeyR)),
             Self::LastSong => one(Key(KeyT)),
             Self::RadioSwitch => one(Key(KeyG)),
@@ -206,6 +215,8 @@ impl Action {
                 | Handbrake
                 | Wheelie
                 | Horn
+                | Climb
+                | Descend
                 | NextSong
                 | LastSong
                 | RadioSwitch
@@ -222,6 +233,9 @@ impl Action {
             // As in the original: up answers the phone and down brakes a car.
             || pair(Self::Reverse, Self::Wheelie)
             || pair(Self::Phone, Self::Accelerate)
+            // A helicopter has no handbrake.
+            || pair(Self::Handbrake, Self::Climb)
+            || pair(Self::Wheelie, Self::Descend)
     }
 }
 

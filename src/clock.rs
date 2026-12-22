@@ -35,6 +35,8 @@ pub struct Clock {
     /// Steps until the next thunder.
     thunder: u32,
     snowing: bool,
+    /// The trainer has stopped the time.
+    pub stopped: bool,
 }
 
 impl Default for Clock {
@@ -48,6 +50,7 @@ impl Default for Clock {
             flash: 0.0,
             thunder: 0,
             snowing: is_snow_season(days_since_1970()),
+            stopped: false,
         }
     }
 }
@@ -83,6 +86,9 @@ impl Clock {
     }
 
     fn step(&mut self) {
+        if self.stopped {
+            return;
+        }
         self.seconds += SECONDS_PER_STEP;
         if self.seconds <= SECONDS_PER_MINUTE {
             return;
@@ -424,6 +430,20 @@ pub fn switch_headlights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_clock_stands_still() {
+        let mut clock = Clock { stopped: true, ..default() };
+        for _ in 0..10_000 {
+            clock.step();
+        }
+        assert_eq!((clock.hours, clock.minutes), (8, 30));
+        clock.stopped = false;
+        for _ in 0..58 {
+            clock.step();
+        }
+        assert_eq!((clock.hours, clock.minutes), (8, 31));
+    }
 
     #[test]
     fn a_minute_takes_as_long_as_in_the_original() {

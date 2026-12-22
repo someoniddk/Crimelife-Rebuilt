@@ -48,6 +48,8 @@ pub enum MenuKind {
     Videos,
     /// A box to type or paste a link into: see `Dialogs::entry`.
     Link,
+    /// The hidden trainer, `trainer.rs`.
+    Trainer,
 }
 
 /// The longest link the box takes.
@@ -538,6 +540,9 @@ pub fn show_dialogs(
                 Some(MenuKind::Wardrobe) => "UP / DOWN  Choose\nLEFT / RIGHT  Change\n{leave}  Done",
                 Some(MenuKind::Achievements) => "UP / DOWN  Scroll    {leave}  Close",
                 Some(MenuKind::Link) => "CTRL+V  Paste    ENTER  Play    ESC  Back",
+                Some(MenuKind::Trainer) => {
+                    "UP / DOWN  Choose    LEFT / RIGHT  Change\n{ok}  Do it    {leave}  Close"
+                }
                 _ => "UP / DOWN  Choose    {ok}  Select    {leave}  Leave",
             })),
             DialogPart::Row(slot) => {

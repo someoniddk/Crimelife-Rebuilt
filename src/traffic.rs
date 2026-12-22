@@ -151,6 +151,7 @@ pub fn steer_traffic(
     let here = player.position();
     let mut obstacles: Vec<Obstacle> = vehicles
         .iter()
+        .filter(|(_, vehicle)| !vehicle.airborne())
         .map(|(entity, vehicle)| Obstacle {
             position: vehicle.position,
             size: vehicle.half.y + 12.0,
@@ -162,7 +163,8 @@ pub fn steer_traffic(
         size: 8.0,
         vehicle: None,
     }));
-    if driving.active.is_none() {
+    // Nobody brakes for a player flying over the street.
+    if driving.active.is_none() && player.z < 20.0 {
         obstacles.push(Obstacle {
             position: here,
             size: 8.0,

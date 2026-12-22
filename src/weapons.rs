@@ -368,6 +368,15 @@ impl WeaponState {
         self.selected.map(|kind| (kind, self.ammo[kind.id()]))
     }
 
+    /// The trainer's gift: every weapon, with ammo for five pickups.
+    pub fn arm_fully(&mut self) {
+        for kind in WeaponKind::ALL {
+            let full = kind.ammo_per_pickup().saturating_mul(5).max(1);
+            let ammo = &mut self.ammo[kind.id()];
+            *ammo = (*ammo).max(full);
+        }
+    }
+
     /// A gun from the ground. One that is new is drawn at once; for one the
     /// player has already there is only more ammo, and what is in hand stays.
     pub fn take(&mut self, kind: WeaponKind) {

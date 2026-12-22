@@ -35,6 +35,8 @@ pub struct Crime {
     nerves: f32,
     /// Strength of the red flash after being hurt, 0 to 1.
     pub pain: f32,
+    /// The trainer's god mode: nothing hurts.
+    pub god: bool,
 }
 
 impl Default for Crime {
@@ -46,6 +48,7 @@ impl Default for Crime {
             wanted: 0,
             nerves: 0.0,
             pain: 0.0,
+            god: false,
         }
     }
 }
@@ -56,7 +59,7 @@ impl Crime {
     }
 
     pub fn hurt(&mut self, damage: f32) {
-        if self.alive() {
+        if self.alive() && !self.god {
             let caught = damage.min(self.armor);
             self.armor -= caught;
             self.health = (self.health - (damage - caught)).max(0.0);
@@ -103,12 +106,25 @@ impl Crime {
         self.upset(20.0);
     }
 
+    /// The trainer sets the stars, with the police as upset as the middle of
+    /// that many, so that they stay.
+    pub fn set_wanted(&mut self, stars: u8) {
+        let stars = (stars as usize).min(STARS.len());
+        self.wanted = stars as u8;
+        self.nerves = match stars {
+            0 => 0.0,
+            _ if stars == STARS.len() => (STARS[stars - 1].1 + MOST_NERVES) / 2.0,
+            _ => (STARS[stars - 1].1 + STARS[stars].0) / 2.0,
+        };
+    }
+
     /// Death costs everything but the money. The player has no health until
     /// the story of their death is told, see `wasted.rs`.
     pub fn bury(&mut self) {
         *self = Self {
             health: 0.0,
             money: self.money,
+            god: self.god,
             ..default()
         };
     }
@@ -148,6 +164,10 @@ impl Crime {
 
 pub fn keep_score(mut crime: ResMut<Crime>) {
     crime.step();
+    // Whatever got past `hurt` in god mode is undone.
+    if crime.god && crime.alive() {
+        crime.health = FULL_HEALTH;
+    }
 }
 
 /// Set while the player's car stands in a paint shop.
@@ -208,6 +228,41 @@ pub fn visit_paint_shop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn god_mode_takes_no_harm() {
+        let mut crime = Crime { god: true, ..default() };
+        crime.hurt(500.0);
+        assert!(crime.alive() && crime.health == FULL_HEALTH);
+        crime.health = 3.0;
+        keep_score_once(&mut crime);
+        assert_eq!(crime.health, FULL_HEALTH, "whatever got past is undone");
+        crime.god = false;
+        crime.hurt(500.0);
+        assert!(!crime.alive());
+    }
+
+    fn keep_score_once(crime: &mut Crime) {
+        let mut app = bevy::app::App::new();
+        app.insert_resource(std::mem::take(crime)).add_systems(bevy::app::Update, keep_score);
+        app.update();
+        *crime = app.world_mut().remove_resource::<Crime>().unwrap();
+    }
+
+    #[test]
+    fn wanted_levels_can_be_set() {
+        let mut crime = Crime::default();
+        for stars in [3, 5, 1, 0, 4, 9] {
+            crime.set_wanted(stars);
+            let wanted = stars.min(5);
+            assert_eq!(crime.wanted, wanted);
+            // And it stays so.
+            for _ in 0..30 {
+                crime.step();
+            }
+            assert_eq!(crime.wanted, wanted, "{stars}");
+        }
+    }
 
     /// The star of Torina City takes one star away, and it stays away.
     #[test]

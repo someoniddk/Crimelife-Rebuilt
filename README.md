@@ -69,6 +69,13 @@ original game's own code. Where the two disagree, the original wins.
   beach; swim or walk up to it and press `E`. A car or bike driven into the
   sea sinks and is lost, and you come up swimming. The waves and the surf on
   the beaches move again
+- **Crimelife 3's helicopter**, which the original has but never puts in the
+  game: one stands near home in each town. Press `E` and it lifts off by
+  itself; `W`/`S` fly forward and back, `A`/`D` turn, `Space` climbs and
+  `Left Ctrl` descends. You get out only once it has landed. Flown low, it hits
+  walls; above a building, it flies over
+- **A hidden trainer**: press `` ` `` (the key under Esc) or numpad `*` (see
+  [The trainer](#the-trainer))
 - **The cinema shows your videos**: walk into the marker in front of the
   screen in Torina City's cinema. Pick one of your own videos or paste a link
   (see [The cinema](#the-cinema))
@@ -135,6 +142,7 @@ Every key can be changed under **Settings > Controls**.
 | Walk | `W` `A` `S` `D` | Drive and steer | `W` `A` `S` `D` or arrows |
 | Run | `Shift` | Handbrake | `Space` |
 | Jump | `Space` | Wheelie (bikes) | `Down` |
+| | | Helicopter: climb / descend | `Space` / `Left Ctrl` |
 | Shoot / aim | Left / right mouse | Horn | `H` |
 | | | Next / previous song | `R` / `T` |
 | | | Radio on or off | `G` |
@@ -215,6 +223,29 @@ The game needs the `ffmpeg` program for videos and `yt-dlp` for links. A link
 is downloaded first, at 480p at most, into `~/.local/share/crimelife3/videos`.
 The file is deleted when the video ends or you stop it, and when the game
 starts again after a crash. That folder never holds more than 10 videos.
+
+## The trainer
+
+Press `` ` `` (the key under Esc) or numpad `*` while playing. The game stands
+still while it is open; the same key, `F` or `Backspace` closes it. Up and down
+choose a row, left and right change its value, `Enter` does it.
+
+| Row | What it does |
+| --- | --- |
+| SPAWN | Puts any car, bike, the jet ski or the helicopter of either game beside you (the jet ski on water nearby). At most 10 spawned vehicles stay; the oldest goes first |
+| FLY | On foot: fly through anything. `Space` up, `Left Ctrl` down, `Shift` faster |
+| TIME | An hour back or on |
+| STOP THE CLOCK | The time stands still |
+| MONEY | Adds $1,000 or $10,000 |
+| HEALTH AND ARMOR | Both full |
+| WANTED LEVEL | From no stars to five |
+| ALL WEAPONS | Every weapon, with plenty of ammo |
+| GOD MODE | Nothing hurts you |
+| TELEPORT | Home, the hospital or the helicopter of your town; on foot and outdoors |
+
+A key you give to an action under Settings > Controls no longer opens it. Fly,
+god mode and the stopped clock last until the game is closed; money, weapons and
+health are saved as usual.
 
 ## Saves
 
