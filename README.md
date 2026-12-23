@@ -1,15 +1,16 @@
 <div align="center">
 
-![Crimelife III](assets/textures/s_sprite011_0.png)
+![Crimelife: Rebuilt](docs/logo.png)
 
-**A faithful revival of a forgotten GameMaker game, rebuilt in Rust.**
+**Crimelife 3 and Crimelife 2, two forgotten GameMaker games, rebuilt in Rust.**
 
 </div>
 
 Crimelife 3 is an open-world crime game by **Sakis25 Games**, made in GameMaker
 between 2008 and 2013. Its engine is outdated now, and on modern Linux machines
-the sound glitches badly. This project rebuilds the game with Rust and
-[Bevy](https://bevyengine.org), for education and preservation.
+the sound glitches badly. **Crimelife: Rebuilt** remakes the game's engine with Rust and
+[Bevy](https://bevyengine.org), for education and preservation, and brings
+Crimelife 2's town, **Torina City**, into the same game.
 
 It is a port, not a remake: the town, missions, driving and weapons follow the
 original game's own code. Where the two disagree, the original wins.
@@ -27,6 +28,27 @@ original game's own code. Where the two disagree, the original wins.
 | Main menu | Riding the street bike |
 | --- | --- |
 | ![Main menu](docs/menu.png) | ![Street bike](docs/bike.png) |
+
+### Torina City, from Crimelife 2
+
+Pick Torina City when you start a new game. The bus drops you off at your new
+house, and the whole town of Crimelife 2 is there to explore.
+
+| Your house, after the bus ride | The bowling alley |
+| --- | --- |
+| ![Torina City: the house by the museum](docs/torina_home.jpg) | ![Torina City: the bowling alley](docs/torina_bowling.jpg) |
+
+| Crimelife 2's traffic | The helicopter by the helipad |
+| --- | --- |
+| ![Torina City: a street with a school bus](docs/torina_street.jpg) | ![Torina City: the helicopter](docs/torina_helicopter.jpg) |
+
+| The pier and the jet ski | Inside the bowling alley |
+| --- | --- |
+| ![Torina City: the pier](docs/torina_pier.jpg) | ![Torina City: inside the bowling alley](docs/torina_alley.jpg) |
+
+| The cinema, which plays your videos | Sheepway 3D, on the cinema's arcade machine |
+| --- | --- |
+| ![Torina City: the cinema](docs/torina_cinema.jpg) | ![Sheepway 3D](docs/torina_sheepway.jpg) |
 
 ## What's in the game
 
@@ -122,7 +144,7 @@ original game's own code. Where the two disagree, the original wins.
 ### Test builds
 
 Ready-made builds for **Linux** and **Windows** (64-bit) are on the
-[releases page](https://github.com/someoniddk/Crimelife3-Rust/releases).
+[releases page](https://github.com/someoniddk/Crimelife-Rebuilt/releases).
 Extract the whole folder and start `crimelife3` in it. These are early test
 builds, and the game is developed on Linux, so expect more rough edges on Windows.
 
@@ -136,8 +158,8 @@ On **Linux** you need:
 - X11, or Wayland with XWayland
 
 ```bash
-git clone https://github.com/someoniddk/Crimelife3-Rust.git
-cd Crimelife3-Rust
+git clone https://github.com/someoniddk/Crimelife-Rebuilt.git
+cd Crimelife-Rebuilt
 cargo fetch               # only once: downloads the libraries
 ./scripts/run_game.sh
 ```
@@ -335,6 +357,6 @@ systems, start each build once and put them on the releases page.
 ## Legal
 
 This is an unofficial fan project, not made or endorsed by Sakis25 Games.
-Crimelife 3 and its textures, models and sounds belong to Sakis25 Games, all
-rights reserved. They are here for preservation and study only; please do not
+Crimelife 3 and Crimelife 2, with their textures, models, music and sounds,
+belong to Sakis25 Games, all rights reserved. They are here for preservation and study only; please do not
 redistribute them.
