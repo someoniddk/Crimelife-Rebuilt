@@ -185,7 +185,7 @@ impl Download {
     /// Runs `command`, which writes `<dir>/<stem>.*`, its progress and, last,
     /// the path of what it wrote.
     fn run(mut command: Command, dir: &Path, stem: &str) -> Result<Self, String> {
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        without_window(&mut command).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|error| match error.kind() {
@@ -297,6 +297,17 @@ impl Drop for Download {
     }
 }
 
+/// Keeps a program started by the game from opening a console window of its
+/// own on Windows, where the game itself has none.
+pub fn without_window(command: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Ends a process and whatever it started itself, such as the `ffmpeg` that
 /// `yt-dlp` joins picture and sound with.
 fn stop(child: &mut Child) {
@@ -361,7 +372,7 @@ impl Film {
         let input = source.input();
         let ffmpeg = || {
             let mut command = Command::new("ffmpeg");
-            command
+            without_window(&mut command)
                 .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i", &input])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -650,12 +661,14 @@ mod tests {
         assert!((clock.seconds - 1.0).abs() < 1e-9);
     }
 
+    #[cfg(unix)]
     fn fake(dir: &Path, script: &str) -> Download {
         let mut command = Command::new("sh");
         command.arg("-c").arg(script).current_dir(dir);
         Download::run(command, dir, "film-1").unwrap()
     }
 
+    #[cfg(unix)]
     fn wait(download: &mut Download) -> Result<PathBuf, String> {
         for _ in 0..500 {
             if let Some(done) = download.poll() {
@@ -666,6 +679,8 @@ mod tests {
         panic!("the download never ended");
     }
 
+    // `sh` stands in for yt-dlp.
+    #[cfg(unix)]
     #[test]
     fn dropping_a_download_deletes_it() {
         let dir = folder("done");
@@ -683,6 +698,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // `sh` stands in for yt-dlp.
+    #[cfg(unix)]
     #[test]
     fn a_failed_download_says_why() {
         let dir = folder("failed");
@@ -692,6 +709,8 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    // `sh` stands in for yt-dlp.
+    #[cfg(unix)]
     #[test]
     fn cancel_removes_partial_files() {
         let dir = folder("cancel");

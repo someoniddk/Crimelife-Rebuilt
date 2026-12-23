@@ -1,4 +1,5 @@
-CRIMELIFE 3 - TEST BUILD
+CRIMELIFE: REBUILT - TEST BUILD
+(Crimelife 3, with Crimelife 2's Torina City)
 
 This is an early build for testing. Things may be broken.
 
@@ -22,11 +23,19 @@ YOUR OWN MUSIC
   wav files for the car radio. In a vehicle, R and T change the song and G
   turns the radio on or off.
 
+VIDEOS IN THE CINEMA
+  Need the ffmpeg program installed; links (such as YouTube) also need
+  yt-dlp. Both must be found on the PATH.
+
+MODS
+  Put mods in the "mods" folder inside the save folder below, and turn them
+  on and off under Settings > Mods.
+
 SAVES
   Windows   %APPDATA%\crimelife3
   Linux     ~/.local/share/crimelife3
 
 If the game closes by itself, please send the file crash.txt from that folder.
 
-Unofficial fan project. Crimelife 3 and its textures, models and sounds belong
-to Sakis25 Games. Please do not pass these files on.
+Unofficial fan project. Crimelife 3 and Crimelife 2, with their textures,
+models, music and sounds, belong to Sakis25 Games. Please do not pass these files on.

@@ -225,15 +225,19 @@ fn shown_entry(entry: &str) -> String {
     format!("{more}{tail}_")
 }
 
-/// What the system's clipboard holds: Wayland's, then X's.
+/// What the system's clipboard holds: Windows', or Wayland's, then X's.
 pub fn clipboard() -> Option<String> {
-    let tries: [&[&str]; 3] = [
-        &["wl-paste", "--no-newline"],
-        &["xclip", "-selection", "clipboard", "-o"],
-        &["xsel", "--clipboard", "--output"],
-    ];
+    let tries: &[&[&str]] = if cfg!(windows) {
+        &[&["powershell", "-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"]]
+    } else {
+        &[
+            &["wl-paste", "--no-newline"],
+            &["xclip", "-selection", "clipboard", "-o"],
+            &["xsel", "--clipboard", "--output"],
+        ]
+    };
     tries.iter().find_map(|command| {
-        let out = std::process::Command::new(command[0])
+        let out = crate::film::without_window(&mut std::process::Command::new(command[0]))
             .args(&command[1..])
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

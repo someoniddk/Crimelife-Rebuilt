@@ -135,4 +135,4 @@ jobs:
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" files/* --prerelease \
-            --title "Crimelife 3 $GITHUB_REF_NAME" --notes-file packaging/RELEASE_NOTES.md
+            --title "Crimelife: Rebuilt $GITHUB_REF_NAME" --notes-file packaging/RELEASE_NOTES.md
