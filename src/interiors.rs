@@ -14,7 +14,7 @@ use crate::dialog::{close, Choice, Dialogs, Menu, MenuKind, Question, Row};
 use crate::heroes::{Hero, HEADGEAR, LEGS, SHOES, TORSO};
 use crate::hud::Notices;
 use crate::library::Library;
-use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy, ModelCache};
+use crate::modelfmt::{asset, build_mesh, gm_to_bevy, ModelCache};
 use crate::physics::direction_vector;
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::menu::MainMenu;
@@ -321,7 +321,7 @@ fn read_room(text: &str) -> Vec<Batch> {
 }
 
 fn read_plan(room: usize) -> Option<RoomPlan> {
-    let path = asset_root().join(format!("interiors/{}.png", ROOMS[room].number));
+    let path = asset(&format!("interiors/{}.png", ROOMS[room].number));
     match image::open(&path) {
         Ok(image) => {
             let image = image.to_luma8();
@@ -345,7 +345,7 @@ pub fn setup_interiors(
     mut tiles: ResMut<Tiles>,
 ) {
     for (index, room) in ROOMS.iter().enumerate() {
-        let path = asset_root().join(format!("interiors/{}.tsv", room.number));
+        let path = asset(&format!("interiors/{}.tsv", room.number));
         let Ok(text) = std::fs::read_to_string(&path) else {
             warn!("cannot load the room {}", path.display());
             continue;
@@ -885,6 +885,7 @@ pub fn buy_cars(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelfmt::asset_root;
     use crate::player::blocked_at;
     use crate::world::town_collision;
 

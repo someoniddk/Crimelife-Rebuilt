@@ -34,6 +34,9 @@ const LOWEST_ROOF: f32 = 40.0;
 pub const DENTING: f32 = 5.0;
 /// One gets out once it is lower than this.
 pub const LANDED: f32 = 2.0;
+/// With nobody at the stick, the rotor loses this much of its turn a step:
+/// from the fastest, it stops in about two seconds.
+const SPIN_DOWN: f32 = 0.5;
 
 /// What the helicopter does, besides where it is.
 #[derive(Clone, Copy, Debug, Default)]
@@ -46,8 +49,18 @@ pub struct Flight {
     pub pitch: f32,
     /// `x_rot`: it leans into a turn.
     pub roll: f32,
-    /// `elicdir`: how far the rotor is turned this step.
+    /// `elicdir`: how far the rotor turns this step. The original draws the
+    /// rotor at this angle, so it only shivers; here the turns add up.
+    pub spin: f32,
+    /// How far the rotor has turned round, in degrees.
     pub rotor: f32,
+}
+
+impl Flight {
+    /// The rotor goes on round by this step's turn.
+    fn turn_rotor(&mut self) {
+        self.rotor = (self.rotor + self.spin).rem_euclid(360.0);
+    }
 }
 
 /// The keys that fly it.
@@ -89,7 +102,8 @@ fn strikes(world: &CollisionWorld, vehicle: &Vehicle, position: Vec2) -> bool {
 pub fn fly(vehicle: &mut Vehicle, keys: FlightKeys, world: &CollisionWorld) -> Option<f32> {
     let mut rng = rand::thread_rng();
     let flight = &mut vehicle.flight;
-    flight.rotor = 24.0 + rng.gen_range(0.0..12.0);
+    flight.spin = 24.0 + rng.gen_range(0.0..12.0);
+    flight.turn_rotor();
     // The body settles, in the step event.
     if flight.pitch > 0.0 && !keys.back {
         flight.pitch = (flight.pitch - SETTLE).max(0.0);
@@ -201,7 +215,8 @@ pub fn settle(vehicle: &mut Vehicle, world: &CollisionWorld) {
     flight.speed = 0.0;
     flight.pitch = 0.0;
     flight.roll = 0.0;
-    flight.rotor = 0.0;
+    flight.spin = (flight.spin - SPIN_DOWN).max(0.0);
+    flight.turn_rotor();
     vehicle.motion.velocity = Vec2::ZERO;
     vehicle.motion.pitch = 0.0;
     vehicle.motion.roll = 0.0;
@@ -225,6 +240,40 @@ mod tests {
         for _ in 0..count {
             fly(heli, keys, world);
         }
+    }
+
+    #[test]
+    fn the_rotor_turns_round() {
+        let (world, mut heli) = open();
+        let mut turned = 0.0;
+        for _ in 0..30 {
+            let before = heli.flight.rotor;
+            fly(&mut heli, FlightKeys::default(), &world);
+            let step = (heli.flight.rotor - before).rem_euclid(360.0);
+            assert!((24.0..36.0).contains(&step), "{step}");
+            assert!((0.0..360.0).contains(&heli.flight.rotor));
+            turned += step;
+        }
+        // Two and a half times round, or more, in a second.
+        assert!(turned >= 720.0, "{turned}");
+    }
+
+    #[test]
+    fn the_rotor_spins_down() {
+        let (world, mut heli) = open();
+        fly(&mut heli, FlightKeys::default(), &world);
+        let mut steps = 0;
+        while heli.flight.spin > 0.0 {
+            let before = heli.flight.rotor;
+            settle(&mut heli, &world);
+            assert!(heli.flight.rotor != before || heli.flight.spin == 0.0);
+            steps += 1;
+            assert!(steps <= 72, "it stops in under two and a half seconds");
+        }
+        assert!(steps >= 48, "{steps}: it slows down, not all at once");
+        let still = heli.flight.rotor;
+        settle(&mut heli, &world);
+        assert_eq!(heli.flight.rotor, still);
     }
 
     #[test]

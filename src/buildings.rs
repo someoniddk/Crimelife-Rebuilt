@@ -18,7 +18,7 @@ use crate::hud::Notices;
 use crate::interiors::{change_clothes, corner, entrance, way_out, Place, GUN_SHOP, TORINA_ROOMS};
 use crate::library::Library;
 use crate::menu::MainMenu;
-use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy};
+use crate::modelfmt::{asset, build_mesh, gm_to_bevy};
 use crate::physics::vector_direction;
 use crate::player::{blocked_at, CameraRig, Player, PlayerState};
 use crate::progress::{Progress, SaveGame};
@@ -230,14 +230,14 @@ pub fn open(
     doors: &[Door],
 ) -> Buildings {
     let mut buildings = Buildings::default();
-    let folder = asset_root().join("torina/rooms");
+    let file = |name: String| asset(&format!("torina/rooms/{name}"));
     let drawing = |name: &str| {
-        let data = std::fs::read(folder.join(format!("{name}.bin"))).ok()?;
+        let data = std::fs::read(file(format!("{name}.bin"))).ok()?;
         Drawing::parse(&data)
     };
     for (number, name) in HALLS.iter().enumerate() {
         let at = corner(TORINA_ROOMS + number);
-        let hall = std::fs::read_to_string(folder.join(format!("{name}.tsv")))
+        let hall = std::fs::read_to_string(file(format!("{name}.tsv")))
             .ok()
             .and_then(|text| Hall::parse(&text, at));
         // The bowling game is played inside a copy of the alley, as large and
@@ -248,7 +248,7 @@ pub fn open(
             None => drawing(name).zip(hall.as_ref()).map(|(drawing, hall)| (drawing, at, hall.size, hall.cover)),
         };
         let (Some((drawing, place, size, cover)), Some(hall)) = (look, hall) else {
-            error!("cannot load the room {name} from {}", folder.display());
+            error!("cannot load the room {name} from {}", file(format!("{name}.tsv")).display());
             buildings.halls.push(Hall::default());
             continue;
         };
@@ -460,6 +460,7 @@ fn for_sale(door: &Door, progress: &Progress) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelfmt::asset_root;
     use crate::torina::Town;
 
     fn halls() -> Vec<Hall> {

@@ -38,6 +38,32 @@ pub struct Handling {
     pub top_speed: f32,
 }
 
+impl Handling {
+    /// The same, made faster, quicker, handier or better at braking by a mod:
+    /// each a multiple of its own. The engine is made strong enough to hold
+    /// the multiple of each gear's speed against the drag; acceleration takes
+    /// weight off, which leaves the top speed as it is.
+    pub fn tuned(&self, tuning: &crate::mods::Tuning) -> Handling {
+        let mass = self.mass / tuning.acceleration;
+        let resistance =
+            |speed: f32| AIR_DRAG * speed * speed + ROLLING_RESISTANCE * speed + FRICTION * (mass - 1.0);
+        let mut gears = self.gears;
+        for gear in &mut gears {
+            let speed = gear.limit.min(self.top_speed);
+            gear.force *= resistance(speed * tuning.speed) / resistance(speed);
+            gear.limit *= tuning.speed;
+        }
+        Handling {
+            mass,
+            turn: self.turn * tuning.turning,
+            brake: self.brake * tuning.brakes,
+            gears,
+            top_speed: self.top_speed * tuning.speed,
+            ..*self
+        }
+    }
+}
+
 const CAR_LIMITS: [f32; 5] = [6.0, 11.0, 17.0, 22.0, 27.0];
 const VESPA_LIMITS: [f32; 5] = [5.0, 8.0, 12.0, 15.0, 20.0];
 const CAR_DIVISORS: [f32; 5] = [2.0, 2.0, 1.7, 1.4, 1.0];

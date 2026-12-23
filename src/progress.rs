@@ -376,6 +376,20 @@ pub enum Begin {
 #[derive(Resource, Default)]
 pub struct Beginning(pub Option<Begin>);
 
+/// Counts the games begun since the program started, and tells whether the
+/// last one is new. A run without the main menu begins with a new game.
+#[derive(Resource)]
+pub struct Began {
+    pub count: u64,
+    pub new: bool,
+}
+
+impl Default for Began {
+    fn default() -> Self {
+        Self { count: 1, new: true }
+    }
+}
+
 /// What a run without the main menu begins with: `CL3_HERO` and `CL3_CITY` name
 /// who and where.
 pub fn first_progress() -> Progress {
@@ -394,6 +408,7 @@ pub fn bare_run() -> bool {
 /// Runs in the first step after the main menu.
 pub fn begin_game(
     mut beginning: ResMut<Beginning>,
+    mut began: ResMut<Began>,
     mut progress: ResMut<Progress>,
     mut crime: ResMut<Crime>,
     mut clock: ResMut<Clock>,
@@ -403,6 +418,8 @@ pub fn begin_game(
     if beginning.0.is_none() {
         return;
     }
+    began.count += 1;
+    began.new = matches!(beginning.0, Some(Begin::New(..)));
     let next = match beginning.0.take() {
         Some(Begin::Load(saved)) => Some(saved),
         Some(Begin::New(hero, city)) => {

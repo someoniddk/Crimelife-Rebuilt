@@ -18,7 +18,7 @@ use crate::dialog::Dialogs;
 use crate::heroes::Hero;
 use crate::intro::Route;
 use crate::mixer::Bus;
-use crate::modelfmt::asset_root;
+use crate::modelfmt::asset;
 use crate::pad::{layout, Pad};
 use crate::progress::{bare_run, Begin, Beginning, Found, Place, Shelf, SLOTS};
 use crate::radio::{folder_name, Radio, Shelf as Music, Source};
@@ -65,12 +65,20 @@ const SKYLINE: Vec2 = Vec2::new(333.0, 100.0);
 const SKYLINE_SPEED: f32 = 0.4 * 60.0;
 
 /// The pages of the settings.
-const TABS: [(&str, Page); 4] = [
+const TABS: [(&str, Page); 5] = [
     ("CONTROLS", Page::Controls),
     ("CONTROLLER", Page::Controller),
     ("GRAPHICS", Page::Graphics),
     ("AUDIO", Page::Audio),
+    ("MODS", Page::Mods),
 ];
+/// The tabs share this much of the width of the page, with a gap between.
+const TAB_WIDTH: f32 = 104.0;
+const TAB_GAP: f32 = 6.0;
+/// The page of mods shows this many at once.
+const MOD_ROWS: usize = 5;
+const MOD_TOP: f32 = 148.0;
+const MOD_ROW: f32 = 52.0;
 /// Where the page about the controller lists its buttons.
 const LAYOUT_TOP: f32 = 232.0;
 const LAYOUT_LINE: f32 = 17.0;
@@ -101,12 +109,54 @@ enum Page {
     Controller,
     Graphics,
     Audio,
+    Mods,
     Credits,
 }
 
 impl Page {
     fn settings(self) -> bool {
-        matches!(self, Self::Controls | Self::Controller | Self::Graphics | Self::Audio)
+        matches!(self, Self::Controls | Self::Controller | Self::Graphics | Self::Audio | Self::Mods)
+    }
+}
+
+/// A mod as the page of mods shows it.
+#[derive(Clone, Debug, PartialEq)]
+struct ModLine {
+    folder: String,
+    name: String,
+    /// "1.0 by Someone".
+    byline: String,
+    /// What it is about, or what is wrong with its files.
+    detail: String,
+    trouble: bool,
+    contents: String,
+    /// Chosen on the page, and as it was when the game started.
+    on: bool,
+    was_on: bool,
+}
+
+impl ModLine {
+    fn of(found: &crate::mods::ModInfo) -> Self {
+        let byline = match (found.version.is_empty(), found.author.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => found.version.clone(),
+            (true, false) => format!("by {}", found.author),
+            (false, false) => format!("{} by {}", found.version, found.author),
+        };
+        let (detail, trouble) = match found.problems.first() {
+            Some(problem) => (problem.clone(), true),
+            None => (found.description.clone(), false),
+        };
+        Self {
+            folder: found.folder.clone(),
+            name: found.name.clone(),
+            byline,
+            detail,
+            trouble,
+            contents: found.contents(),
+            on: found.enabled,
+            was_on: found.enabled,
+        }
     }
 }
 
@@ -132,6 +182,8 @@ enum Deed {
     Resume,
     /// Choose the folder with the player's music.
     Import,
+    /// Open the mods folder in the file manager.
+    OpenMods,
     Ask(Ask),
     Yes,
     No,
@@ -172,6 +224,8 @@ enum What {
     Slide(Slide),
     Key(Action, usize),
     Scroll(i32),
+    /// One of `MainMenu::mods`.
+    Mod(usize),
 }
 
 /// Something to click on: left, top, width and height.
@@ -261,6 +315,8 @@ pub struct MainMenu {
     import: bool,
     /// The player has left the game for the main menu.
     restart: bool,
+    /// The mods that were there when the game started.
+    mods: Vec<ModLine>,
 }
 
 impl Default for MainMenu {
@@ -289,6 +345,7 @@ impl Default for MainMenu {
             loud: 0.0,
             import: false,
             restart: false,
+            mods: crate::mods::installed().iter().map(ModLine::of).collect(),
         }
     }
 }
@@ -412,7 +469,7 @@ impl MainMenu {
         let mut items = Vec::new();
         if page.settings() {
             for (number, (label, page)) in TABS.into_iter().enumerate() {
-                let area = [60.0 + number as f32 * 132.0, 98.0, 124.0, 24.0];
+                let area = [60.0 + number as f32 * TAB_WIDTH, 98.0, TAB_WIDTH - TAB_GAP, 24.0];
                 items.push(item(area, What::Tab(label, page)));
             }
         }
@@ -514,21 +571,51 @@ impl MainMenu {
                 items.push(button(145.0, 376.0, 170.0, "IMPORT FOLDER", Deed::Import));
                 items.push(leave("RETURN"));
             }
+            Page::Mods => {
+                let shown = self.mods.len().min(MOD_ROWS);
+                for row in 0..shown {
+                    let area = [60.0, MOD_TOP + row as f32 * MOD_ROW, 500.0, MOD_ROW - 6.0];
+                    items.push(item(area, What::Mod(self.scroll + row)));
+                }
+                if self.mods.len() > MOD_ROWS {
+                    items.push(item([566.0, MOD_TOP, 20.0, 20.0], What::Scroll(-1)));
+                    let bottom = MOD_TOP + MOD_ROWS as f32 * MOD_ROW - 26.0;
+                    items.push(item([566.0, bottom, 20.0, 20.0], What::Scroll(1)));
+                }
+                items.push(button(232.0, 456.0, 170.0, "OPEN FOLDER", Deed::OpenMods));
+                items.push(button(408.0, 456.0, 116.0, "RETURN", Deed::Back));
+            }
             Page::Credits => items.push(leave("RETURN")),
         }
         items
+    }
+
+    /// Turns a mod on or off for the next start.
+    fn toggle_mod(&mut self, number: usize) {
+        let Some(line) = self.mods.get_mut(number) else { return };
+        line.on = !line.on;
+        let (folder, on) = (line.folder.clone(), line.on);
+        let saved = crate::mods::folder()
+            .ok_or_else(|| "There is no folder for the saved games".to_string())
+            .and_then(|dir| crate::mods::set_enabled(&dir, &folder, on).map_err(|error| error.to_string()));
+        if let Err(error) = saved {
+            self.note = format!("Cannot save the choice: {error}");
+        }
     }
 
     fn shown(&self, item: &Item) -> bool {
         item.line.is_none_or(|line| (self.scroll..self.scroll + LIST_LINES).contains(&line))
     }
 
-    fn last_scroll() -> usize {
+    fn last_scroll(&self) -> usize {
+        if self.page == Some(Page::Mods) {
+            return self.mods.len().saturating_sub(MOD_ROWS);
+        }
         lines().len().saturating_sub(LIST_LINES)
     }
 
     fn scroll_by(&mut self, lines: i32) {
-        self.scroll = self.scroll.saturating_add_signed(lines as isize).min(Self::last_scroll());
+        self.scroll = self.scroll.saturating_add_signed(lines as isize).min(self.last_scroll());
     }
 
     /// Keeps the chosen line on the page, and the heading above it.
@@ -790,8 +877,9 @@ fn work(
         return;
     }
 
-    if turned != 0.0 && menu.page == Some(Page::Controls) && menu.ask.is_none() {
-        menu.scroll_by(-turned.signum() as i32 * 3);
+    if turned != 0.0 && matches!(menu.page, Some(Page::Controls | Page::Mods)) && menu.ask.is_none() {
+        let lines = if menu.page == Some(Page::Mods) { 1 } else { 3 };
+        menu.scroll_by(-turned.signum() as i32 * lines);
     }
     let mut items = menu.items();
     menu.cursor = menu.cursor.min(items.len().saturating_sub(1));
@@ -822,7 +910,22 @@ fn work(
                 slide.set(settings, value);
                 (right, *heard) = (0, Some(Sfx::MenuBlip));
             }
+            Some(What::Mod(number)) => {
+                menu.toggle_mod(*number);
+                (right, *heard) = (0, Some(Sfx::MenuBlip));
+            }
             _ => {}
+        }
+    }
+    // The list of mods moves along under the keys past its first or last row.
+    if let (Some(What::Mod(number)), 0) = (items.get(menu.cursor).map(|item| item.what.clone()), right) {
+        let row = number - menu.scroll;
+        let further = (down > 0 && row + 1 == MOD_ROWS && number + 1 < menu.mods.len())
+            || (down < 0 && row == 0 && menu.scroll > 0);
+        if further {
+            menu.scroll_by(down);
+            *heard = Some(Sfx::MenuMove);
+            return;
         }
     }
     if down != 0 || right != 0 {
@@ -902,8 +1005,14 @@ fn work(
                 None
             }
             Some(What::Scroll(way)) => {
-                menu.scroll_by(way * 3);
+                let lines = if menu.page == Some(Page::Mods) { 1 } else { 3 };
+                menu.scroll_by(way * lines);
                 *heard = Some(Sfx::MenuMove);
+                None
+            }
+            Some(What::Mod(number)) => {
+                menu.toggle_mod(number);
+                *heard = Some(Sfx::MenuBlip);
                 None
             }
             None => None,
@@ -968,6 +1077,11 @@ fn perform(
         Deed::Back => menu.back(),
         Deed::Resume => menu.close(),
         Deed::Import => menu.import = true,
+        Deed::OpenMods => {
+            if let Err(error) = crate::mods::open_folder() {
+                menu.note = format!("Cannot open the folder: {error}");
+            }
+        }
         Deed::Ask(ask) => {
             // A key that was pressed once too often changes nothing.
             let safe = matches!(ask, Ask::Load(_) | Ask::Overwrite(_));
@@ -1064,7 +1178,7 @@ pub fn play_theme(time: Res<Time<Real>>, audio: Res<GameAudio>, mut menu: ResMut
     let menu = &mut *menu;
     if !menu.in_game {
         if menu.theme.is_off() {
-            menu.theme = Track::load(asset_root().join(THEME), 0.0);
+            menu.theme = Track::load(asset(THEME), 0.0);
         }
         menu.loud = 1.0;
     } else if menu.theme.is_off() {
@@ -1197,6 +1311,24 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
             None => "ENTER / CLICK  Change a key      DELETE  Remove the second key".into(),
         };
         let colour = if menu.waiting.is_some() || !menu.note.is_empty() { ORANGE } else { FAINT };
+        shapes.push(words([20.0, 420.0, 600.0, 20.0], Side::Middle, 10.5, colour, hint));
+    }
+
+    if page == Page::Mods {
+        let folder = crate::mods::folder().map_or("-".into(), |dir| folder_name(&dir.to_string_lossy(), 60));
+        shapes.push(words([60.0, 124.0, 520.0, 20.0], Side::Left, 10.5, FAINT, format!("Folder: {folder}")));
+        if menu.mods.is_empty() {
+            let area = [60.0, 200.0, 520.0, 24.0];
+            shapes.push(words(area, Side::Middle, 15.0, GREY, "No mods yet".to_string()));
+            let how = "Put each mod in a folder of its own in the mods folder, then start the game again";
+            shapes.push(words([60.0, 228.0, 520.0, 20.0], Side::Middle, 10.5, FAINT, how.to_string()));
+        }
+        let changed = menu.mods.iter().any(|line| line.on != line.was_on);
+        let (colour, hint) = match () {
+            _ if !menu.note.is_empty() => (RED, menu.note.clone()),
+            _ if changed => (ORANGE, "Start the game again for the changes to take effect".to_string()),
+            _ => (FAINT, "ENTER / CLICK  Turn a mod on or off.  Changes take effect when the game is started again".to_string()),
+        };
         shapes.push(words([20.0, 420.0, 600.0, 20.0], Side::Middle, 10.5, colour, hint));
     }
 
@@ -1386,7 +1518,44 @@ fn draw_item(
             let text = if *way > 0 { "\u{25bc}" } else { "\u{25b2}" };
             shapes.push(words(area, Side::Middle, 11.0, colour, text));
         }
+        What::Mod(number) => {
+            let Some(line) = menu.mods.get(*number) else { return };
+            shapes.push(Shape::Block { area, fill: BLACK, line: if chosen { PALE } else { DIM } });
+            row(shapes);
+            let half = height / 2.0;
+            let title = [left + 10.0, top + 2.0, width - 140.0, half];
+            let name = if line.byline.is_empty() {
+                line.name.clone()
+            } else {
+                format!("{}   {}", line.name, line.byline)
+            };
+            shapes.push(words(title, Side::Left, 14.0, colour, name));
+            // A script that broke while playing says so before anything else.
+            let broken = crate::mods::trouble(&line.folder);
+            let (shade, detail) = match broken {
+                Some(error) => (RED, format!("Script turned off: {error}")),
+                None if line.trouble => (RED, line.detail.clone()),
+                None => (FAINT, line.detail.clone()),
+            };
+            let detail = shorten(&detail, 72);
+            let below = [left + 10.0, top + half, width - 140.0, half - 2.0];
+            shapes.push(words(below, Side::Left, 10.5, shade, detail));
+            let (shade, state) = if line.on { ([120, 220, 90, 255], "ON") } else { (RED, "OFF") };
+            let switch = [left + width - 120.0, top + 2.0, 110.0, half];
+            shapes.push(words(switch, Side::Right, 15.0, shade, state.to_string()));
+            let has = [left + width - 200.0, top + half, 190.0, half - 2.0];
+            shapes.push(words(has, Side::Right, 10.0, GREY, line.contents.clone()));
+        }
     }
+}
+
+/// The start of a text, with "..." for the rest when it is too long.
+fn shorten(text: &str, longest: usize) -> String {
+    if text.chars().count() <= longest {
+        return text.to_string();
+    }
+    let start: String = text.chars().take(longest.saturating_sub(3)).collect();
+    format!("{}...", start.trim_end())
 }
 
 /// The frame around a picture, with what it shows below.
@@ -1760,12 +1929,53 @@ pub(crate) fn move_pictures(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelfmt::asset_root;
 
     fn at(page: Page) -> MainMenu {
-        MainMenu { page: Some(page), in_game: false, ..MainMenu::default() }
+        let mods = if page == Page::Mods { some_mods(7) } else { Vec::new() };
+        MainMenu { page: Some(page), in_game: false, mods, ..MainMenu::default() }
     }
 
-    const PAGES: [Page; 11] = [
+    fn some_mods(count: usize) -> Vec<ModLine> {
+        (0..count)
+            .map(|number| ModLine {
+                folder: format!("mod{number}"),
+                name: format!("Mod number {number}"),
+                byline: "1.0 by Someone".into(),
+                detail: "A mod with a rather long description that goes on and on and on, longer than a row".into(),
+                trouble: number == 2,
+                contents: "FILES, TUNING, SCRIPT".into(),
+                on: number % 2 == 0,
+                was_on: number % 2 == 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_page_of_mods_lists_five_at_a_time() {
+        let mut menu = at(Page::Mods);
+        let rows = |menu: &MainMenu| -> Vec<usize> {
+            menu.items().iter().filter_map(|item| match item.what { What::Mod(number) => Some(number), _ => None }).collect()
+        };
+        assert_eq!(rows(&menu), [0, 1, 2, 3, 4]);
+        assert_eq!(menu.last_scroll(), 2);
+        menu.scroll_by(5);
+        assert_eq!(rows(&menu), [2, 3, 4, 5, 6]);
+        assert_eq!(menu.items().iter().filter(|item| matches!(item.what, What::Scroll(_))).count(), 2);
+        // Few mods need no scrolling; none show a word about it instead.
+        menu.mods = some_mods(3);
+        menu.scroll = 0;
+        assert_eq!(rows(&menu), [0, 1, 2]);
+        assert!(!menu.items().iter().any(|item| matches!(item.what, What::Scroll(_))));
+        menu.mods.clear();
+        assert!(rows(&menu).is_empty() && !draw(&menu, &Settings::default(), &Pad::default(), &Radio::default()).is_empty());
+        // The mods page is one of the tabs.
+        assert!(TABS.iter().any(|tab| tab.1 == Page::Mods) && Page::Mods.settings());
+        let last = [60.0 + (TABS.len() - 1) as f32 * TAB_WIDTH, TAB_WIDTH - TAB_GAP];
+        assert!(last[0] + last[1] <= 580.0);
+    }
+
+    const PAGES: [Page; 12] = [
         Page::Main,
         Page::Hero,
         Page::City,
@@ -1776,6 +1986,7 @@ mod tests {
         Page::Controller,
         Page::Graphics,
         Page::Audio,
+        Page::Mods,
         Page::Credits,
     ];
 
@@ -1783,7 +1994,7 @@ mod tests {
     fn nothing_overlaps_and_everything_is_on_the_screen() {
         for page in PAGES {
             let mut menu = at(page);
-            for scroll in 0..=MainMenu::last_scroll() {
+            for scroll in 0..=menu.last_scroll() {
                 menu.scroll = scroll;
                 let items: Vec<Item> =
                     menu.items().into_iter().filter(|item| menu.shown(item)).collect();
@@ -1882,7 +2093,7 @@ mod tests {
                 menu.cursor = menu.neighbour(&items, way);
                 menu.follow_cursor(&items);
                 assert!(menu.shown(&items[menu.cursor]));
-                assert!(menu.scroll <= MainMenu::last_scroll());
+                assert!(menu.scroll <= menu.last_scroll());
             }
         }
     }

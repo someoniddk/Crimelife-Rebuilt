@@ -13,7 +13,7 @@ use crate::audio::{GameAudio, Sfx, Track};
 use crate::cities::City;
 use crate::dialog::{Dialogs, Question};
 use crate::library::Library;
-use crate::modelfmt::{asset_root, ModelCache};
+use crate::modelfmt::{asset, ModelCache};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{stroll, CameraRig, FollowCamera, Player, PlayerState, SPAWN_X, SPAWN_Y};
 use crate::progress::{bare_run, Progress};
@@ -324,7 +324,7 @@ pub fn direct(
             camera: 0,
             stopped: None,
         });
-        intro.begin_music(asset_root().join(MUSIC));
+        intro.begin_music(asset(MUSIC));
         let (at, way) = (intro.route.point(0.0), intro.route.heading(0.0));
         let taxi = spawn_vehicle(&mut commands, &mut library, &cache, &TAXI, at, way, 0);
         commands.entity(taxi).entry::<Vehicle>().and_modify(|mut taxi| {

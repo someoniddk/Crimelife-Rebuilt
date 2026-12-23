@@ -271,37 +271,10 @@ pub fn use_trainer(
         let said = match (line, way) {
             (Line::Spawn, 0) => {
                 let spec = SPAWNABLE[trainer.vehicle];
-                let mine = driving.active.and_then(|active| vehicles.get(active).ok());
-                let (around, facing) = match mine {
-                    Some((_, vehicle, _)) => (vehicle.position, vehicle.motion.heading),
-                    None => (player.position(), player.dir),
-                };
-                let half = half_size(&cache, spec);
-                let taken = |at: Vec2| {
-                    vehicles.iter().any(|(_, vehicle, _)| vehicle.covers(at, 6.0))
-                        || at.distance(player.position()) < 16.0
-                };
-                let spot = if place.indoors() {
-                    None
-                } else {
-                    spawn_spot(&collision, spec, half, around, facing, taken)
-                };
-                match spot {
-                    None if place.indoors() => trainer_note(line, "Only outdoors"),
-                    None if spec.floats() => trainer_note(line, "No open water nearby"),
-                    None => trainer_note(line, "No room here"),
-                    Some(at) => {
-                        let paint = rand::thread_rng().gen_range(0..spec.paints());
-                        let entity = spawn_vehicle(&mut commands, &mut library, &cache, spec, at, facing, paint);
-                        commands.entity(entity).insert(Summoned(trainer.summoned));
-                        trainer.summoned += 1;
-                        // Too many: the oldest that nobody drives goes.
-                        let spawned = vehicles
-                            .iter()
-                            .filter_map(|(entity, _, summoned)| Some((summoned?.0, entity)));
-                        for old in too_many(spawned.collect(), driving.active) {
-                            commands.entity(old).despawn();
-                        }
+                let near = Near { collision: &collision, indoors: place.indoors(), player: &player, driving: &driving };
+                match summon(&mut commands, (&mut library, &cache), &mut trainer, spec, near, &vehicles) {
+                    Err(why) => trainer_note(line, why),
+                    Ok(()) => {
                         audio.play(Sfx::Money);
                         trainer_note(line, &format!("{} is here", spec.label()))
                     }
@@ -376,11 +349,7 @@ pub fn use_trainer(
                 };
                 match spot {
                     Ok((at, facing)) => {
-                        player.place(at, facing);
-                        if let Ok(mut stepped) = body.single_mut() {
-                            stepped.jump(player.root());
-                        }
-                        camera.yaw = facing;
+                        put_player(&mut player, &mut camera, &mut body, at, facing);
                         trainer_note(line, "Done")
                     }
                     Err(why) => trainer_note(line, why),
@@ -407,6 +376,68 @@ pub fn use_trainer(
             }
         }
     }
+}
+
+/// Where the player is, for putting a vehicle beside them.
+pub struct Near<'a> {
+    pub collision: &'a CollisionWorld,
+    pub indoors: bool,
+    pub player: &'a PlayerState,
+    pub driving: &'a DrivingState,
+}
+
+/// Puts a vehicle beside the player, or beside what they drive, as the trainer
+/// and mods' scripts do, with a paint job of chance. Past `MOST_SUMMONED` the
+/// oldest that nobody drives goes. Tells why not, when there is no room.
+pub fn summon(
+    commands: &mut Commands,
+    (library, cache): (&mut Library, &ModelCache),
+    trainer: &mut Trainer,
+    spec: &'static VehicleSpec,
+    near: Near,
+    vehicles: &Query<(Entity, &Vehicle, Option<&Summoned>)>,
+) -> Result<(), &'static str> {
+    let Near { collision, indoors, player, driving } = near;
+    if indoors {
+        return Err("Only outdoors");
+    }
+    let mine = driving.active.and_then(|active| vehicles.get(active).ok());
+    let (around, facing) = match mine {
+        Some((_, vehicle, _)) => (vehicle.position, vehicle.motion.heading),
+        None => (player.position(), player.dir),
+    };
+    let half = half_size(cache, spec);
+    let taken = |at: Vec2| {
+        vehicles.iter().any(|(_, vehicle, _)| vehicle.covers(at, 6.0)) || at.distance(player.position()) < 16.0
+    };
+    let Some(at) = spawn_spot(collision, spec, half, around, facing, taken) else {
+        return Err(if spec.floats() { "No open water nearby" } else { "No room here" });
+    };
+    let paint = rand::thread_rng().gen_range(0..spec.paints());
+    let entity = spawn_vehicle(commands, library, cache, spec, at, facing, paint);
+    commands.entity(entity).insert(Summoned(trainer.summoned));
+    trainer.summoned += 1;
+    // Too many: the oldest that nobody drives goes.
+    let spawned = vehicles.iter().filter_map(|(entity, _, summoned)| Some((summoned?.0, entity)));
+    for old in too_many(spawned.collect(), driving.active) {
+        commands.entity(old).despawn();
+    }
+    Ok(())
+}
+
+/// Puts the player down somewhere else at once, facing a way.
+pub fn put_player(
+    player: &mut PlayerState,
+    camera: &mut CameraRig,
+    body: &mut Query<&mut Stepped, With<Player>>,
+    at: Vec2,
+    facing: f32,
+) {
+    player.place(at, facing);
+    if let Ok(mut stepped) = body.single_mut() {
+        stepped.jump(player.root());
+    }
+    camera.yaw = facing;
 }
 
 /// Which of the vehicles spawned before go, now that one more has come: the

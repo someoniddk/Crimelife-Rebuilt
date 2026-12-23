@@ -69,13 +69,18 @@ original game's own code. Where the two disagree, the original wins.
   beach; swim or walk up to it and press `E`. A car or bike driven into the
   sea sinks and is lost, and you come up swimming. The waves and the surf on
   the beaches move again
+- **The sea of Torina City** works the same way: swim off the beach or the
+  pier, and a jet ski waits beside the pier. People in town stay on dry land
 - **Crimelife 3's helicopter**, which the original has but never puts in the
   game: one stands near home in each town. Press `E` and it lifts off by
   itself; `W`/`S` fly forward and back, `A`/`D` turn, `Space` climbs and
   `Left Ctrl` descends. You get out only once it has landed. Flown low, it hits
-  walls; above a building, it flies over
+  walls; above a building, it flies over. Its rotor turns round and round,
+  blurs into a disc at full speed and slows to a stop after landing
 - **A hidden trainer**: press `` ` `` (the key under Esc) or numpad `*` (see
   [The trainer](#the-trainer))
+- **Mods**: replace pictures, sounds and models, tune the vehicles, and write
+  scripts. Turn them on and off under Settings > Mods (see [Mods](#mods))
 - **The cinema shows your videos**: walk into the marker in front of the
   screen in Torina City's cinema. Pick one of your own videos or paste a link
   (see [The cinema](#the-cinema))
@@ -247,6 +252,16 @@ A key you give to an action under Settings > Controls no longer opens it. Fly,
 god mode and the stopped clock last until the game is closed; money, weapons and
 health are saved as usual.
 
+## Mods
+
+Mods go in the `mods` folder beside the saves; Settings > Mods lists them,
+turns them on and off and opens the folder. A mod can replace the game's
+files, make vehicles faster or slower, and run a script in
+[Rhai](https://rhai.rs/book/) that reacts to keys, getting in and out of
+vehicles and being wasted. `examples/mods/hello/` shows all of it, and
+[MODDING.md](MODDING.md) explains everything a mod can do. Changes take
+effect when the game is started again.
+
 ## Saves
 
 Saves and settings are in `~/.local/share/crimelife3/`, or in
@@ -269,6 +284,7 @@ cargo test --offline
 | `tools/` | Scripts that prepared some of the assets; those in `tools/crimelife2/` read the original Crimelife 2 |
 | `scripts/` | `run_game.sh`, which builds and starts the game |
 | `packaging/` | Texts that go with the test builds |
+| `examples/mods/` | An example mod; see [MODDING.md](MODDING.md) |
 
 Pushing a tag such as `v1.0.0-test.2` makes GitHub build the game for both
 systems, start each build once and put them on the releases page.

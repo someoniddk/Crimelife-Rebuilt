@@ -11,7 +11,7 @@ use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
 use crate::library::Library;
-use crate::modelfmt::{asset_root, gm_to_bevy, ModelCache};
+use crate::modelfmt::{asset, gm_to_bevy, ModelCache};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::PlayerState;
 use crate::steps::Stepped;
@@ -72,7 +72,7 @@ impl Lamp {
     }
 
     pub fn drawing(self) -> Option<Drawing> {
-        let file = asset_root().join(format!("torina/lamp_{}.bin", self.name()));
+        let file = asset(&format!("torina/lamp_{}.bin", self.name()));
         Drawing::parse(&std::fs::read(file).ok()?)
     }
 }

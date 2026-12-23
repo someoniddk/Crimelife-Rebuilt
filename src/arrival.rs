@@ -15,7 +15,7 @@ use crate::cities::{City, TORINA_CORNER};
 use crate::dialog::Dialogs;
 use crate::intro::{Intro, Route, Stage};
 use crate::library::Library;
-use crate::modelfmt::{asset_root, ModelCache};
+use crate::modelfmt::{asset, ModelCache};
 use crate::physics::{direction_vector, vector_direction};
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::progress::Progress;
@@ -272,7 +272,7 @@ pub fn ride(
             (bus.held, bus.locked) = (true, true);
         });
         intro.taxi = Some(bus);
-        intro.begin_music(asset_root().join(MUSIC));
+        intro.begin_music(asset(MUSIC));
         intro.stage = Stage::Bus(Ride::default());
     }
     let Stage::Bus(ride) = &mut intro.stage else { return };

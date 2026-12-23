@@ -45,6 +45,9 @@ const BEACON_DOTS: usize = 24;
 /// Steps that "MISSION COMPLETE!" and an achievement stay on screen.
 const PASSED_STEPS: u32 = 100;
 const POP_UP_STEPS: u32 = 120;
+/// Steps that a mod's message stays on screen, and how many wait their turn.
+const MESSAGE_STEPS: u32 = 120;
+const WAITING_MESSAGES: usize = 6;
 
 /// What missions and jobs have to say. Hints are repeated in every step; the
 /// rest runs out by itself.
@@ -64,11 +67,21 @@ pub struct Notices {
     pub enemies: Vec<Vec2>,
     passed: Option<(u32, u32)>,
     pop_ups: VecDeque<(u32, String)>,
+    /// What mods have to say, one after another.
+    messages: VecDeque<(u32, String)>,
 }
 
 impl Notices {
     pub fn pass(&mut self, reward: u32) {
         self.passed = Some((PASSED_STEPS, reward));
+    }
+
+
+    /// A line from a mod, shown for a while below the top of the screen.
+    pub fn message(&mut self, text: String) {
+        if self.messages.len() < WAITING_MESSAGES {
+            self.messages.push_back((MESSAGE_STEPS, text));
+        }
     }
 
     pub fn pop_up(&mut self, text: String) {
@@ -89,6 +102,12 @@ impl Notices {
             *steps = steps.saturating_sub(1);
             if *steps == 0 {
                 self.pop_ups.pop_front();
+            }
+        }
+        if let Some((steps, _)) = self.messages.front_mut() {
+            *steps = steps.saturating_sub(1);
+            if *steps == 0 {
+                self.messages.pop_front();
             }
         }
     }
@@ -127,6 +146,8 @@ pub(crate) enum HudPart {
     Reward,
     PopUp,
     PopUpText,
+    MessageBox,
+    Message,
     Countdown,
     Follow,
     FollowMark,
@@ -407,6 +428,15 @@ fn setup_notices(
         HudPart::Status,
         words(13.0, Color::WHITE),
     ));
+    commands.spawn(strip(118.0)).with_children(|strip| {
+        strip
+            .spawn((
+                HudPart::MessageBox,
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+                Node { max_width: Val::Px(440.0), padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)), ..default() },
+            ))
+            .with_child((HudPart::Message, words(13.0, Color::srgb(1.0, 0.85, 0.4))));
+    });
     commands.spawn(strip(92.0)).with_children(|strip| {
         strip
             .spawn((
@@ -710,6 +740,10 @@ pub(crate) fn update_hud(
                 }
                 None => visible = false,
             },
+            HudPart::MessageBox => visible = !notices.messages.is_empty(),
+            HudPart::Message => {
+                say(notices.messages.front().map_or(String::new(), |(_, text)| text.clone()));
+            }
             HudPart::PopUpText => {
                 say(notices.pop_ups.front().map_or(String::new(), |(_, text)| text.clone()));
             }
@@ -796,6 +830,20 @@ fn prompt(driving: &DrivingState, shop: &PaintShop, notices: &Notices) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mod_messages_take_turns() {
+        let mut notices = Notices::default();
+        for n in 0..10 {
+            notices.message(format!("line {n}"));
+        }
+        assert_eq!(notices.messages.len(), WAITING_MESSAGES, "a flood of messages is cut short");
+        for _ in 0..MESSAGE_STEPS {
+            notices.step();
+        }
+        assert_eq!(notices.messages.front().unwrap().1, "line 1");
+        assert_eq!(notices.messages.front().unwrap().0, MESSAGE_STEPS, "the next waits its whole turn");
+    }
 
     #[test]
     fn who_drives_on_a_street_is_on_a_street_of_the_map() {

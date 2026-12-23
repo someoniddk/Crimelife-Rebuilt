@@ -277,9 +277,13 @@ impl CollisionWorld {
     }
 
     fn on_shoreline(&self, x: f32, y: f32) -> bool {
-        x < INDOORS
-            && City::at(Vec2::new(x, y)) == City::Seaside
-            && self.shores.iter().any(|shore| shore.at(x, y) == Some(true))
+        if x > INDOORS {
+            return false;
+        }
+        match City::at(Vec2::new(x, y)) {
+            City::Seaside => self.shores.iter().any(|shore| shore.at(x, y) == Some(true)),
+            City::Torina => self.torina.as_ref().is_some_and(|plan| plan.shore(Vec2::new(x, y))),
+        }
     }
 
     /// Walls, which stop also the player, swimmers and cars.
@@ -294,10 +298,19 @@ impl CollisionWorld {
             || self.buildings.iter().any(|building| building.blocks(x, y))
     }
 
-    /// Water deep enough to swim in: where a coast piece shows the sea, and
-    /// all around the island beyond its tiles. Only Seaside City has any.
+    /// Water deep enough to swim in: in Seaside City where a coast piece shows
+    /// the sea, and all around the island beyond its tiles; in Torina City the
+    /// open sea around the town.
     pub fn in_sea(&self, point: Vec2) -> bool {
-        if point.x > INDOORS || City::at(point) != City::Seaside || self.tiles.is_empty() {
+        if point.x > INDOORS {
+            return false;
+        }
+        if City::at(point) == City::Torina {
+            let [low, high] = City::Torina.bounds();
+            let inside = point.cmpge(low).all() && point.cmple(high).all();
+            return inside && self.torina.as_ref().is_some_and(|plan| plan.sea(point));
+        }
+        if self.tiles.is_empty() {
             return false;
         }
         let mut coast = self.seas.iter().filter_map(|sea| sea.at(point.x, point.y));
@@ -885,7 +898,7 @@ fn material_for(
         .entry(key.to_string())
         .or_insert_with(|| asset_server.load(path))
         .clone();
-    let texture_path = asset_root().join("textures").join(format!("{key}.png"));
+    let texture_path = crate::modelfmt::asset(&format!("textures/{key}.png"));
     let has_transparency = image::open(texture_path)
         .map(|texture| texture.to_rgba8().pixels().any(|pixel| pixel.0[3] < 255))
         .unwrap_or(false);
@@ -991,7 +1004,7 @@ mod tests {
         assert!(!world.solid(shore.x, shore.y));
         assert!(!world.in_sea(shore - Vec2::Y * 12.0), "{shore}");
         assert!(world.in_sea(shore + Vec2::Y * 24.0), "{shore}");
-        // Neither Torina City nor the rooms indoors have any water.
+        // Torina City has water only once its plan is known; indoors has none.
         assert!(!world.in_sea(crate::cities::TORINA_CORNER + Vec2::splat(100.0)));
         assert!(!world.in_sea(Vec2::new(INDOORS + 500.0, 500.0)));
     }

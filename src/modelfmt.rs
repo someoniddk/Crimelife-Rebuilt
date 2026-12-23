@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
 pub struct ModelData {
@@ -57,10 +57,28 @@ fn parse_model(text: &str) -> Option<ModelData> {
     })
 }
 
+/// A file of the game's assets, or the copy of a mod that replaces it.
+pub fn asset(path: &str) -> PathBuf {
+    crate::mods::find_file(crate::mods::installed(), &asset_root(), path)
+}
+
+/// Every model of the game, and those of the mods, the first mod's first.
 pub fn load_model_cache() -> ModelCache {
     let mut cache = ModelCache::default();
-    let dir = asset_root().join("models");
-    if let Ok(entries) = fs::read_dir(&dir) {
+    let mods = crate::mods::active().filter(|found| found.has_assets).collect::<Vec<_>>();
+    let folders = mods
+        .iter()
+        .rev()
+        .map(|found| found.root.join(crate::mods::ASSETS_FOLDER).join("models"));
+    for dir in std::iter::once(asset_root().join("models")).chain(folders) {
+        load_models(&mut cache, &dir);
+    }
+    info!("loaded {} models", cache.models.len());
+    cache
+}
+
+fn load_models(cache: &mut ModelCache, dir: &Path) {
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|e| e.to_str()) != Some("mod") {
@@ -77,8 +95,6 @@ pub fn load_model_cache() -> ModelCache {
             }
         }
     }
-    info!("loaded {} models", cache.models.len());
-    cache
 }
 
 /// Transform a model-local GameMaker coordinate into Bevy world space.

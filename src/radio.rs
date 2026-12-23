@@ -31,7 +31,7 @@ use crate::crime::Crime;
 use crate::intro::Intro;
 use crate::menu::MainMenu;
 use crate::mixer::{Resampler, Song};
-use crate::modelfmt::asset_root;
+use crate::modelfmt::asset;
 use crate::progress::bare_run;
 use crate::settings::Settings;
 use crate::vehicles::DrivingState;
@@ -119,7 +119,7 @@ impl Station {
 }
 
 pub fn classic_path(number: usize) -> PathBuf {
-    asset_root().join(format!("audio/radio/track{number:02}.ogg"))
+    asset(&format!("audio/radio/track{number:02}.ogg"))
 }
 
 /// The stations in the order in which one gets to them.

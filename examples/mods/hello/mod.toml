@@ -1,0 +1,4 @@
+name = "Hello Mod"
+author = "Crimelife 3 Rust"
+version = "1.0"
+description = "An example: a welcome, a few keys, a faster Mustang and a new paint job for the helicopter"

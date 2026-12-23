@@ -11,7 +11,7 @@ use crate::cinema::Cinema;
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::interiors::{Place, Room};
-use crate::modelfmt::asset_root;
+use crate::modelfmt::asset;
 use crate::player::PlayerState;
 use crate::roads::distance_to_street;
 use crate::thrown::Blaze;
@@ -175,7 +175,7 @@ pub(crate) fn surround_player(
         if goal > 0.0 && now.track.is_off() {
             let file = format!("audio/{}.ogg", FILES[number]);
             let start = if FILES[number].starts_with("ambience") { FADED_IN } else { 0.0 };
-            now.track = Track::load(asset_root().join(file), start);
+            now.track = Track::load(asset(&file), start);
         }
         let Some(clip) = now.track.clip() else {
             continue;
@@ -196,6 +196,7 @@ pub(crate) fn surround_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelfmt::asset_root;
 
     const NIGHT: usize = 0;
     const WINTER: usize = 1;

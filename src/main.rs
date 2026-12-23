@@ -52,12 +52,15 @@ mod townmap;
 mod traffic;
 mod vehicles;
 mod flight;
+mod mods;
+mod scripting;
 mod trainer;
 mod wasted;
 mod water;
 mod weapons;
 mod world;
 
+use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};
 use bevy::asset::AssetPlugin;
 use bevy::input::InputSystems;
 use bevy::prelude::*;
@@ -86,6 +89,12 @@ fn main() {
     let [width, height] = settings::SIZES[settings.size];
 
     App::new()
+        // Mods' files before the game's: registered before the asset server.
+        .register_asset_source(
+            AssetSourceId::Default,
+            AssetSourceBuilder::new(|| Box::new(mods::ModReader::for_game())),
+        )
+        .insert_resource(mods::tuned_vehicles())
         .insert_resource(ClearColor(Color::srgb(0.68, 0.73, 0.70)))
         .insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(models)
@@ -145,6 +154,9 @@ fn main() {
         .init_resource::<pad::Pads>()
         .init_resource::<pad::Pad>()
         .init_resource::<progress::Beginning>()
+        .init_resource::<progress::Began>()
+        .insert_resource(scripting::Scripts::from_mods())
+        .init_resource::<scripting::ScriptState>()
         .insert_resource(progress::first_progress())
         .init_resource::<radio::Radio>()
         .init_resource::<textures::Tiles>()
@@ -201,6 +213,7 @@ fn main() {
         )
         .add_systems(FixedFirst, steps::begin_step)
         .add_systems(Update, (trainer::open_trainer, trainer::use_trainer).chain())
+        .add_systems(Update, scripting::collect_keys)
         // One room step of the original.
         .add_systems(
             FixedUpdate,
@@ -210,6 +223,7 @@ fn main() {
                     progress::begin_game,
                     intro::direct,
                     arrival::ride,
+                    scripting::run_scripts,
                 )
                     .chain(),
                 (
@@ -241,7 +255,7 @@ fn main() {
                 (
                     traffic::renew_traffic,
                     traffic::steer_traffic,
-                    (vehicles::move_vehicles, vehicles::sink_vehicles).chain(),
+                    (mods::tune_vehicles, vehicles::move_vehicles, vehicles::sink_vehicles).chain(),
                     street::tumble,
                     tanks::fire_at_player,
                     balls::roll_balls,

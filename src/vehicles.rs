@@ -145,6 +145,7 @@ const VESPA_WHEELS: &[[f32; 3]] = &[
     [1.7, 11.0, 5.0],
 ];
 
+#[derive(Clone, Copy)]
 struct Wheels {
     model: &'static str,
     texture: &'static str,
@@ -155,6 +156,7 @@ struct Wheels {
 }
 
 /// How the player looks on a two-wheeler.
+#[derive(Clone, Copy)]
 struct Ride {
     legs: &'static str,
     legs_offset: [f32; 3],
@@ -173,6 +175,7 @@ struct Ride {
     franky: &'static str,
 }
 
+#[derive(Clone, Copy)]
 pub struct VehicleSpec {
     pub name: &'static str,
     model: &'static str,
@@ -199,9 +202,30 @@ pub struct VehicleSpec {
     size: Option<[f32; 2]>,
 }
 
+impl std::fmt::Debug for VehicleSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.label())
+    }
+}
+
+impl PartialEq for VehicleSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(other)
+    }
+}
+
 impl VehicleSpec {
     pub fn top_speed(&self) -> f32 {
         self.handling.top_speed
+    }
+
+    pub fn handling(&self) -> &'static Handling {
+        self.handling
+    }
+
+    /// The same vehicle, driving otherwise, as a mod tunes it.
+    pub fn with_handling(&self, handling: &'static Handling) -> Self {
+        Self { handling, ..*self }
     }
 
     pub fn paints(&self) -> usize {
@@ -647,6 +671,22 @@ pub const SPAWNABLE: [&VehicleSpec; 37] = [
 
 impl VehicleSpec {
     /// Its name, and which game it is from where both have one of that name.
+    /// Which of the vehicles one can choose a mod or a script means: by the
+    /// trainer's name for it ("Mustang (CL3)"), or by a name only one has.
+    /// Capitals do not matter.
+    pub fn named(name: &str) -> Option<&'static VehicleSpec> {
+        let name = name.trim();
+        SPAWNABLE
+            .iter()
+            .copied()
+            .find(|spec| spec.label().eq_ignore_ascii_case(name))
+            .or_else(|| {
+                let mut same = SPAWNABLE.iter().copied().filter(|spec| spec.name.eq_ignore_ascii_case(name));
+                let first = same.next()?;
+                same.next().is_none().then_some(first)
+            })
+    }
+
     pub fn label(&self) -> String {
         let cl2 = self.model.starts_with("cl2_");
         let shared = SPAWNABLE.iter().filter(|other| other.name == self.name).count() > 1;
@@ -955,12 +995,24 @@ pub(crate) struct Chassis(Entity);
 #[derive(Component)]
 pub(crate) struct Rotor(Entity);
 
+/// The blur of fast blades, over the rotor of this helicopter.
+#[derive(Component)]
+pub(crate) struct RotorBlur(Entity);
+
 /// A shadow that stays on the ground under a helicopter.
 #[derive(Component)]
 pub(crate) struct GroundShadow(Entity);
 
 /// The rotor turns 36 above the helicopter's `z`; the body is drawn at 20.
 const ROTOR_HEIGHT: f32 = 36.0;
+/// `cpad` reaches 48 from its middle, drawn 1.5 times as large; its blades lie
+/// between 2 and 7.4 above where it is drawn.
+const ROTOR_REACH: f32 = 72.0;
+const ROTOR_MIDDLE: f32 = 4.7;
+/// The blur shows once the rotor turns this much a step, and lets this much
+/// of what is behind it through.
+const BLURRING: f32 = 12.0;
+const BLUR_ALPHA: u8 = 120;
 /// Shadows lie this far above the ground.
 const SHADOW_LIFT: f32 = 0.45;
 /// A helicopter's shadow shows only below this, as `if z < 40` draws it.
@@ -1176,14 +1228,24 @@ pub fn spawn_vehicle(
         }
         // The rotor stays level when the body tilts.
         let at = Transform::from_xyz(0.0, ROTOR_HEIGHT, 0.0);
+        let rotor = commands
+            .spawn((
+                Rotor(entity),
+                // `d3d_model_draw(cpad, 0, 0, 5, ...)`
+                Mesh3d(library.part("cpad", [1.5, 1.5, 0.8], [0.0, 0.0, 5.0])),
+                MeshMaterial3d(library.solid("s_sprite6580_0")),
+                Stepped::new(at),
+                at,
+                ChildOf(entity),
+            ))
+            .id();
         commands.spawn((
-            Rotor(entity),
-            // `d3d_model_draw(cpad, 0, 0, 5, ...)`
-            Mesh3d(library.part("cpad", [1.5, 1.5, 0.8], [0.0, 0.0, 5.0])),
-            MeshMaterial3d(library.solid("s_sprite6580_0")),
-            Stepped::new(at),
-            at,
-            ChildOf(entity),
+            RotorBlur(entity),
+            Mesh3d(library.disc(ROTOR_REACH)),
+            MeshMaterial3d(library.tinted("s_sprite6580_0", [255; 3], BLUR_ALPHA)),
+            Transform::from_xyz(0.0, ROTOR_MIDDLE, 0.0),
+            Visibility::Hidden,
+            ChildOf(rotor),
         ));
     }
     if spec.wheels.is_some() {
@@ -1722,8 +1784,19 @@ pub fn move_vehicles(
     }
 }
 
+/// See `VehicleSpec::named`.
+pub fn spec_named(name: &str) -> Option<&'static VehicleSpec> {
+    VehicleSpec::named(name)
+}
+
 /// The jet ski floats here, `object5580jetski` of the town's room.
 pub const MOORING: Vec2 = Vec2::new(784.0, 6816.0);
+/// Where the jet ski of each town floats, and which way it faces. Torina's
+/// lies off the east shore, the open water nearest to home.
+pub const MOORINGS: [(City, Vec2, f32); 2] = [
+    (City::Seaside, MOORING, 0.0),
+    (City::Torina, Vec2::new(-31_376.0, 3504.0), 0.0),
+];
 /// Left this far from its mooring, out of the player's sight, it comes back.
 const ADRIFT: f32 = 1500.0;
 /// `z -= 3` a step in the sea.
@@ -1786,8 +1859,7 @@ pub struct Summoned(pub u64);
 
 /// The jet ski and the town's helicopter go back to where they belong when
 /// they have been left far away, and new ones stand there after they have
-/// burnt or sunk, once the player is far off. The helicopter of a town stands
-/// there from the start.
+/// burnt or sunk, once the player is far off. Both stand there from the start.
 #[allow(clippy::type_complexity)]
 pub fn moor_vehicles(
     mut commands: Commands,
@@ -1800,7 +1872,9 @@ pub fn moor_vehicles(
 ) {
     let away = |at: Vec2| at.distance(player.position()) > ADRIFT;
     let pad = HELIPADS.iter().find(|pad| pad.0 == progress.city).copied();
-    let homes = [(&JETSKI, MOORING, 0.0)]
+    let mooring = MOORINGS.iter().find(|mooring| mooring.0 == progress.city).copied();
+    let homes = mooring
+        .map(|(_, at, facing)| (&JETSKI, at, facing))
         .into_iter()
         .chain(pad.map(|(_, at, facing)| (&HELICOPTER, at, facing)));
     let first = *placed != Some(progress.city);
@@ -1824,7 +1898,8 @@ pub fn moor_vehicles(
                 stepped.jump(vehicle.root());
             }
         }
-        let wanted = spec.is(&HELICOPTER) && first || away(home);
+        // Seaside's room puts its jet ski there at the start; Torina has none.
+        let wanted = first || away(home);
         if !there && wanted {
             let paint = rand::thread_rng().gen_range(0..spec.paints);
             spawn_vehicle(&mut commands, &mut library, &cache, spec, home, facing, paint);
@@ -1961,9 +2036,14 @@ pub fn tilt_vehicles(
     mut bodies: Query<(&Chassis, &mut Stepped), (Without<Wheel>, Without<Rotor>)>,
     mut wheels: Query<(&Wheel, &mut Stepped), (Without<Chassis>, Without<Rotor>)>,
     mut rotors: Query<(&Rotor, &mut Stepped), (Without<Chassis>, Without<Wheel>)>,
-    mut riders: Query<(&Rider, &mut Visibility), Without<GroundShadow>>,
-    mut shadows: Query<(&GroundShadow, &mut Transform, &mut Visibility), Without<Rider>>,
+    mut riders: Query<(&Rider, &mut Visibility), (Without<GroundShadow>, Without<RotorBlur>)>,
+    mut shadows: Query<(&GroundShadow, &mut Transform, &mut Visibility), (Without<Rider>, Without<RotorBlur>)>,
+    mut blurs: Query<(&RotorBlur, &mut Visibility), (Without<Rider>, Without<GroundShadow>)>,
 ) {
+    for (blur, mut visibility) in &mut blurs {
+        let fast = vehicles.get(blur.0).is_ok_and(|vehicle| vehicle.flight.spin > BLURRING);
+        visibility.set_if_neq(if fast { Visibility::Inherited } else { Visibility::Hidden });
+    }
     for (rotor, mut stepped) in &mut rotors {
         let Ok(vehicle) = vehicles.get(rotor.0) else {
             continue;
@@ -2427,6 +2507,26 @@ mod tests {
         assert_eq!(heli.go_down(&world, true), None, "it flies over the sea");
         heli.altitude = 0.0;
         assert_eq!(heli.go_down(&world, true), Some(false), "landed, it goes down");
+    }
+
+    #[test]
+    fn cars_and_helicopters_sink_off_torina() {
+        let world = crate::torina::collision();
+        let (_, at, _) = MOORINGS[1];
+        let mut heli = parked(&HELICOPTER, at, 0.0);
+        heli.altitude = 50.0;
+        assert_eq!(heli.go_down(&world, true), None);
+        heli.altitude = 0.0;
+        assert_eq!(heli.go_down(&world, true), Some(false));
+        let mut car = parked(&MUSTANG, at, 0.0);
+        assert_eq!(car.go_down(&world, false), Some(false));
+        assert!(!car.hits(&world, at), "a car can drive into the water");
+        let mut ski = parked(&JETSKI, at, 0.0);
+        assert_eq!(ski.go_down(&world, true), None, "the jet ski floats");
+        assert!(!ski.hits(&world, at));
+        // On the street at home nothing sinks.
+        let mut parked_car = parked(&MUSTANG, crate::arrival::home().0, 0.0);
+        assert_eq!(parked_car.go_down(&world, false), None);
     }
 
     #[test]

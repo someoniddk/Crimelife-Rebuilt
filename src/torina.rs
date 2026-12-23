@@ -36,15 +36,26 @@ const SIZE: Vec2 = Vec2::new(17_700.0, 14_400.0);
 /// Squares of the ground that are known to be land or water.
 const PATCH: f32 = 32.0;
 const PATCHES: [usize; 2] = [554, 450];
+/// What is drawn this far above the sea, out in the water, is in the way of
+/// swimmers and the jet ski: boats, buoys, posts. Triangles that cover more
+/// than `RAISED_AREA` or start higher than `RAISED_BELOW` are left out, as
+/// a bridge high above the water is.
+const RAISED_ABOVE: f32 = 2.0;
+const RAISED_BELOW: f32 = 40.0;
+const RAISED_AREA: f32 = 200_000.0;
 /// Squares that know which solid things reach into them.
 const CELL: f32 = 256.0;
 /// Each mesh covers one square of this size.
 const BLOCK: f32 = 1500.0;
 
 const SEA: &str = "cl2_s2168_0";
-/// `d3d_draw_floor(..., -8, ...)`, 24 pictures over 6000 pixels.
-const SEA_LEVEL: f32 = -8.0;
+/// Crimelife 2 draws its sea at -8 (`d3d_draw_floor(..., -8, ...)`, 24 pictures
+/// over 6000 pixels). It lies where Seaside's does instead, so that swimmers,
+/// the jet ski and the ripples sit on it the same way, with Seaside's waves.
+const SEA_LEVEL: f32 = -3.0;
 const SEA_PICTURE: f32 = 250.0;
+/// `obj_SkySea` repeats its picture 50 times over 12000.
+const WAVES_PICTURE: f32 = 240.0;
 const SEA_MARGIN: f32 = 6500.0;
 
 #[derive(Clone, Copy)]
@@ -60,6 +71,13 @@ pub struct TorinaPlan {
     solids: Vec<Solid>,
     cells: HashMap<IVec2, Vec<usize>>,
     ground: Vec<bool>,
+    /// Squares with something drawn above the water in them.
+    raised: Vec<bool>,
+    /// Squares of open sea: no ground, nothing solid, and joined to the edge.
+    water: Vec<bool>,
+    /// Squares of sea next to the ground, which keep people and traffic out
+    /// of the water, as the shorelines of Seaside City do.
+    shore: Vec<bool>,
     /// Where the original lets people appear.
     pub people: Vec<Vec2>,
 }
@@ -94,8 +112,75 @@ impl TorinaPlan {
         Self::patch(point).is_some_and(|patch| self.ground[patch])
     }
 
+    /// Walls, and holes in the ground that are not the sea.
     pub fn blocked(&self, point: Vec2) -> bool {
-        !self.land(point) || self.at(point).next().is_some()
+        self.at(point).next().is_some() || !self.land(point) && !self.sea(point)
+    }
+
+    /// Open sea, deep enough to swim in. All beyond the squares is sea.
+    pub fn sea(&self, point: Vec2) -> bool {
+        match Self::patch(point) {
+            Some(patch) => self.water.get(patch).copied().unwrap_or(false),
+            None => true,
+        }
+    }
+
+    /// The edge of the sea along the ground.
+    pub fn shore(&self, point: Vec2) -> bool {
+        Self::patch(point).is_some_and(|patch| self.shore.get(patch).copied().unwrap_or(false))
+    }
+
+    /// Finds the open sea: squares without ground or anything solid that the
+    /// edge of the squares reaches. Holes inside the town stay walls.
+    fn flood_water(&mut self) {
+        let [width, height] = PATCHES;
+        let open = |plan: &Self, index: usize| {
+            let middle = TORINA_CORNER
+                + (Vec2::new((index % width) as f32, (index / width) as f32) + 0.5) * PATCH;
+            let raised = plan.raised.get(index).copied().unwrap_or(false);
+            !plan.ground[index] && !raised && plan.at(middle).next().is_none()
+        };
+        let mut water = vec![false; width * height];
+        let mut waiting: Vec<usize> = (0..width * height)
+            .filter(|index| {
+                let (x, y) = (index % width, index / width);
+                x == 0 || y == 0 || x == width - 1 || y == height - 1
+            })
+            .collect();
+        while let Some(index) = waiting.pop() {
+            if water[index] || !open(self, index) {
+                continue;
+            }
+            water[index] = true;
+            let (x, y) = (index % width, index / width);
+            if x > 0 {
+                waiting.push(index - 1);
+            }
+            if x + 1 < width {
+                waiting.push(index + 1);
+            }
+            if y > 0 {
+                waiting.push(index - width);
+            }
+            if y + 1 < height {
+                waiting.push(index + width);
+            }
+        }
+        let shore = (0..width * height)
+            .map(|index| {
+                let (x, y) = ((index % width) as i32, (index / width) as i32);
+                water[index]
+                    && (-1..=1).any(|dy| {
+                        (-1..=1).any(|dx| {
+                            let (nx, ny) = (x + dx, y + dy);
+                            let inside = (0..width as i32).contains(&nx) && (0..height as i32).contains(&ny);
+                            inside && !water[ny as usize * width + nx as usize]
+                        })
+                    })
+            })
+            .collect();
+        self.water = water;
+        self.shore = shore;
     }
 
     pub fn height(&self, point: Vec2) -> f32 {
@@ -116,26 +201,50 @@ impl TorinaPlan {
             .unwrap_or(1600.0)
     }
 
-    /// Marks the land below a triangle that lies flat near the ground.
+    /// Marks the land below a triangle that lies flat near the ground, and
+    /// the squares below what stands above the water.
     fn pave(&mut self, corners: &[[f32; 5]; 3]) {
         let heights = corners.map(|corner| corner[2]);
-        let flat = heights.iter().all(|z| (-6.0..12.0).contains(z))
-            && heights.iter().fold(f32::MIN, |a, b| a.max(*b))
-                - heights.iter().fold(f32::MAX, |a, b| a.min(*b))
-                < 2.0;
-        if !flat {
+        let lowest = heights.iter().fold(f32::MAX, |a, b| a.min(*b));
+        let highest = heights.iter().fold(f32::MIN, |a, b| a.max(*b));
+        let flat = heights.iter().all(|z| (-6.0..12.0).contains(z)) && highest - lowest < 2.0;
+        let raised = !flat && highest > RAISED_ABOVE && lowest < RAISED_BELOW;
+        if !flat && !raised {
             return;
         }
         let [a, b, c] = corners.map(|corner| Vec2::new(corner[0], corner[1]));
+        let area = (b - a).perp_dot(c - a);
+        if raised {
+            if area.abs() / 2.0 < RAISED_AREA {
+                self.raise(a, b, c);
+            }
+            return;
+        }
         let low = (a.min(b).min(c) / PATCH).floor().max(Vec2::ZERO).as_uvec2();
         let high = (a.max(b).max(c) / PATCH).ceil().max(Vec2::ZERO).as_uvec2();
-        let turn = (b - a).perp_dot(c - a).signum();
+        let turn = area.signum();
         for y in low.y..high.y.min(PATCHES[1] as u32) {
             for x in low.x..high.x.min(PATCHES[0] as u32) {
                 let middle = (Vec2::new(x as f32, y as f32) + 0.5) * PATCH;
                 let side = |from: Vec2, to: Vec2| (to - from).perp_dot(middle - from) * turn;
                 if side(a, b) >= -0.5 && side(b, c) >= -0.5 && side(c, a) >= -0.5 {
                     self.ground[y as usize * PATCHES[0] + x as usize] = true;
+                }
+            }
+        }
+    }
+
+    /// Marks every square that a triangle seen from above reaches into, also
+    /// when it is as thin as the side of a boat: points a quarter of a square
+    /// apart all over it.
+    fn raise(&mut self, a: Vec2, b: Vec2, c: Vec2) {
+        let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
+        let steps = (longest / (PATCH / 4.0)).ceil().max(1.0) as u32;
+        for i in 0..=steps {
+            for j in 0..=steps - i {
+                let point = a + (b - a) * (i as f32 / steps as f32) + (c - a) * (j as f32 / steps as f32);
+                if let Some(index) = Self::patch(TORINA_CORNER + point) {
+                    self.raised[index] = true;
                 }
             }
         }
@@ -369,9 +478,8 @@ impl Drawing {
 
 impl Town {
     pub fn read() -> Option<Self> {
-        let folder = asset_root().join("torina");
-        let data = std::fs::read(folder.join("city.bin")).ok()?;
-        let places = std::fs::read_to_string(folder.join("places.tsv")).ok()?;
+        let data = std::fs::read(crate::modelfmt::asset("torina/city.bin")).ok()?;
+        let places = std::fs::read_to_string(crate::modelfmt::asset("torina/places.tsv")).ok()?;
         let mut town = Self::parse(&data, &places)?;
         town.cars.extend(JOB_CARS.map(|(spec, at, direction)| (spec, TORINA_CORNER + at, direction)));
         Some(town)
@@ -381,7 +489,11 @@ impl Town {
         let drawing = Drawing::parse(data)?;
         let mut town = Self {
             drawing,
-            plan: TorinaPlan { ground: vec![false; PATCHES[0] * PATCHES[1]], ..default() },
+            plan: TorinaPlan {
+                ground: vec![false; PATCHES[0] * PATCHES[1]],
+                raised: vec![false; PATCHES[0] * PATCHES[1]],
+                ..default()
+            },
             cars: Vec::new(),
             guns: Vec::new(),
             pickups: Vec::new(),
@@ -395,6 +507,7 @@ impl Town {
             }
         }
 
+        // The solids are known only after the places are read.
         for line in places.lines().filter(|line| !line.starts_with('#')) {
             let fields: Vec<&str> = line.split('\t').collect();
             let number = |index: usize| fields.get(index)?.parse::<f32>().ok();
@@ -421,17 +534,18 @@ impl Town {
                 _ => {}
             }
         }
+        town.plan.flood_water();
         Some(town)
     }
 }
 
-fn sea() -> Mesh {
+fn sea(picture: f32) -> Mesh {
     let low = TORINA_CORNER - Vec2::splat(SEA_MARGIN);
     let high = TORINA_CORNER + SIZE + Vec2::splat(SEA_MARGIN);
     let corners = [low, Vec2::new(high.x, low.y), high, Vec2::new(low.x, high.y)];
     build_mesh(
         corners.map(|at| gm_to_bevy([at.x - low.x, at.y - low.y, 0.0]).to_array()).to_vec(),
-        corners.map(|at| ((at - low) / SEA_PICTURE).to_array()).to_vec(),
+        corners.map(|at| ((at - low) / picture).to_array()).to_vec(),
         vec![0, 2, 1, 0, 3, 2],
     )
 }
@@ -447,6 +561,7 @@ pub fn open_city(
     menu: Res<MainMenu>,
     mut world: ResMut<CollisionWorld>,
     mut tiles: ResMut<Tiles>,
+    waves: Option<Res<crate::water::Sea>>,
     mut player: ResMut<PlayerState>,
     mut camera: ResMut<CameraRig>,
     mut figure: Query<(&mut Stepped, &mut Transform), With<Player>>,
@@ -461,13 +576,19 @@ pub fn open_city(
         return;
     };
     town.drawing.build(&mut commands, &mut library, &mut tiles, TORINA_CORNER);
-    tiles.0.insert(SEA.to_string());
     let low = TORINA_CORNER - Vec2::splat(SEA_MARGIN);
-    commands.spawn((
-        Mesh3d(library.meshes.add(sea())),
-        MeshMaterial3d(library.tinted(SEA, [255; 3], 230)),
-        Transform::from_translation(gm_to_bevy([low.x, low.y, SEA_LEVEL])),
-    ));
+    let place = Transform::from_translation(gm_to_bevy([low.x, low.y, SEA_LEVEL]));
+    // Seaside's rolling waves; Crimelife 2's still sea if those are missing.
+    if let Some(waves) = waves {
+        commands.spawn((Mesh3d(library.meshes.add(sea(WAVES_PICTURE))), MeshMaterial3d(waves.material.clone()), place));
+    } else {
+        tiles.0.insert(SEA.to_string());
+        commands.spawn((
+            Mesh3d(library.meshes.add(sea(SEA_PICTURE))),
+            MeshMaterial3d(library.tinted(SEA, [255; 3], 230)),
+            place,
+        ));
+    }
     for (number, (spec, at, direction)) in town.cars.iter().enumerate() {
         let paint = number % spec.paints();
         spawn_vehicle(&mut commands, &mut library, &cache, spec, *at, *direction, paint);
@@ -619,12 +740,94 @@ mod tests {
     }
 
     #[test]
+    fn torina_has_sea_and_no_lakes() {
+        let (world, _) = world();
+        let plan = world.torina.as_ref().unwrap();
+        let at = |x: f32, y: f32| TORINA_CORNER + Vec2::new(x, y);
+        // Open water to swim in, east of the town and off the map's squares.
+        for sea in [at(11_000.0, 3000.0), at(17_000.0, 13_000.0), at(100.0, 14_300.0)] {
+            assert!(world.in_sea(sea) && !world.solid(sea.x, sea.y), "{}", sea - TORINA_CORNER);
+        }
+        // Outside the town's edges is no swimming.
+        assert!(!world.in_sea(at(-500.0, 3000.0)));
+        // The boat at the end of the pier stands in the way of swimmers.
+        let boat = at(9072.0, 3200.0);
+        assert!(world.solid(boat.x, boat.y) && !world.in_sea(boat));
+        assert!(world.in_sea(at(9072.0, 3400.0)), "the water beside it is open");
+        // Whatever is not ground nor solid has been found to join the sea.
+        assert!(plan.water.iter().filter(|water| **water).count() > 100_000);
+        // Streets and the home stay dry.
+        let (home, _) = crate::arrival::home();
+        assert!(!world.in_sea(home) && !world.in_sea(at(4000.0, 770.0)));
+    }
+
+    #[test]
+    fn a_hole_in_the_ground_is_no_lake() {
+        let mut plan = TorinaPlan { ground: vec![true; PATCHES[0] * PATCHES[1]], ..default() };
+        let square = |x: usize, y: usize| y * PATCHES[0] + x;
+        let middle = |x: usize, y: usize| TORINA_CORNER + (Vec2::new(x as f32, y as f32) + 0.5) * PATCH;
+        // A hole in the middle, and a bay that opens at the western edge.
+        for (x, y) in [(200, 200), (201, 200), (200, 201)] {
+            plan.ground[square(x, y)] = false;
+        }
+        for x in 0..10 {
+            plan.ground[square(x, 100)] = false;
+        }
+        plan.flood_water();
+        assert!(!plan.sea(middle(200, 200)) && plan.blocked(middle(200, 200)), "the hole is a wall");
+        assert!(plan.sea(middle(5, 100)) && !plan.blocked(middle(5, 100)), "the bay is sea");
+        assert!(plan.shore(middle(5, 100)), "a bay one square wide is all shore");
+        assert!(!plan.sea(middle(5, 101)) && !plan.blocked(middle(5, 101)), "the land beside it");
+        assert!(plan.sea(TORINA_CORNER - Vec2::splat(10.0)), "beyond the squares");
+        assert!(!plan.shore(middle(300, 300)));
+    }
+
+    #[test]
+    fn a_swimmer_reaches_the_sea_off_torina() {
+        let (world, _) = world();
+        let plan = world.torina.as_ref().unwrap();
+        // From the street near the sea, east into the water.
+        let start = TORINA_CORNER + Vec2::new(8600.0, 3200.0);
+        assert!(!world.in_sea(start) && !world.solid(start.x, start.y));
+        let path: Vec<Vec2> = (0..200).map(|step| start + Vec2::X * step as f32 * 4.0).collect();
+        let wet = path.iter().position(|point| world.in_sea(*point)).expect("the sea is near");
+        for point in &path[..=wet] {
+            assert!(!crate::player::solid_at(&world, point.x, point.y, 6.0), "{}", *point - TORINA_CORNER);
+        }
+        // People and traffic stop at the shore, as on Seaside's beaches.
+        let shore = path[wet];
+        assert!(plan.shore(shore) && world.blocked(shore.x, shore.y) && !world.solid(shore.x, shore.y));
+        assert!(path[wet..].iter().any(|point| world.in_sea(*point) && !world.blocked(point.x, point.y)));
+    }
+
+    #[test]
+    fn the_jet_ski_of_torina_floats_free() {
+        let (world, _) = world();
+        let (_, mooring, _) = crate::vehicles::MOORINGS[1];
+        assert_eq!(City::at(mooring), City::Torina);
+        for way in 0..16 {
+            let out = Vec2::from_angle(way as f32 * std::f32::consts::TAU / 16.0);
+            for reach in [0.0, 30.0, 60.0] {
+                let point = mooring + out * reach;
+                assert!(world.in_sea(point) && !world.blocked(point.x, point.y), "{point}");
+            }
+        }
+        // The trainer finds water for one near home.
+        let (home, facing) = crate::arrival::home();
+        let half = Vec2::new(24.0, 8.0);
+        let spot = crate::trainer::spawn_spot(&world, &crate::vehicles::JETSKI, half, home, facing, |_| false);
+        assert!(spot.is_none(), "home is too far from the water for the trainer");
+        let beach = TORINA_CORNER + Vec2::new(8600.0, 3200.0);
+        let spot = crate::trainer::spawn_spot(&world, &crate::vehicles::JETSKI, half, beach, facing, |_| false);
+        assert!(spot.is_some_and(|at| world.in_sea(at)));
+    }
+
+    #[test]
     fn nobody_walks_into_the_sea_or_through_houses() {
         let (world, _) = world();
         let at = |x: f32, y: f32| TORINA_CORNER + Vec2::new(x, y);
         let plan = world.torina.as_ref().unwrap();
-        // Open water, the hospital, the cinema's block, and a street.
-        assert!(world.blocked(at(11_000.0, 3000.0).x, 3000.0));
+        // The hospital, the cinema's block, and a street.
         assert!(world.in_building(at(6672.0, 5344.0)));
         assert!(!world.blocked(at(4000.0, 770.0).x, 770.0));
         assert!(plan.distance_to_sea(at(4040.0, 3000.0)) > 1200.0);

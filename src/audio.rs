@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::controls::{Action, Doing};
 use crate::dialog::Dialogs;
 use crate::mixer::{mixer, Bus, Clip, Kind, Mixer, MixerHandle, Slot, Song, BUSES, RATE};
-use crate::modelfmt::asset_root;
+use crate::modelfmt::asset;
 use crate::radio::TUNING_SECONDS;
 use crate::vehicles::DrivingState;
 
@@ -553,7 +553,7 @@ fn read_wav(path: &Path) -> Result<Clip, hound::Error> {
 
 /// A missing or broken file costs that one sound, not the whole game.
 fn load_clip(name: &str) -> Clip {
-    let path = asset_root().join("audio").join(format!("{name}.wav"));
+    let path = asset(&format!("audio/{name}.wav"));
     read_wav(&path).unwrap_or_else(|error| {
         warn!("cannot load sound {}: {error}", path.display());
         Clip::new(&[], 1, RATE)
@@ -561,7 +561,7 @@ fn load_clip(name: &str) -> Clip {
 }
 
 fn voice_path(name: &str) -> PathBuf {
-    asset_root().join(format!("audio/voices/{name}.ogg"))
+    asset(&format!("audio/voices/{name}.ogg"))
 }
 
 fn load_voice(name: &str) -> Clip {
@@ -572,7 +572,7 @@ fn load_voice(name: &str) -> Clip {
 }
 
 fn load_dial() -> Vec<Arc<Clip>> {
-    match read_ogg(&asset_root().join(DIAL)) {
+    match read_ogg(&asset(DIAL)) {
         // A little longer than the silence it fills.
         Ok(clip) => clip.pieces(TUNING_SECONDS + 0.15).into_iter().map(Arc::new).collect(),
         Err(error) => {
@@ -685,6 +685,7 @@ pub(crate) fn update_vehicle_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelfmt::asset_root;
 
     #[test]
     fn every_sound_file_decodes() {

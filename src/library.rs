@@ -88,6 +88,23 @@ impl Library<'_> {
         mesh
     }
 
+    /// A flat round disc facing up, in Bevy's axes, that takes the colour of
+    /// the middle of its picture.
+    pub fn disc(&mut self, radius: f32) -> Handle<Mesh> {
+        const EDGES: u32 = 32;
+        let mut corners = vec![[0.0, 0.0, 0.0]];
+        corners.extend((0..EDGES).map(|edge| {
+            let angle = edge as f32 * std::f32::consts::TAU / EDGES as f32;
+            [radius * angle.cos(), 0.0, radius * angle.sin()]
+        }));
+        let middles = vec![[0.5, 0.5]; corners.len()];
+        let mut order = Vec::new();
+        for edge in 0..EDGES {
+            order.extend([0, (edge + 1) % EDGES + 1, edge + 1]);
+        }
+        self.meshes.add(crate::modelfmt::build_mesh(corners, middles, order))
+    }
+
     /// A box in Bevy's axes.
     pub fn block(&mut self, size: [f32; 3]) -> Handle<Mesh> {
         let key = size.map(f32::to_bits);

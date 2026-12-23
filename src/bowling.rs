@@ -17,7 +17,7 @@ use crate::dialog::{Dialogs, Question};
 use crate::hud::Notices;
 use crate::interiors::{corner, Place, TORINA_ROOMS};
 use crate::library::Library;
-use crate::modelfmt::{asset_root, gm_to_bevy};
+use crate::modelfmt::{asset, gm_to_bevy};
 use crate::physics::direction_vector;
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::steps::{Presses, Stepped};
@@ -312,7 +312,7 @@ impl Bowling {
 
 fn shapes() -> Option<[Drawing; 3]> {
     let read = |name: &str| {
-        let data = std::fs::read(asset_root().join(format!("torina/rooms/{name}.bin"))).ok()?;
+        let data = std::fs::read(asset(&format!("torina/rooms/{name}.bin"))).ok()?;
         Drawing::parse(&data)
     };
     Some([read("pin")?, read("ball")?, read("arrow")?])
@@ -445,6 +445,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modelfmt::asset_root;
     use rand::SeedableRng;
 
     fn lane() -> Throw {

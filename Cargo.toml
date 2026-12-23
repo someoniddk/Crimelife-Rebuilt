@@ -25,6 +25,8 @@ symphonia = { version = "0.6.1", default-features = false, features = [
     "aac", "alac", "isomp4", "mp3", "flac", "ogg", "vorbis", "wav", "pcm", "adpcm", "id3v1", "id3v2", "ape",
 ] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+rhai = { version = "1.27", features = ["sync"] }
+toml = { version = "1.2.3", features = ["preserve_order"] }
 
 [profile.dev]
 opt-level = 1
