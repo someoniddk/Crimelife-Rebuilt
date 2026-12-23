@@ -571,7 +571,7 @@ pub(crate) fn update_hud(
     (notices, beacons): (Res<Notices>, Res<Beacons>),
     (clock, place, camera): (Res<Clock>, Res<Place>, Res<CameraRig>),
     (assets, mut in_torina): (Res<AssetServer>, Local<bool>),
-    driving: Res<DrivingState>,
+    (driving, arcade): (Res<DrivingState>, Res<crate::arcade::Arcade>),
     player: Res<PlayerState>,
     weapons: Res<WeaponState>,
     pictures: Res<HudPictures>,
@@ -777,8 +777,9 @@ pub(crate) fn update_hud(
                 }
             }
         }
-        // While the player is dead, the screen belongs to `wasted.rs`.
-        visible &= (crime.alive() && intro.is_over()) || matches!(part, HudPart::Curtain);
+        // While the player is dead, the screen belongs to `wasted.rs`, and
+        // while they play at the arcade machine to `arcade.rs`.
+        visible &= (crime.alive() && intro.is_over() && !arcade.open()) || matches!(part, HudPart::Curtain);
         visibility.set_if_neq(if visible {
             Visibility::Inherited
         } else {

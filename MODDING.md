@@ -66,9 +66,9 @@ Put a file in `assets/` at the same path it has in the game's own
 |------------------|-------------------------------------------------|
 | `textures/`      | every picture: car paint, walls, menus, the HUD |
 | `models/`        | 3D models (`.mod`)                              |
-| `audio/`         | sounds and music (`.wav`)                       |
+| `audio/`         | sounds (`.wav`) and music (`.ogg`)              |
 | `interiors/`     | the inside of buildings                         |
-| `torina/`        | the Torina City town file and its parts         |
+| `torina/`        | the Torina City town file and its parts; `torina/sheepway/` has the levels and shapes of the cinema's arcade game |
 
 Keep the name, the format and, for pictures, the size of the file you
 replace. A replacement texture can be any PNG, but the model it wraps

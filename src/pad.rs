@@ -13,6 +13,8 @@ use gilrs::ev::filter::{axis_dpad_to_button, Filter};
 use gilrs::{EventType, GamepadId, Gilrs, GilrsBuilder, MappingSource};
 use std::collections::HashMap;
 
+use crate::arcade::Arcade;
+use crate::cinema::Cinema;
 use crate::controls::Action;
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
@@ -314,6 +316,17 @@ pub struct Pad {
     wait: f32,
     /// Keys that were pressed for a button, to be let go in the next frame.
     keys: Vec<KeyCode>,
+    /// What the buttons do in a box that is typed in, which keys pressed
+    /// here cannot do: those are not typed.
+    pub typing: Typing,
+}
+
+/// The buttons in a box that is typed in, pressed in this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Typing {
+    pub paste: bool,
+    pub done: bool,
+    pub leave: bool,
 }
 
 impl Pad {
@@ -326,6 +339,16 @@ impl Pad {
     fn hit(&self, button: PadButton) -> bool {
         self.held & !self.before & button.bit() != 0
     }
+
+    /// Where the left stick or the cross points: right and up, each up to 1.
+    pub fn steer(&self) -> Vec2 {
+        let held = |button: PadButton| (self.held & button.bit() != 0) as i32 as f32;
+        let cross = Vec2::new(
+            held(PadButton::Right) - held(PadButton::Left),
+            held(PadButton::Up) - held(PadButton::Down),
+        );
+        if cross != Vec2::ZERO { cross } else { self.left }
+    }
 }
 
 /// Who listens to the buttons.
@@ -335,6 +358,12 @@ enum Scene {
     /// The player can only look on, or skip it.
     Film,
     Dialog,
+    /// A box that is typed in, such as the cinema's link.
+    Typing,
+    /// A film plays in the cinema.
+    Cinema,
+    /// Sheepway 3D, the arcade machine of the cinema: the stick steers.
+    Arcade,
     Map,
     /// Any button goes on.
     Title,
@@ -367,6 +396,21 @@ fn keys_for(pad: &Pad, scene: Scene, way: IVec2) -> Vec<KeyCode> {
             add(yes, KeyCode::Enter);
             add(start, KeyCode::Escape);
         }
+        Scene::Cinema => {
+            // As ENTER and F do.
+            add(yes, KeyCode::Enter);
+            add(no, KeyCode::KeyF);
+            add(start, KeyCode::Escape);
+        }
+        // `typing_buttons` instead.
+        Scene::Typing => {}
+        Scene::Arcade => {
+            // Any other button is the original's "any key".
+            let others = !(pad.brand.no().bit() | PadButton::Start.bit());
+            add(pad.held & !pad.before & others != 0, KeyCode::Enter);
+            add(no, KeyCode::KeyF);
+            add(start, KeyCode::Escape);
+        }
         Scene::Title => add(pad.held & !pad.before != 0, KeyCode::Enter),
         Scene::KeyWanted => add(no || start, KeyCode::Escape),
         Scene::Map => add(no || start, KeyCode::Escape),
@@ -386,6 +430,18 @@ fn keys_for(pad: &Pad, scene: Scene, way: IVec2) -> Vec<KeyCode> {
         }
     }
     keys
+}
+
+/// What the buttons do in a box that is typed in.
+fn typing_buttons(pad: &Pad, scene: Scene) -> Typing {
+    if scene != Scene::Typing {
+        return Typing::default();
+    }
+    Typing {
+        paste: pad.hit(PadButton::West),
+        done: pad.hit(pad.brand.yes()),
+        leave: pad.hit(pad.brand.no()) || pad.hit(PadButton::Start),
+    }
 }
 
 pub fn find_pads(mut pads: ResMut<Pads>) {
@@ -489,6 +545,7 @@ pub fn read_pad(
     crime: Res<Crime>,
     intro: Res<Intro>,
     driving: Res<DrivingState>,
+    (cinema, arcade): (Res<Cinema>, Res<Arcade>),
     mut settings: ResMut<Settings>,
 ) {
     let pad = &mut *pad;
@@ -525,9 +582,13 @@ pub fn read_pad(
     } else if dialogs.map {
         Scene::Map
     } else if dialogs.busy() && !dialogs.menu_open() {
-        Scene::Dialog
+        if dialogs.typing() { Scene::Typing } else { Scene::Dialog }
     } else if !crime.alive() || !intro.is_over() {
         Scene::Film
+    } else if cinema.playing() {
+        Scene::Cinema
+    } else if arcade.open() {
+        Scene::Arcade
     } else {
         Scene::Game
     };
@@ -581,6 +642,7 @@ pub fn read_pad(
     pad.way = way;
 
     pad.keys = keys_for(pad, scene, step);
+    pad.typing = typing_buttons(pad, scene);
     for key in &pad.keys {
         keys.press(*key);
     }
@@ -656,6 +718,55 @@ mod tests {
         assert_eq!(keys_for(&pad, Scene::Game, IVec2::ZERO), [KeyCode::Escape]);
         // A direction must not become somebody's key for jumping.
         assert!(keys_for(&pressing(PadButton::Up, Brand::Xbox), Scene::KeyWanted, IVec2::Y).is_empty());
+    }
+
+    #[test]
+    fn a_film_is_paused_and_stopped_with_yes_and_no() {
+        for brand in BRANDS {
+            let keys = |button| keys_for(&pressing(button, brand), Scene::Cinema, IVec2::ZERO);
+            assert_eq!(keys(brand.yes()), [KeyCode::Enter]);
+            assert_eq!(keys(brand.no()), [KeyCode::KeyF]);
+            assert_eq!(keys(PadButton::Start), [KeyCode::Escape]);
+            assert!(keys(PadButton::West).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_arcade_takes_any_button_and_quits_with_no() {
+        for brand in BRANDS {
+            let keys = |button| keys_for(&pressing(button, brand), Scene::Arcade, IVec2::ZERO);
+            for button in [brand.yes(), PadButton::West, PadButton::North, PadButton::RightShoulder] {
+                assert_eq!(keys(button), [KeyCode::Enter], "{button:?}");
+            }
+            assert_eq!(keys(brand.no()), [KeyCode::KeyF]);
+            assert_eq!(keys(PadButton::Start), [KeyCode::Escape]);
+            // Held from before, it is no new press.
+            let held = Pad { held: brand.yes().bit(), before: brand.yes().bit(), brand, ..default() };
+            assert!(keys_for(&held, Scene::Arcade, IVec2::ZERO).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_cross_steers_before_the_stick() {
+        let stick = Pad { left: Vec2::new(0.0, -0.7), ..default() };
+        assert_eq!(stick.steer(), Vec2::new(0.0, -0.7));
+        let both = Pad { held: PadButton::Up.bit() | PadButton::Left.bit(), ..stick };
+        assert_eq!(both.steer(), Vec2::new(-1.0, 1.0));
+    }
+
+    #[test]
+    fn a_link_is_pasted_played_or_left_with_buttons() {
+        for brand in BRANDS {
+            let typing = |button| typing_buttons(&pressing(button, brand), Scene::Typing);
+            assert_eq!(typing(PadButton::West), Typing { paste: true, ..default() });
+            assert_eq!(typing(brand.yes()), Typing { done: true, ..default() });
+            assert_eq!(typing(brand.no()), Typing { leave: true, ..default() });
+            assert_eq!(typing(PadButton::Start), Typing { leave: true, ..default() });
+            // No keys, which would not be typed anyway.
+            assert!(keys_for(&pressing(brand.yes(), brand), Scene::Typing, IVec2::Y).is_empty());
+            // Elsewhere they do none of this.
+            assert_eq!(typing_buttons(&pressing(PadButton::West, brand), Scene::Dialog), Typing::default());
+        }
     }
 
     #[test]

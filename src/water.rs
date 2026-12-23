@@ -205,7 +205,8 @@ pub fn splash_about(
     for splash in splashes.read() {
         let spray = Spray::new(splash.0, &mut rng);
         commands.spawn((
-            Mesh3d(library.picture()),
+            // `d3d_draw_wall(0, -3-size, 0, 0, 3+size, 6+size)`, from the water up.
+            Mesh3d(library.standing_picture()),
             MeshMaterial3d(spray_material(&mut library, spray.alpha)),
             spray.place(),
             spray,

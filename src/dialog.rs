@@ -32,6 +32,8 @@ pub enum Question {
     Dress,
     Bowl,
     BowlAgain,
+    /// The arcade machine of the cinema: "PLAY MINIGAME?"
+    PlayArcade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,8 @@ pub enum MenuKind {
     Videos,
     /// A box to type or paste a link into: see `Dialogs::entry`.
     Link,
+    /// A box to type a name into, for the high scores of the arcade machine.
+    Name,
     /// The hidden trainer, `trainer.rs`.
     Trainer,
 }
@@ -95,7 +99,7 @@ pub struct Dialogs {
     pub map: bool,
     /// The main menu covers everything; see `menu.rs`.
     main_menu: bool,
-    /// What has been typed into a `MenuKind::Link` box.
+    /// What has been typed into a `MenuKind::Link` or `Name` box.
     pub entry: String,
 }
 
@@ -142,7 +146,7 @@ impl Dialogs {
     /// Keys are letters now, and Escape closes the box instead of opening the
     /// main menu.
     pub fn typing(&self) -> bool {
-        self.showing(MenuKind::Link)
+        self.showing(MenuKind::Link) || self.showing(MenuKind::Name)
     }
 
     pub fn busy(&self) -> bool {
@@ -254,6 +258,7 @@ pub fn read_keys(
     audio: Res<GameAudio>,
     mut dialogs: ResMut<Dialogs>,
     mut typed: MessageReader<KeyboardInput>,
+    pad: Res<crate::pad::Pad>,
 ) {
     if !dialogs.busy() {
         typed.clear();
@@ -293,7 +298,18 @@ pub fn read_keys(
             done = typed;
         }
     }
+    if typing && done == Typed::Nothing {
+        // A controller can paste a link, play it or go back.
+        if pad.typing.paste {
+            done = edit_entry(&mut dialogs.entry, &Key::Character("v".into()), None, true, clipboard);
+        } else if pad.typing.done {
+            done = edit_entry(&mut dialogs.entry, &Key::Enter, None, false, clipboard);
+        } else if pad.typing.leave {
+            done = edit_entry(&mut dialogs.entry, &Key::Escape, None, false, clipboard);
+        }
+    }
     if typing {
+        let kind = dialogs.menu.as_ref().map_or(MenuKind::Link, |menu| menu.kind);
         let shown = shown_entry(&dialogs.entry);
         if let Some(row) = dialogs.menu.as_mut().and_then(|menu| menu.rows.first_mut()) {
             if row.title != shown {
@@ -303,12 +319,12 @@ pub fn read_keys(
         match done {
             Typed::Done => {
                 heard = Some(Sfx::MenuPick);
-                dialogs.choices.push((MenuKind::Link, Choice::Picked(0)));
+                dialogs.choices.push((kind, Choice::Picked(0)));
             }
             Typed::Leave => {
                 heard = Some(Sfx::MenuLeave);
                 dialogs.menu = None;
-                dialogs.choices.push((MenuKind::Link, Choice::Closed));
+                dialogs.choices.push((kind, Choice::Closed));
             }
             Typed::Changed => heard = Some(Sfx::MenuMove),
             Typed::Nothing => {}
@@ -539,7 +555,8 @@ pub fn show_dialogs(
             DialogPart::MenuKeys => say(settings.fill(match menu.map(|menu| menu.kind) {
                 Some(MenuKind::Wardrobe) => "UP / DOWN  Choose\nLEFT / RIGHT  Change\n{leave}  Done",
                 Some(MenuKind::Achievements) => "UP / DOWN  Scroll    {leave}  Close",
-                Some(MenuKind::Link) => "CTRL+V  Paste    ENTER  Play    ESC  Back",
+                Some(MenuKind::Link) => "{paste}  Paste    {ok}  Play    {back}  Back",
+                Some(MenuKind::Name) => "{ok}  Done",
                 Some(MenuKind::Trainer) => {
                     "UP / DOWN  Choose    LEFT / RIGHT  Change\n{ok}  Do it    {leave}  Close"
                 }

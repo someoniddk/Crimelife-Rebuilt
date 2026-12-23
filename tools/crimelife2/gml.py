@@ -162,7 +162,11 @@ class Thing:
         self.arguments = ([], 0)
         self.place = Place()
         self.colour, self.alpha, self.mode = 0xffffff, 1.0, 0
-        # (texture, colour, alpha, mode), triangles
+        # `d3d_set_hidden(false)`: drawn over what is there, as the black
+        # shells that make outlines around what is drawn after them.
+        self.hidden = True
+        # (texture, colour, alpha, mode), triangles; OUTLINE is added to the
+        # mode of what is drawn without hidden surfaces.
         self.drawn = []
         self.models = {}
 
@@ -248,8 +252,8 @@ class Thing:
         return self.world.numbers.get(name, 0)
 
     def draw(self, shape, texture):
-        self.drawn.append(((texture, self.colour, self.alpha, self.mode),
-                           self.place.apply(shape)))
+        mode = self.mode if self.hidden else self.mode | OUTLINE
+        self.drawn.append(((texture, self.colour, self.alpha, mode), self.place.apply(shape)))
 
     def call(self, name, given):
         if name == 'distance_to_object':
@@ -270,6 +274,8 @@ class Thing:
             self.alpha = given[0]
         elif name == 'draw_set_blend_mode':
             self.mode = int(given[0])
+        elif name == 'd3d_set_hidden':
+            self.hidden = bool(given[0])
         elif name.startswith('d3d_transform_'):
             self.transform(name[14:], given)
         elif name in ('d3d_draw_wall', 'd3d_draw_floor', 'd3d_draw_block'):
@@ -330,8 +336,10 @@ class Thing:
 
 
 # Changes nothing that is kept.
-QUIET = {'d3d_set_culling', 'texture_set_interpolation', 'd3d_set_fog', 'd3d_set_hidden',
+QUIET = {'d3d_set_culling', 'texture_set_interpolation', 'd3d_set_fog',
          'd3d_set_lighting', 'texture_set_repeat', 'sound_play', 'object_set_mask'}
+# Added to a blend mode; see `Thing.hidden`.
+OUTLINE = 16
 BEGIN, END, ELSE, EXIT, REPEAT, VARIABLE, CODE = range(1, 8)
 
 
@@ -416,4 +424,6 @@ class World:
             wide, high, angle, _ = self.given(thing, action)
             thing.values |= {'image_xscale': wide, 'image_yscale': high, 'image_angle': angle}
         else:
-            assert action['function'] in ('action_set_motion', 'action_create_object'), action
+            # Nothing that moves, is made or is heard changes what is drawn.
+            assert action['function'] in ('action_set_motion', 'action_set_friction',
+                                          'action_create_object', 'action_sound'), action

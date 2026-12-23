@@ -183,7 +183,8 @@ impl Settings {
                 .replace("{no}", no)
                 .replace("{leave}", no)
                 .replace("{back}", no)
-                .replace("{look}", "LEFT STICK");
+                .replace("{look}", "LEFT STICK")
+                .replace("{paste}", pad::PadButton::West.label(brand));
         }
         let phone = match self.keys(Action::Phone)[0] {
             Some(Input::Key(KeyCode::ArrowUp)) => "the 'UP' arrowkey".to_string(),
@@ -208,6 +209,7 @@ impl Settings {
             .replace("{leave}", "F")
             .replace("{back}", "ESC")
             .replace("{look}", "MOVE MOUSE")
+            .replace("{paste}", "CTRL+V")
     }
 
     fn write(&self) -> String {

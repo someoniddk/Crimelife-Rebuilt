@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gm7  # noqa: E402
-from gml import Thing, World  # noqa: E402
+from gml import OUTLINE, Thing, World  # noqa: E402
 
 CITY = 359
 SOLID, LAMP, PARKED, TRAFFIC = 282, 2099, 422, 2366
@@ -293,11 +293,13 @@ def write(game, parts, path, looks, made):
             texture = PLAIN
         key = texture, colour, round(alpha, 2), mode
         if key not in looks:
-            name, picture = paint(game, texture, mode, colour)
+            # The outline flag of `gml.OUTLINE` changes how it is drawn, not
+            # its picture.
+            name, picture = paint(game, texture, mode & ~OUTLINE, colour)
             if name not in made:
                 picture.save(folder / f'{name}.png', optimize=True)
                 made.add(name)
-            if mode == SUBTRACT:
+            if mode & ~OUTLINE == SUBTRACT:
                 colour = 0xffffff
             looks[key] = (name, colour, alpha, mode)
         if key not in used:
@@ -348,6 +350,10 @@ def main():
     make_pickups.main(game)
     sea = game['objects'][2252]['sprite']
     paint(game, ('s', sea, 0), NORMAL, 0)[1].save(folder / f'cl2_s{sea}_0.png', optimize=True)
+    # The arcade machine of the cinema, with a world of its own, so that its
+    # dice leave everything above as it was.
+    import make_sheepway
+    make_sheepway.main(game, None, looks, made)
     with open(target / 'places.tsv', 'w') as out:
         out.write('# What stands where in Torina City; see tools/crimelife2/make_torina.py\n')
         for place in places:

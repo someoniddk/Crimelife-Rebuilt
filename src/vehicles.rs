@@ -1003,8 +1003,9 @@ pub(crate) struct RotorBlur(Entity);
 #[derive(Component)]
 pub(crate) struct GroundShadow(Entity);
 
-/// The rotor turns 36 above the helicopter's `z`; the body is drawn at 20.
-const ROTOR_HEIGHT: f32 = 36.0;
+/// The rotor turns 36 above the helicopter's `z`; the body is drawn at 20, so
+/// the rotor is 16 above the body. Its mast then reaches just into the roof.
+const ROTOR_ABOVE_BODY: f32 = 36.0 - 20.0;
 /// `cpad` reaches 48 from its middle, drawn 1.5 times as large; its blades lie
 /// between 2 and 7.4 above where it is drawn.
 const ROTOR_REACH: f32 = 72.0;
@@ -1215,8 +1216,9 @@ pub fn spawn_vehicle(
         ));
     }
     if spec.flies {
-        // The skids, two walls of `background1996` under the body.
-        let skid = library.repeated_picture([6.0 * spec.scale, spec.scale], [1.0, 1.0]);
+        // The skids, two walls of `background1996` under the body: the
+        // picture's top row is the skid on the ground, and its struts go up.
+        let skid = library.standing_wall([6.0 * spec.scale, spec.scale]);
         let struts = library.solid("b_background1996");
         for side in [-1.0, 1.0] {
             commands.spawn((
@@ -1226,8 +1228,9 @@ pub fn spawn_vehicle(
                 ChildOf(chassis),
             ));
         }
-        // The rotor stays level when the body tilts.
-        let at = Transform::from_xyz(0.0, ROTOR_HEIGHT, 0.0);
+        // The original keeps the rotor level when the body tilts, which pulls
+        // the mast off the roof; here it tilts with the body.
+        let at = Transform::from_xyz(0.0, ROTOR_ABOVE_BODY, 0.0);
         let rotor = commands
             .spawn((
                 Rotor(entity),
@@ -1236,7 +1239,7 @@ pub fn spawn_vehicle(
                 MeshMaterial3d(library.solid("s_sprite6580_0")),
                 Stepped::new(at),
                 at,
-                ChildOf(entity),
+                ChildOf(chassis),
             ))
             .id();
         commands.spawn((
@@ -2049,7 +2052,7 @@ pub fn tilt_vehicles(
             continue;
         };
         let turn = Quat::from_rotation_y(vehicle.flight.rotor.to_radians());
-        stepped.set(Transform::from_xyz(0.0, ROTOR_HEIGHT, 0.0).with_rotation(turn));
+        stepped.set(Transform::from_xyz(0.0, ROTOR_ABOVE_BODY, 0.0).with_rotation(turn));
     }
     for (shadow, mut transform, mut visibility) in &mut shadows {
         let Ok(vehicle) = vehicles.get(shadow.0) else {
@@ -2442,6 +2445,32 @@ mod tests {
         assert_eq!(goes(&mut car, true), 10);
         assert_eq!(goes(&mut traffic, false), 7);
         assert!(car.root().translation.y < -30.0);
+    }
+
+    #[test]
+    fn the_rotor_mast_stands_on_the_roof() {
+        // Where the original draws it: 36 above the helicopter's `z`.
+        assert_eq!(HELICOPTER.body_height + ROTOR_ABOVE_BODY, 36.0);
+        let cache = crate::modelfmt::load_model_cache();
+        let body = &cache.models["helif"];
+        let rotor = &cache.models["cpad"];
+        // `d3d_model_draw(cpad, 0, 0, 5)` at scale 0.8 upright: the foot of
+        // its mast, above the body.
+        let foot = rotor
+            .verts
+            .iter()
+            .filter(|v| v[0].abs() < 3.0 && v[1].abs() < 3.0)
+            .map(|v| (v[2] + 5.0) * 0.8)
+            .fold(f32::MAX, f32::min)
+            + ROTOR_ABOVE_BODY;
+        // The roof right under the mast, drawn 9.2 times as large.
+        let roof = body
+            .verts
+            .iter()
+            .filter(|v| v[0].abs() < 1.5 && v[1].abs() < 1.0)
+            .map(|v| v[2] * HELICOPTER.scale)
+            .fold(f32::MIN, f32::max);
+        assert!(foot < roof && roof - foot < 2.0, "foot {foot}, roof {roof}");
     }
 
     /// The player beside a helicopter that stands on open ground.

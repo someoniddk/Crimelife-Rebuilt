@@ -8,6 +8,7 @@ mod arrival;
 mod audio;
 mod balls;
 mod beacons;
+mod arcade;
 mod bowling;
 mod buildings;
 mod cities;
@@ -139,6 +140,7 @@ fn main() {
         .add_message::<progress::SaveGame>()
         .add_message::<achievements::Achievement>()
         .init_resource::<beacons::Beacons>()
+        .init_resource::<arcade::Arcade>()
         .init_resource::<bowling::Bowling>()
         .init_resource::<cinema::Cinema>()
         .init_resource::<trainer::Trainer>()
@@ -238,7 +240,7 @@ fn main() {
                         .chain()
                         .run_if(cities::in_seaside),
                     // Weapon-Nation is in both towns.
-                    (buildings::visit, interiors::use_rooms, bowling::play, cinema::visit)
+                    (buildings::visit, interiors::use_rooms, bowling::play, cinema::visit, arcade::play)
                         .chain()
                         .run_if(buildings::in_torina),
                     jobs::work,
@@ -336,7 +338,15 @@ fn main() {
                         .run_if(interiors::in_town)
                         .run_if(dialog::playing)
                         .run_if(intro::is_over),
-                    (interiors::use_menus, cinema::use_menus, cinema::play_films).chain(),
+                    (
+                        interiors::use_menus,
+                        cinema::use_menus,
+                        cinema::play_films,
+                        arcade::collect_keys,
+                        arcade::use_menus,
+                        arcade::play_music,
+                    )
+                        .chain(),
                     (
                         heroes::show_hero,
                         heroes::mark_clothes,
@@ -367,7 +377,7 @@ fn main() {
                 (
                     beacons::draw_beacons,
                     beacons::draw_letters,
-                    (clock::show_sky, cinema::show_cinema).chain(),
+                    (clock::show_sky, cinema::show_cinema, arcade::show_arcade).chain(),
                     clock::switch_headlights,
                     hud::scale_hud,
                     (hud::update_hud, radio::show_label).chain(),

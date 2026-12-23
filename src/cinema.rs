@@ -173,9 +173,9 @@ pub fn visit(
         }
         cinema.seated = true;
         notices.hint = if cinema.held {
-            "PAUSED\nENTER  Play    F  Stop".into()
+            "PAUSED\n{ok}  Play    {leave}  Stop".into()
         } else {
-            "ENTER  Pause    F  Stop".into()
+            "{ok}  Pause    {leave}  Stop".into()
         };
         if let Show::Playing { title, .. } = &cinema.show {
             notices.status = title.clone();

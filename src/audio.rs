@@ -97,6 +97,15 @@ pub enum Sfx {
     Pickup,
     /// A car goes under in the sea, `hit_water`.
     HitWater,
+    /// Sheepway 3D, the arcade machine of the cinema: the sheep is run over
+    /// (`hitped9`), its blood lands (`horn2`), an extra life or the next level
+    /// (`holy6`), the end of the last level (`dark2`) and a sheep in its pen
+    /// (`Holy2`).
+    SheepHit,
+    SheepBlood,
+    SheepLife,
+    SheepOver,
+    SheepPen,
 }
 
 impl Sfx {
@@ -123,7 +132,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 55] = [
+    const TABLE: [(&'static str, f32); 60] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -179,6 +188,11 @@ impl Sfx {
         ("fire/release", 0.6),
         ("pickups/take", 0.7),
         ("0638_hit_water", 0.8),
+        ("sheepway/hit", 0.8),
+        ("sheepway/horn", 0.7),
+        ("sheepway/life", 0.8),
+        ("sheepway/over", 0.8),
+        ("sheepway/pen", 0.8),
     ];
 }
 
@@ -699,7 +713,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::HitWater as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::SheepPen as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Helicopter as usize + 1, Engine::FILES.len());
     }
 

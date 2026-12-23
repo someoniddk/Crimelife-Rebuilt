@@ -170,7 +170,8 @@ pub fn set_alight(commands: &mut Commands, library: &mut Library, owner: Entity)
     let size = rand::thread_rng().gen_range(0.0..FIRE_GROWTH);
     commands.spawn((
         Fire { owner, size },
-        Mesh3d(library.picture()),
+        // `d3d_draw_wall(0, -12-size, 0, 0, 12+size, 40+size)`: from the ground up.
+        Mesh3d(library.standing_picture()),
         MeshMaterial3d(library.glowing("s_sprite2588_0")),
         Transform::from_scale(Vec3::ZERO),
     ));
@@ -182,7 +183,9 @@ pub fn spray(mut commands: Commands, mut library: Library, mut sprays: MessageRe
         let jet = Jet::new(spray, &mut rng);
         let start = jet.place();
         commands.spawn((
-            Mesh3d(library.picture()),
+            // `d3d_draw_wall(0, -8-size, 14+size, 0, 8+size, 32+size)`, which
+            // turns the stored flame up.
+            Mesh3d(library.standing_picture()),
             MeshMaterial3d(library.glowing(&jet.picture())),
             jet,
             Stepped::new(start),

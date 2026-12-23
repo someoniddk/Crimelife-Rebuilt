@@ -76,20 +76,26 @@ original game's own code. Where the two disagree, the original wins.
   itself; `W`/`S` fly forward and back, `A`/`D` turn, `Space` climbs and
   `Left Ctrl` descends. You get out only once it has landed. Flown low, it hits
   walls; above a building, it flies over. Its rotor turns round and round,
-  blurs into a disc at full speed and slows to a stop after landing
+  blurs into a disc at full speed and slows to a stop after landing. The skids
+  stand under it the right way up, and the rotor stays on its mast when the
+  helicopter tilts
 - **A hidden trainer**: press `` ` `` (the key under Esc) or numpad `*` (see
   [The trainer](#the-trainer))
 - **Mods**: replace pictures, sounds and models, tune the vehicles, and write
   scripts. Turn them on and off under Settings > Mods (see [Mods](#mods))
 - **The cinema shows your videos**: walk into the marker in front of the
   screen in Torina City's cinema. Pick one of your own videos or paste a link
-  (see [The cinema](#the-cinema))
+  (see [The cinema](#the-cinema)). It works with a controller too
+- **Sheepway 3D**, Crimelife 2's arcade game, on the machine in the cinema:
+  steer a sheep across the traffic into its pens, four levels, with a table of
+  high scores (see [Sheepway 3D](#sheepway-3d))
 - **Weapon-Nation's dealer**: step up to his counter and he lists everything
   he sells, with what he says about each
 - **Crimelife 2's flamethrower**: the dealer sells it for $3000 with 300
   fuel. It roars while you fire it. Flames and Molotovs set people on fire:
   they turn black, run off burning and crackling, fall and burn out, as in the
-  original
+  original. The flames point up, as they should; the original's pictures are
+  stored upside down for the way it draws them
 - **Bowling** is played inside a copy of the alley, so its walls, signs and
   other lanes stay around you
 - Ride a bike into a wall too fast and you fly over the handlebars, as in the
@@ -189,6 +195,11 @@ controller you are using, and **Settings > Controller** lists them all.
 | Town map | `View` | `Create` | `Minus` |
 | Pause menu | `Menu` | `Options` | `Plus` |
 
+In the cinema, the "yes" button (`A`, `Cross`, Joy-Con `A`) plays and pauses a
+video and the "no" button (`B`, `Circle`, Joy-Con `B`) stops it. In the link
+box, `X` (`Square`, Joy-Con `Y`) pastes, "yes" plays and "no" goes back. In
+Sheepway 3D the left stick or the D-pad steers, any button starts, "no" quits.
+
 A left and a right Joy-Con work together as one controller, on Linux only for
 now. Nintendo's Pro
 Controller has the same buttons. Controllers were tested with simulated devices,
@@ -228,6 +239,29 @@ The game needs the `ffmpeg` program for videos and `yt-dlp` for links. A link
 is downloaded first, at 480p at most, into `~/.local/share/crimelife3/videos`.
 The file is deleted when the video ends or you stop it, and when the game
 starts again after a crash. That folder never holds more than 10 videos.
+
+Controllers work here too; see [Controllers](#controllers).
+
+## Sheepway 3D
+
+The arcade machine in Torina City's cinema plays Crimelife 2's Sheepway 3D, for
+free. Stand at it and press `E` (`Y`, `Triangle` or Joy-Con `X`): it asks
+**PLAY MINIGAME?**
+
+Steer the sheep with the arrow keys or `W` `A` `S` `D` (left stick or D-pad):
+up runs, down backs off, left and right turn. Bring it across the roads into
+the four pens on the far side; each is worth 100 points and sends a new sheep.
+Cars, taxis and trucks cost one of your three lives, and the sheep's hooves
+leave prints after it walks through blood. On the first level a heart turns up
+now and then, worth a life.
+
+Fill all four pens to go on to the next level. After the fourth, or the last
+life, a good score asks for your name (your hero's is filled in) and the top
+ten are shown; then you are back in the cinema. `F` (the "no" button) quits at
+any time. The scores are kept in `~/.local/share/crimelife3/sheepway.txt`.
+
+In the original, the game went on into the bowling alley after the fourth
+level; here it ends there.
 
 ## The trainer
 

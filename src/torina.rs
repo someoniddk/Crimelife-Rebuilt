@@ -257,8 +257,31 @@ struct Look {
     colour: [u8; 3],
     alpha: u8,
     /// `draw_set_blend_mode`: 0 is the normal one, 1 adds light. What takes
-    /// light away has been made into black pictures.
+    /// light away has been made into black pictures. `OUTLINE` is added for
+    /// what was drawn without hidden surfaces.
     mode: u8,
+}
+
+/// `gml.OUTLINE` of the tools: drawn with `d3d_set_hidden(false)`. Crimelife 2
+/// draws a black shell that way, a little larger than a shape, and then the
+/// shape inside it, so that the shell shows only as an outline.
+const OUTLINE: u8 = 16;
+
+impl Look {
+    fn material(&self, library: &mut Library) -> Handle<StandardMaterial> {
+        let white = self.colour == [255; 3];
+        match (self.mode, self.alpha) {
+            (mode, _) if mode & OUTLINE != 0 => library.outline(&self.texture, self.colour),
+            (1, _) => library.shining(&self.texture, self.colour),
+            (0, 255) if white => library.solid(&self.texture),
+            (0, 255) => library.coloured(&self.texture, self.colour),
+            _ => library.tinted(&self.texture, self.colour, self.alpha),
+        }
+    }
+
+    fn outline(&self) -> bool {
+        self.mode & OUTLINE != 0
+    }
 }
 
 /// Triangles of one draw call of one object.
@@ -267,6 +290,34 @@ struct Part {
     /// The object, so that it is known which way its walls face.
     middle: Vec2,
     corners: Vec<[[f32; 5]; 3]>,
+}
+
+impl Part {
+    /// The triangles with their fronts away from the middle of the part, as
+    /// the culling of an outline needs: Game Maker's shapes and models do not
+    /// all wind the same way.
+    fn facing_out(&self) -> Vec<[[f32; 5]; 3]> {
+        let bevy = |corner: &[f32; 5]| gm_to_bevy([corner[0], corner[1], corner[2]]);
+        let count = (self.corners.len() * 3).max(1) as f32;
+        let middle = self.corners.iter().flatten().map(bevy).sum::<Vec3>() / count;
+        self.corners
+            .iter()
+            .map(|triangle| {
+                let [a, b, c] = triangle.each_ref().map(bevy);
+                let front = (b - a).cross(c - a);
+                if front.dot((a + b + c) / 3.0 - middle) < 0.0 {
+                    [triangle[0], triangle[2], triangle[1]]
+                } else {
+                    *triangle
+                }
+            })
+            .collect()
+    }
+
+    /// Its triangles, those of an outline facing out.
+    fn triangles(&self, looks: &[Look]) -> Vec<[[f32; 5]; 3]> {
+        if looks[self.look].outline() { self.facing_out() } else { self.corners.clone() }
+    }
 }
 
 /// What a room of Crimelife 2 draws, in its own coordinates.
@@ -404,7 +455,7 @@ impl Drawing {
         let mut pictures = Vec::new();
         let mut batches: HashMap<(IVec2, usize), Vec<usize>> = HashMap::new();
         for (number, part) in self.parts.iter().enumerate() {
-            for corners in &part.corners {
+            for corners in &part.triangles(&self.looks) {
                 let at = corners.map(|[x, y, z, _, _]| gm_to_bevy([x + corner.x, y + corner.y, z]));
                 let middle = (at[0] + at[1] + at[2]) / 3.0;
                 let home = gm_to_bevy([part.middle.x + corner.x, part.middle.y + corner.y, 0.0]);
@@ -427,14 +478,7 @@ impl Drawing {
         }
         separate(&mut triangles);
         for ((_, look), members) in batches {
-            let look = &self.looks[look];
-            let white = look.colour == [255; 3];
-            let material = match (look.mode, look.alpha) {
-                (1, _) => library.shining(&look.texture, look.colour),
-                (0, 255) if white => library.solid(&look.texture),
-                (0, 255) => library.coloured(&look.texture, look.colour),
-                _ => library.tinted(&look.texture, look.colour, look.alpha),
-            };
+            let material = self.looks[look].material(library);
             let centre = triangles[members[0]].corners[0];
             let (mut positions, mut uvs) = (Vec::new(), Vec::new());
             for member in members {
@@ -454,25 +498,38 @@ impl Drawing {
 impl Drawing {
     /// Meshes around the middle of what moves, as children of `parent`.
     pub fn spawn_under(&self, commands: &mut Commands, library: &mut Library, parent: Entity) {
+        for (mesh, material) in self.pieces(library) {
+            commands.spawn((mesh, material, Transform::IDENTITY, ChildOf(parent)));
+        }
+    }
+
+    /// A mesh and material for each look, to be spawned as often as needed.
+    pub fn pieces(&self, library: &mut Library) -> Vec<(Mesh3d, MeshMaterial3d<StandardMaterial>)> {
         let mut batches: HashMap<usize, (Vec<[f32; 3]>, Vec<[f32; 2]>)> = HashMap::new();
         for part in &self.parts {
             let (positions, uvs) = batches.entry(part.look).or_default();
-            for corner in part.corners.iter().flatten() {
+            for corner in part.triangles(&self.looks).iter().flatten() {
                 positions.push(gm_to_bevy([corner[0], corner[1], corner[2]]).to_array());
                 uvs.push([corner[3], corner[4]]);
             }
         }
+        let mut pieces = Vec::new();
+        // In the order of the looks, as the parts were drawn.
+        let mut batches: Vec<_> = batches.into_iter().collect();
+        batches.sort_by_key(|(look, _)| *look);
         for (look, (positions, uvs)) in batches {
             let look = &self.looks[look];
             let material = match (look.mode, look.alpha) {
+                _ if look.outline() => library.outline(&look.texture, look.colour),
                 (1, _) => library.shining(&look.texture, look.colour),
                 (0, 255) => library.coloured(&look.texture, look.colour),
                 _ => library.tinted(&look.texture, look.colour, look.alpha),
             };
             let indices = (0..positions.len() as u32).collect();
             let mesh = library.meshes.add(build_mesh(positions, uvs, indices));
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY, ChildOf(parent)));
+            pieces.push((Mesh3d(mesh), MeshMaterial3d(material)));
         }
+        pieces
     }
 }
 

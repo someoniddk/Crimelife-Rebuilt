@@ -2,6 +2,7 @@
 //! can appear during play without a hitch.
 
 use bevy::ecs::system::SystemParam;
+use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -21,6 +22,9 @@ enum Look {
     Coloured([u8; 3]),
     /// Lets light through and stays clear of the fog.
     Airy(u8),
+    /// The black shell around a shape, of which only the inside is drawn, so
+    /// that it is seen only around the shape's edges.
+    Outline([u8; 3]),
 }
 
 #[derive(Resource, Default)]
@@ -29,6 +33,7 @@ pub struct LibraryStore {
     floors: HashMap<[u32; 4], Handle<Mesh>>,
     blocks: HashMap<[u32; 3], Handle<Mesh>>,
     picture: Option<Handle<Mesh>>,
+    standing_picture: Option<Handle<Mesh>>,
     ball: Option<Handle<Mesh>>,
     materials: HashMap<(String, Look), Handle<StandardMaterial>>,
 }
@@ -129,6 +134,16 @@ impl Library<'_> {
             .clone()
     }
 
+    /// The same square with its picture the way `d3d_draw_wall` puts it on a
+    /// wall that stands on the ground: the top row of the picture at the
+    /// bottom. Flames are drawn so, and point up only on this.
+    pub fn standing_picture(&mut self) -> Handle<Mesh> {
+        self.store
+            .standing_picture
+            .get_or_insert_with(|| self.meshes.add(standing_square()))
+            .clone()
+    }
+
     pub fn image(&self, texture: &str) -> Handle<Image> {
         self.server.load(format!("textures/{texture}.png"))
     }
@@ -162,6 +177,11 @@ impl Library<'_> {
                 material.alpha_mode = AlphaMode::Blend;
                 material.fog_enabled = false;
             }
+            Look::Outline([r, g, b]) => {
+                material.base_color = Color::srgb_u8(r, g, b);
+                // Its triangles face out; see `torina::Part::facing_out`.
+                material.cull_mode = Some(bevy::render::render_resource::Face::Front);
+            }
         }
         let material = self.materials.add(material);
         self.store.materials.insert(key, material.clone());
@@ -184,6 +204,11 @@ impl Library<'_> {
         self.material(texture, Look::Coloured(colour))
     }
 
+    /// What `d3d_set_hidden(false)` drew: a shell for an outline.
+    pub fn outline(&mut self, texture: &str, colour: [u8; 3]) -> Handle<StandardMaterial> {
+        self.material(texture, Look::Outline(colour))
+    }
+
     /// Rain, snow and the moon.
     pub fn weather(&mut self, texture: &str, alpha: f32) -> Handle<StandardMaterial> {
         self.material(texture, Look::Airy((alpha * 255.0) as u8))
@@ -199,6 +224,12 @@ impl Library<'_> {
         ))
     }
 
+    /// `repeated_picture` the way `d3d_draw_wall` puts a picture on a wall
+    /// that stands on the ground: its top row at the bottom.
+    pub fn standing_wall(&mut self, size: [f32; 2]) -> Handle<Mesh> {
+        self.meshes.add(standing_wall_mesh(size))
+    }
+
     pub fn shining(&mut self, texture: &str, colour: [u8; 3]) -> Handle<StandardMaterial> {
         self.material(texture, Look::Glowing(colour))
     }
@@ -211,5 +242,54 @@ impl Library<'_> {
 
     pub fn glowing(&mut self, texture: &str) -> Handle<StandardMaterial> {
         self.shining(texture, [255; 3])
+    }
+}
+
+fn standing_wall_mesh([width, height]: [f32; 2]) -> Mesh {
+    let (x, y) = (width / 2.0, height / 2.0);
+    build_mesh(
+        vec![[-x, y, 0.0], [x, y, 0.0], [x, -y, 0.0], [-x, -y, 0.0]],
+        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+        vec![0, 2, 1, 0, 3, 2],
+    )
+}
+
+/// `Rectangle::new(1.0, 1.0)` with the rows of its picture the other way up.
+fn standing_square() -> Mesh {
+    let mut mesh = Mesh::from(Rectangle::new(1.0, 1.0));
+    if let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        for uv in uvs.iter_mut() {
+            uv[1] = 1.0 - uv[1];
+        }
+    }
+    mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_standing_wall_has_its_top_row_at_the_bottom() {
+        top_row_at_the_bottom(&standing_wall_mesh([55.2, 9.2]));
+    }
+
+    #[test]
+    fn a_standing_picture_has_its_top_row_at_the_bottom() {
+        top_row_at_the_bottom(&standing_square());
+    }
+
+    /// As `d3d_draw_wall` maps a picture: v = 0 along the lower edge.
+    fn top_row_at_the_bottom(mesh: &Mesh) {
+        let Some(VertexAttributeValues::Float32x3(corners)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("no corners")
+        };
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+            panic!("no picture")
+        };
+        for (corner, uv) in corners.iter().zip(uvs) {
+            // The lower corners show the top row (v = 0) of the picture.
+            assert_eq!(uv[1], if corner[1] < 0.0 { 0.0 } else { 1.0 }, "{corner:?}");
+        }
     }
 }

@@ -306,8 +306,10 @@ fn spawn_puff(
     size: Vec2,
 ) {
     let start = Transform::from_translation(gm_to_bevy(at.to_array())).with_scale(size.extend(1.0));
+    // Flames are stored upside down, as `d3d_draw_wall` turns them up.
+    let mesh = if puff.look == Look::Fire { library.standing_picture() } else { library.picture() };
     commands.spawn((
-        Mesh3d(library.picture()),
+        Mesh3d(mesh),
         MeshMaterial3d(puff.look.material(library, 0.0)),
         puff,
         Stepped::new(start),
