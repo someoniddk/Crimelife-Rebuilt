@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::chatter::Remark;
 use crate::controls::{Action, Doing};
 use crate::dialog::Dialogs;
 use crate::mixer::{mixer, Bus, Clip, Kind, Mixer, MixerHandle, Slot, Song, BUSES, RATE};
@@ -29,7 +30,12 @@ const PHONE_GAIN: f32 = 0.6;
 const MUSIC_GAIN: f32 = 0.3;
 const THEME_GAIN: f32 = 0.7;
 const SPEECH_GAIN: f32 = 0.85;
-const HEARING: f32 = 1000.0;
+/// As loud as the original's cries.
+const CRY_GAIN: f32 = 0.8;
+/// The cries of men and of women in `audio/voices/peds`, `man_cry_1` and on.
+const CRIES: [(&str, usize); 2] = [("man_cry", 23), ("woman_cry", 6)];
+/// How far a sound of the town carries, in room pixels.
+pub const HEARING: f32 = 1000.0;
 const FLAMETHROWER_GAIN: f32 = 0.55;
 const FIRE_GAIN: f32 = 0.8;
 const DIAL: &str = "audio/radio/tuning.ogg";
@@ -111,10 +117,15 @@ pub enum Sfx {
 impl Sfx {
     /// One of the original's cries: `hitpedsndgirl` has three, `hitpedsndman` four.
     pub fn scream(woman: bool, rng: &mut impl Rng) -> Self {
+        let all = Self::screams(woman);
+        all[rng.gen_range(0..all.len())]
+    }
+
+    fn screams(woman: bool) -> &'static [Self] {
         if woman {
-            [Self::WomanScream1, Self::WomanScream2, Self::WomanScream3][rng.gen_range(0..3)]
+            &[Self::WomanScream1, Self::WomanScream2, Self::WomanScream3]
         } else {
-            [Self::Scream1, Self::Scream2, Self::Scream3, Self::Scream4][rng.gen_range(0..4)]
+            &[Self::Scream1, Self::Scream2, Self::Scream3, Self::Scream4]
         }
     }
 
@@ -326,11 +337,53 @@ pub struct GameAudio {
     /// Every way to say each line, and how often it was said already, so that
     /// they take turns.
     lines: Vec<(Vec<Arc<Clip>>, AtomicUsize)>,
+    /// What passers-by say, in the order of `Remark`.
+    remarks: Vec<Arc<Clip>>,
+    /// The cries of men and of women, besides the original's.
+    cries: [Vec<Arc<Clip>>; 2],
     /// The way along the dial of the radio, and how far it was turned already.
     dial: (Vec<Arc<Clip>>, AtomicUsize),
 }
 
 impl GameAudio {
+    /// With the mixer that it speaks to.
+    pub(crate) fn load() -> (Self, Mixer) {
+        let (handle, mixer) = mixer();
+        let audio = Self {
+            mixer: handle,
+            effects: Sfx::TABLE
+                .iter()
+                .map(|(name, _)| Arc::new(load_clip(name)))
+                .collect(),
+            engines: Engine::FILES
+                .iter()
+                .map(|name| Arc::new(load_clip(name).into_loop()))
+                .collect(),
+            skid: Arc::new(load_clip("0002_sndSkid").into_loop()),
+            rain: Arc::new(load_clip("0637_snd_Rain").into_loop()),
+            phone: Arc::new(load_clip("0654_phone_ringtone").into_loop()),
+            bus_engine: Arc::new(load_clip("bus/engine").into_loop()),
+            flamethrower: Arc::new(load_clip("fire/flamethrower").into_loop()),
+            burning: Arc::new(load_clip("fire/burning").into_loop()),
+            lines: Line::FILES
+                .iter()
+                .map(|ways| {
+                    let clips = ways.iter().map(|name| Arc::new(load_voice(name))).collect();
+                    (clips, AtomicUsize::new(rand::thread_rng().gen_range(0..ways.len())))
+                })
+                .collect(),
+            remarks: Remark::FILES
+                .iter()
+                .map(|name| Arc::new(load_voice(&format!("peds/{name}"))))
+                .collect(),
+            cries: CRIES.map(|cries| {
+                cry_names(cries).map(|name| Arc::new(load_voice(&name))).collect()
+            }),
+            dial: (load_dial(), AtomicUsize::new(0)),
+        };
+        (audio, mixer)
+    }
+
     /// Somebody behind a counter speaks, after they have stopped saying
     /// anything else.
     pub fn say(&self, line: Line) {
@@ -338,6 +391,39 @@ impl GameAudio {
         let turn = said.fetch_add(1, Ordering::Relaxed);
         if let Some(clip) = ways.get(turn % ways.len().max(1)) {
             self.mixer.play(clip, SPEECH_GAIN, Kind::Speech, Bus::Voices);
+        }
+    }
+
+    /// A passer-by speaks, this far away. Returns for how many seconds.
+    pub fn remark(&self, remark: Remark, distance: f32) -> f32 {
+        let clip = &self.remarks[remark as usize];
+        self.mixer.play(clip, remark_gain(distance), Kind::Remark, Bus::Voices);
+        clip.seconds()
+    }
+
+    /// Call every frame with how far away the passer-by is who speaks.
+    pub fn remark_from(&self, distance: f32) {
+        self.mixer.level(Kind::Remark, remark_gain(distance));
+    }
+
+    pub fn end_remark(&self) {
+        self.mixer.hush(Kind::Remark);
+    }
+
+    /// Somebody cries out in pain: one of the original's cries or a later one.
+    pub fn cry_at(&self, woman: bool, distance: f32) {
+        let mut rng = rand::thread_rng();
+        let later = &self.cries[usize::from(woman)];
+        let number = rng.gen_range(0..later.len() + Sfx::screams(woman).len());
+        match later.get(number) {
+            Some(clip) => {
+                let nearness = (1.0 - distance / HEARING).max(0.0);
+                if nearness > 0.0 {
+                    let gain = CRY_GAIN * nearness * nearness;
+                    self.mixer.play(clip, gain, Kind::Effect, Bus::Voices);
+                }
+            }
+            None => self.play_at(Sfx::scream(woman, &mut rng), distance),
         }
     }
 
@@ -585,6 +671,15 @@ fn load_voice(name: &str) -> Clip {
     })
 }
 
+fn remark_gain(distance: f32) -> f32 {
+    let nearness = (1.0 - distance / HEARING).max(0.0);
+    SPEECH_GAIN * nearness * nearness
+}
+
+fn cry_names((name, count): (&'static str, usize)) -> impl Iterator<Item = String> {
+    (1..=count).map(move |number| format!("peds/{name}_{number}"))
+}
+
 fn load_dial() -> Vec<Arc<Clip>> {
     match read_ogg(&asset(DIAL)) {
         // A little longer than the silence it fills.
@@ -608,32 +703,8 @@ pub(crate) fn read_ogg(path: &Path) -> Result<Clip, Box<dyn std::error::Error>> 
 }
 
 pub fn setup_audio(mut commands: Commands, mut sources: ResMut<Assets<MixerSource>>) {
-    let (handle, mixer) = mixer();
-    commands.insert_resource(GameAudio {
-        mixer: handle,
-        effects: Sfx::TABLE
-            .iter()
-            .map(|(name, _)| Arc::new(load_clip(name)))
-            .collect(),
-        engines: Engine::FILES
-            .iter()
-            .map(|name| Arc::new(load_clip(name).into_loop()))
-            .collect(),
-        skid: Arc::new(load_clip("0002_sndSkid").into_loop()),
-        rain: Arc::new(load_clip("0637_snd_Rain").into_loop()),
-        phone: Arc::new(load_clip("0654_phone_ringtone").into_loop()),
-        bus_engine: Arc::new(load_clip("bus/engine").into_loop()),
-        flamethrower: Arc::new(load_clip("fire/flamethrower").into_loop()),
-        burning: Arc::new(load_clip("fire/burning").into_loop()),
-        lines: Line::FILES
-            .iter()
-            .map(|ways| {
-                let clips = ways.iter().map(|name| Arc::new(load_voice(name))).collect();
-                (clips, AtomicUsize::new(rand::thread_rng().gen_range(0..ways.len())))
-            })
-            .collect(),
-        dial: (load_dial(), AtomicUsize::new(0)),
-    });
+    let (audio, mixer) = GameAudio::load();
+    commands.insert_resource(audio);
     commands.spawn(AudioPlayer(
         sources.add(MixerSource(Mutex::new(Some(mixer)))),
     ));
@@ -722,6 +793,12 @@ mod tests {
         for name in Line::FILES.into_iter().flatten() {
             assert!(read_ogg(&voice_path(name)).is_ok(), "{name}");
         }
+        let remarks = Remark::FILES.map(|name| format!("peds/{name}"));
+        for name in CRIES.into_iter().flat_map(cry_names).chain(remarks) {
+            let clip = read_ogg(&voice_path(&name));
+            assert!(clip.is_ok_and(|clip| (0.3..8.0).contains(&clip.seconds())), "{name}");
+        }
+        assert_eq!(Remark::YouHaveAGun as usize + 1, Remark::FILES.len());
         assert_eq!(Line::WeaponsBroke as usize + 1, Line::FILES.len());
     }
 

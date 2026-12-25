@@ -114,3 +114,50 @@ convert "$fire/flamethrower_weapon_long_bursts.wav" \
     "atrim=26.1:27.45,asetpts=PTS-STARTPTS,afade=t=in:d=0.03" "$mono" fire/release.wav
 convert "$fire/burning_wood_2.flac" \
     "atrim=0:24,asetpts=PTS-STARTPTS,loudnorm=I=-24:TP=-3:LRA=7" "$mono" fire/burning.wav
+
+# Passers-by. Each recording is brought to the same loudness as a whole, as
+# most are too short for `loudnorm` to do so evenly; the limiter takes the
+# peaks. Silence before and after is cut off.
+mkdir -p "$audio/voices/peds"
+street() { # recording, target, loudness in LUFS, part to use (from:to)
+    local trim="silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02"
+    local cut="aresample=44100,aformat=sample_fmts=flt:channel_layouts=mono"
+    [ -z "${4:-}" ] || cut="$cut,atrim=$4,asetpts=PTS-STARTPTS,afade=t=in:d=0.01"
+    cut="$cut,$trim,areverse,$trim,afade=t=in:d=0.03,areverse"
+    local loud
+    loud="$(ffmpeg -hide_banner -nostdin -i "$source_dir/Voices/Peds/$1" \
+        -af "$cut,apad=pad_dur=0.5,ebur128" -f null - 2>&1 | awk '$1 == "I:" { last = $2 } END { print last }')"
+    convert "Voices/Peds/$1" \
+        "$cut,volume=$(awk "BEGIN { print $3 - ($loud) }")dB,alimiter=limit=0.8:level=false:attack=1:release=30" \
+        "$ogg" "voices/peds/$2.ogg"
+}
+men="Male/Elevenlabs voices/voice_preview_"
+women="Female/ElevenLabs/voice_preview_"
+street "${men}bongpal - cheerful, clear and measured.mp3" boogers -16
+street "${men}joker - sarcastic & insidious.mp3" spying -16
+street "${men}quibble - silly & wacky(1).mp3" burgers_world -16
+street "${men}quibble - silly & wacky.mp3" new_card -16
+street "${men}wilf - cheerful, quirky & northern.mp3" great_time -16
+street "${men}quibble - silly & wacky(2).mp3" watch_it -16
+street "${men}silas - weathered villain.mp3" watch_it_gruff -16
+street "${men}jacob l. - military & tactical commander.mp3" move_away -16
+street "${men}commander blake (2).mp3" stop -14
+street "${men}commander blake (3).mp3" killing_me -14
+street "${men}commander blake (4).mp3" crazy_shooter -14
+street "${men}commander blake (5).mp3" shooting_everyone -14
+street "${men}commander blake .mp3" holy_move -14
+street "Male/Runaway.wav" run_away -14
+street "${women}seraphina - regal villainess.mp3" no_time -16
+street "${women}blue - melancholic & reflective.mp3" dont_hurt_me -15
+street "${women}lola - female action character.mp3" you_have_a_gun -14
+# Cries. The first recording of a woman has three in a row.
+street "Female/female-scream-01.wav" woman_cry_1 -13 0.3:2.0
+street "Female/female-scream-01.wav" woman_cry_2 -13 2.3:4.0
+street "Female/female-scream-01.wav" woman_cry_3 -13 5.6:6.9
+street "Female/female-scream-02.wav" woman_cry_4 -13
+street "Female/girl-screaming_01.wav" woman_cry_5 -13
+street "Female/womanscream.wav" woman_cry_6 -13
+for number in {1..22}; do
+    street "Male/Filmcow SFX/scream $number.wav" "man_cry_$number" -13
+done
+street "${men}commander blake (1).mp3" man_cry_23 -13

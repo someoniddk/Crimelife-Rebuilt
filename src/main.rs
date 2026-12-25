@@ -18,6 +18,7 @@ mod crime;
 mod torina;
 mod dialog;
 mod effects;
+mod chatter;
 mod cinema;
 mod film;
 mod flames;
@@ -129,6 +130,8 @@ fn main() {
         .add_message::<effects::Effect>()
         .add_message::<npcs::Harm>()
         .add_message::<npcs::NewPed>()
+        .add_message::<chatter::Provoked>()
+        .init_resource::<chatter::Chatter>()
         .add_message::<weapons::Shot>()
         .add_message::<street::Struck>()
         .add_message::<thrown::Throw>()
@@ -285,6 +288,7 @@ fn main() {
                     vehicles::spill_rider,
                     achievements::keep_count,
                     npcs::suffer,
+                    chatter::speak,
                     npcs::live,
                     npcs::char_figures,
                     actors::run_actors_over,
@@ -370,6 +374,7 @@ fn main() {
                         water::face_spray,
                         flames::face_flames,
                         flames::sound_flames,
+                        chatter::listen,
                     )
                         .chain(),
                     world::follow_sky_dome,

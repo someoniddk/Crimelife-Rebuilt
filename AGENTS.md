@@ -29,6 +29,7 @@ Rust modules:
 - `src/vehicles.rs` — vehicle specs/meshes, drivable cars, HUD/minimap, traffic (active rewrite area).
 - `src/weapons.rs` — pickups, held weapons, firing, weapon models.
 - `src/missions.rs` — story mission state and markers.
+- `src/chatter.rs` — what passers-by say (not in the original; the user's recordings from `must add/Voices/Peds`, converted by the last part of `tools/convert_sounds.sh` into `assets/audio/voices/peds/`). `remarks` maps look and `Occasion` to recordings; only `PedKind::Man(4)` (`s_tex_peds_4`, grey hair, olive shirt) says `Boogers`, the user's explicit wish. `npcs.rs` sends `Provoked` for gunfire, wounds and carjackings; `speak` (FixedUpdate) picks one speaker at a time, `listen` (Update) sets the loudness and ends it behind dialogs and indoors. New cries join the original's in `GameAudio::cry_at`.
 - `src/audio.rs` — extracted sounds, engine loops, door/horn/collision effects.
 
 - `src/heroes.rs` — Eric and Franky: looks, clothes, and the names swapped in mission texts.

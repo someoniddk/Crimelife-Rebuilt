@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
+use crate::chatter::{Occasion, Provoked};
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::crime::Crime;
@@ -116,7 +117,7 @@ impl PedKind {
         matches!(self, Self::Man(_) | Self::TallMan(_) | Self::Woman(_) | Self::FatWoman(_))
     }
 
-    fn is_woman(self) -> bool {
+    pub fn is_woman(self) -> bool {
         matches!(self, Self::Woman(_) | Self::FatWoman(_))
     }
 
@@ -207,6 +208,8 @@ pub struct Ped {
     by_player: bool,
     /// Has been on fire: black all over.
     charred: bool,
+    /// Steps without small talk or complaints.
+    quiet: u32,
     /// Figure below the root, replaced when run over.
     figure: Entity,
 }
@@ -223,6 +226,26 @@ impl Ped {
     /// Still on their feet, if on fire: bullets, cars and flames reach them.
     pub fn can_be_hit(&self) -> bool {
         self.alive() || self.burning()
+    }
+
+    /// Neither running away nor after anybody.
+    pub fn calm(&self) -> bool {
+        self.alive() && self.panic == 0 && self.flinch == 0 && !self.grudge
+    }
+
+    pub fn has_said_enough(&self) -> bool {
+        self.quiet > 0
+    }
+
+    pub fn hold_tongue(&mut self, steps: u32) {
+        self.quiet = steps;
+    }
+
+    /// Stands still for a talk.
+    pub fn stop_and_face(&mut self, listener: Vec2, steps: u32) {
+        self.mood = Mood::Standing;
+        self.mood_steps = steps.max(1);
+        self.direction = vector_direction(listener - self.position);
     }
 
     /// Belongs to a mission.
@@ -455,6 +478,7 @@ pub fn spawn_arrivals(
     mut library: Library,
     clock: Res<Clock>,
     mut arrivals: MessageReader<NewPed>,
+    mut provoked: MessageWriter<Provoked>,
 ) {
     for new in arrivals.read() {
         let clothes = outfit(&mut library, new.kind, clock.snowing());
@@ -485,11 +509,15 @@ pub fn spawn_arrivals(
                 posted: new.posted,
                 by_player: false,
                 charred: false,
+                quiet: 0,
                 figure,
             },
             Stepped::new(at),
             at,
         ));
+        if new.panicked {
+            provoked.write(Provoked { who: root, occasion: Occasion::Robbed });
+        }
         spawn_shadow(&mut commands, &mut library, root);
 
         // `pedhit` takes the place of the torso while flinching.
@@ -625,6 +653,7 @@ pub fn suffer(
     mut library: Library,
     mut harm: MessageReader<Harm>,
     mut effects: MessageWriter<Effect>,
+    mut provoked: MessageWriter<Provoked>,
     mut crime: ResMut<Crime>,
     audio: Res<GameAudio>,
     player: Res<PlayerState>,
@@ -666,6 +695,7 @@ pub fn suffer(
         if survives {
             ped.health -= 4.0;
             ped.flinch = 3;
+            provoked.write(Provoked { who: harm.target, occasion: Occasion::Hurt });
             continue;
         }
 
@@ -677,7 +707,7 @@ pub fn suffer(
                 ped.direction = rand::thread_rng().gen_range(0.0..360.0);
                 ped.velocity = direction_vector(ped.direction) * BURNING_SPEED;
                 ped.charred = true;
-                audio.play_at(scream(ped.kind), distance);
+                audio.cry_at(ped.kind.is_woman(), distance);
                 commands.entity(ped.figure).insert(Charring);
                 set_alight(&mut commands, &mut library, harm.target);
             }
@@ -687,7 +717,7 @@ pub fn suffer(
                 // The sound of the bullet alone is the same for everybody.
                 audio.play_at(Sfx::PedestrianShot, distance);
                 if ped.kind.is_woman() {
-                    audio.play_at(scream(ped.kind), distance);
+                    audio.cry_at(ped.kind.is_woman(), distance);
                 }
             }
             Cause::Shotgun | Cause::Car | Cause::Blast => {
@@ -704,17 +734,13 @@ pub fn suffer(
                     audio.play_at(Sfx::PedestrianShot, distance);
                 }
                 if harm.cause != Cause::Shotgun || ped.kind.is_woman() {
-                    audio.play_at(scream(ped.kind), distance);
+                    audio.cry_at(ped.kind.is_woman(), distance);
                 }
                 lie_down(&mut commands, &mut library, ped, "hitted", Transform::default());
             }
         }
     }
     rouse_gang(&attacked, peds.iter_mut());
-}
-
-fn scream(kind: PedKind) -> Sfx {
-    Sfx::scream(kind.is_woman(), &mut rand::thread_rng())
 }
 
 /// The West Gang stands up for its own: whoever is near one that was attacked
@@ -828,6 +854,7 @@ pub fn live(
         match ped.state {
             State::Alive => {
                 ped.flinch = ped.flinch.saturating_sub(1);
+                ped.quiet = ped.quiet.saturating_sub(1);
                 ped.noticed |= distance < GANG_SIGHT;
                 // Those on the street are satisfied once the player is down.
                 ped.grudge &= crime.alive() || ped.posted;
@@ -1154,11 +1181,12 @@ pub fn hear_shots(
     mut shots: MessageReader<Shot>,
     world: Res<CollisionWorld>,
     mut crime: ResMut<Crime>,
-    mut peds: Query<&mut Ped>,
+    mut provoked: MessageWriter<Provoked>,
+    mut peds: Query<(Entity, &mut Ped)>,
 ) {
     let mut attacked = Vec::new();
     for shot in shots.read() {
-        for mut ped in &mut peds {
+        for (entity, mut ped) in &mut peds {
             if !ped.alive() || ped.position.distance(shot.from.truncate()) > EARSHOT {
                 continue;
             }
@@ -1173,11 +1201,22 @@ pub fn hear_shots(
                         attacked.push(ped.position);
                     }
                 }
-                None => ped.panic = ped.panic.max(PANIC_STEPS),
+                None => {
+                    ped.panic = ped.panic.max(PANIC_STEPS);
+                    let occasion = Occasion::Gunfire { by_player: shot.by_player() };
+                    provoked.write(Provoked { who: entity, occasion });
+                }
             }
         }
     }
-    rouse_gang(&attacked, peds.iter_mut());
+    rouse_gang(&attacked, peds.iter_mut().map(|(_, ped)| ped));
+}
+
+#[cfg(test)]
+impl Ped {
+    pub fn for_tests(kind: PedKind, position: Vec2) -> Self {
+        Self { kind, ..tests::gangster(position, false) }
+    }
 }
 
 #[cfg(test)]
@@ -1252,7 +1291,7 @@ mod tests {
         assert!(textures.join(format!("{}.png", SANTA_HAT.1)).is_file());
     }
 
-    fn gangster(position: Vec2, posted: bool) -> Ped {
+    pub(super) fn gangster(position: Vec2, posted: bool) -> Ped {
         Ped {
             kind: PedKind::Gang(0),
             position,
@@ -1272,6 +1311,7 @@ mod tests {
             posted,
             by_player: false,
             charred: false,
+            quiet: 0,
             figure: Entity::PLACEHOLDER,
         }
     }
@@ -1304,7 +1344,7 @@ mod tests {
     fn women_cry_out_with_the_voice_of_a_woman() {
         use crate::audio::Sfx::*;
         for _ in 0..50 {
-            let of = |kind| scream(kind);
+            let of = |kind: PedKind| Sfx::scream(kind.is_woman(), &mut rand::thread_rng());
             assert!(matches!(of(PedKind::Woman(1)), WomanScream1 | WomanScream2 | WomanScream3));
             assert!(matches!(of(PedKind::FatWoman(1)), WomanScream1 | WomanScream2 | WomanScream3));
             assert!(matches!(of(PedKind::Man(1)), Scream1 | Scream2 | Scream3 | Scream4));

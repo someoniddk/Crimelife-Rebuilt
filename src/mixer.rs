@@ -59,6 +59,10 @@ impl Clip {
         self
     }
 
+    pub fn seconds(&self) -> f32 {
+        self.frames.len() as f32 / self.rate as f32
+    }
+
     /// Let a loop begin this far into the recording.
     pub fn starting_at(mut self, seconds: f32) -> Self {
         let frames = (self.rate as f32 * seconds) as usize;
@@ -227,6 +231,8 @@ pub enum Kind {
     Effect,
     /// Only one person speaks at a time.
     Speech,
+    /// The same for passers-by.
+    Remark,
     /// Between two stations of the radio. The next one ends it.
     Tuning,
     /// Stays clear while everything else is muffled.
@@ -244,6 +250,8 @@ enum Command {
     Volumes([f32; BUSES]),
     /// Fade out all sounds of a kind.
     Hush(Kind),
+    /// How loud all sounds of a kind are from now on.
+    Level(Kind, f32),
     /// 0 for normal hearing, 1 for hardly any.
     Muffle(f32),
     /// The complete wanted state of a slot. It is resent every frame, so a
@@ -282,6 +290,10 @@ impl MixerHandle {
 
     pub fn hush(&self, kind: Kind) {
         let _ = self.commands.try_send(Command::Hush(kind));
+    }
+
+    pub fn level(&self, kind: Kind, gain: f32) {
+        let _ = self.commands.try_send(Command::Level(kind, gain));
     }
 
     /// Call every frame. A song that comes back goes on where it stopped.
@@ -480,6 +492,11 @@ impl Mixer {
                 }
                 Command::Volumes(volumes) => self.volumes_goal = volumes,
                 Command::Hush(kind) => self.release(kind),
+                Command::Level(kind, gain) => {
+                    for voice in self.one_shots.iter_mut().filter(|voice| voice.kind == kind) {
+                        voice.target_gain = gain;
+                    }
+                }
                 Command::Radio { song, gain } => tune(&mut self.radio, song, gain),
                 Command::Film { song, gain } => tune(&mut self.film, song, gain),
                 Command::Muffle(amount) => self.muffled_goal = amount.clamp(0.0, 1.0),
@@ -503,7 +520,7 @@ impl Mixer {
         if clip.frames.is_empty() {
             return;
         }
-        if matches!(kind, Kind::Speech | Kind::Tuning) {
+        if matches!(kind, Kind::Speech | Kind::Remark | Kind::Tuning) {
             self.release(kind);
         }
         let live = |voice: &&mut Voice| !voice.releasing;
@@ -844,6 +861,19 @@ mod tests {
         handle.hush(Kind::Clear);
         render(&mut mixer, 0.1);
         assert_eq!(mixer.one_shots.len(), 2, "the clear sound has stopped");
+    }
+
+    #[test]
+    fn a_remark_grows_faint_as_it_is_left_behind() {
+        let (handle, mut mixer) = mixer();
+        let tone = Arc::new(sine(200.0, 3.0, 48_000, 0.5));
+        handle.play(&tone, 0.8, Kind::Remark, Bus::Voices);
+        handle.play(&tone, 0.4, Kind::Effect, Bus::Voices);
+        let loudest = |out: Vec<f32>| out.into_iter().fold(0.0, f32::max);
+        assert!((loudest(render(&mut mixer, 0.5)) - 0.6).abs() < 0.02);
+        handle.level(Kind::Remark, 0.2);
+        render(&mut mixer, 0.2);
+        assert!((loudest(render(&mut mixer, 0.5)) - 0.3).abs() < 0.02, "only the remark");
     }
 
     /// A song of one tone, in parts as the decoder sends them.

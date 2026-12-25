@@ -70,6 +70,8 @@ Put a file in `assets/` at the same path it has in the game's own
 | `interiors/`     | the inside of buildings                         |
 | `torina/`        | the Torina City town file and its parts; `torina/sheepway/` has the levels and shapes of the cinema's arcade game |
 
+What passers-by say is in `audio/voices/peds/`, one `.ogg` file for each line.
+
 While it snows (25 to 29 December), the ground comes from `textures/snow/`,
 under the same names. A mod that changes the ground can bring its own snowy
 copy there; without one, the game's snow lies on it.

@@ -17,7 +17,7 @@ original game's own code. Where the two disagree, the original wins.
 
 > [!NOTE]
 > **This project uses AI.** Much of the Rust code was written with AI tools
-> (GPT and Claude), the shop voices were made with ElevenLabs, and the main menu
+> (GPT and Claude), the shop and street voices were made with ElevenLabs, and the main menu
 > theme was made with Suno. The original game, with its town, story and art, was
 > made by Sakis25 Games.
 > If AI-assisted projects aren't your thing, that's fine: feel free to ignore
@@ -140,6 +140,7 @@ house, and the whole town of Crimelife 2 is there to explore.
 - Tanks crush cars, and the army's tanks shoot at you at five stars
 - Light poles in both towns and phone booths that can be knocked over, as in the originals
 - A main menu theme, "Livin' the Crime Life"
+- Passers-by who talk, complain when you bump into them and shout when guns go off
 - New ambience and shop voices, and a small park across from your house
 
 ## Running it
@@ -354,6 +355,8 @@ systems, start each build once and put them on the releases page.
   programmmer5 and monkey dude
 - **Menu theme:** "Livin' the Crime Life" by igogogo, made with Suno
 - **Shop voices:** Aerisita, Pablo Marshal and Starchild Yeezo, made with ElevenLabs
+- **Voices on the street:** Bongpal, Commander Blake, Jacob L., Joker, Quibble, Silas,
+  Wilf, Blue, Lola and Seraphina, made with ElevenLabs; some of the men's screams by FilmCow
 - **Built with:** Rust, Bevy, and OpenGMK for reading the original game's files
 - **Menu font:** Liberation Sans (SIL Open Font License)
 
