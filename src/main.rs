@@ -59,6 +59,7 @@ mod trainer;
 mod wasted;
 mod water;
 mod weapons;
+mod winter;
 mod world;
 
 use bevy::asset::io::{AssetSourceBuilder, AssetSourceId};

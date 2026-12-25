@@ -70,6 +70,10 @@ Put a file in `assets/` at the same path it has in the game's own
 | `interiors/`     | the inside of buildings                         |
 | `torina/`        | the Torina City town file and its parts; `torina/sheepway/` has the levels and shapes of the cinema's arcade game |
 
+While it snows (25 to 29 December), the ground comes from `textures/snow/`,
+under the same names. A mod that changes the ground can bring its own snowy
+copy there; without one, the game's snow lies on it.
+
 Keep the name, the format and, for pictures, the size of the file you
 replace. A replacement texture can be any PNG, but the model it wraps
 round expects the same layout. Collision maps (`collisions/`) can't be

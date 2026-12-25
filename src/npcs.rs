@@ -5,6 +5,7 @@ use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
 use crate::cities::City;
+use crate::clock::Clock;
 use crate::crime::Crime;
 use crate::effects::Effect;
 use crate::flames::set_alight;
@@ -36,6 +37,8 @@ const FALL_STEPS: u32 = 40;
 const BURNING_SLOWS: f32 = 0.8;
 /// What burnt people look like, `background1423`.
 const CHARRED: &str = "b_background1423";
+/// `santhat` and `background1944`: what townspeople wear while it snows.
+const SANTA_HAT: (&str, &str) = ("santhat", "b_background1944");
 /// `burningman` leaves three notes, not one.
 const BURNT_MONEY: usize = 3;
 const WIDTH: f32 = 5.0;
@@ -105,6 +108,12 @@ impl PedKind {
             Self::Law(crew) => Some(crew),
             _ => None,
         }
+    }
+
+    /// `pedman1`, `pedman2`, `pedwoman` and `pedwomanfat1` put on a Santa hat
+    /// in the snow; the police and the West Gang do not.
+    fn is_festive(self) -> bool {
+        matches!(self, Self::Man(_) | Self::TallMan(_) | Self::Woman(_) | Self::FatWoman(_))
     }
 
     fn is_woman(self) -> bool {
@@ -299,7 +308,7 @@ pub struct Harm {
 #[derive(Component)]
 pub(crate) struct AimedBody(Entity);
 
-pub fn setup_people(mut library: Library) {
+pub fn setup_people(mut library: Library, clock: Res<Clock>) {
     // Load what everybody wears now rather than when they first turn up.
     let everybody = (0..5)
         .map(PedKind::Man)
@@ -309,7 +318,7 @@ pub fn setup_people(mut library: Library) {
         .chain([Crew::Cop, Crew::Fbi, Crew::Army].map(PedKind::Law))
         .chain((0..GANG_LOOKS).map(PedKind::Gang));
     for kind in everybody {
-        outfit(&mut library, kind);
+        outfit(&mut library, kind, clock.snowing());
         library.solid(&kind.body_texture());
     }
     for model in ["hittedped1legs", "hittedped1body", "deadped1legs", "deadped1body"] {
@@ -327,14 +336,22 @@ pub fn spawn_shadow(commands: &mut Commands, library: &mut Library, owner: Entit
     ));
 }
 
-fn outfit(library: &mut Library, kind: PedKind) -> Outfit {
-    dress(
+fn outfit(library: &mut Library, kind: PedKind, snowing: bool) -> Outfit {
+    let mut outfit = dress(
         library,
         kind.torso_model(),
         &kind.body_texture(),
         kind.legs_texture(),
         kind.skirt_model(),
-    )
+    );
+    if snowing && kind.is_festive() {
+        // Part of the torso, as it is drawn with it: it leans with the body,
+        // and is not there while they flinch.
+        let (model, texture) = SANTA_HAT;
+        let hat = library.part(model, [SCALE; 3], [0.1, 0.0, 1.2]);
+        outfit.torso.push((hat, library.solid(texture)));
+    }
+    outfit
 }
 
 /// A townsperson made of these models and textures.
@@ -436,10 +453,11 @@ pub fn populate(
 pub fn spawn_arrivals(
     mut commands: Commands,
     mut library: Library,
+    clock: Res<Clock>,
     mut arrivals: MessageReader<NewPed>,
 ) {
     for new in arrivals.read() {
-        let clothes = outfit(&mut library, new.kind);
+        let clothes = outfit(&mut library, new.kind, clock.snowing());
         let at = figure_at(new.position, 0.0, new.direction);
         let root = commands.spawn_empty().id();
         let figure = commands
@@ -1193,6 +1211,45 @@ mod tests {
         ] {
             assert!(cache.models.contains_key(model), "{model}");
         }
+    }
+
+    #[test]
+    fn townspeople_wear_santa_hats_in_the_snow() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(crate::modelfmt::load_model_cache())
+            .init_resource::<crate::library::LibraryStore>();
+        app.world_mut()
+            .run_system_once(|mut library: Library| {
+                let hat = library.part(SANTA_HAT.0, [SCALE; 3], [0.1, 0.0, 1.2]);
+                let mut wears = |kind, snowing| {
+                    outfit(&mut library, kind, snowing).torso.iter().any(|(mesh, _)| *mesh == hat)
+                };
+                for look in 0..3 {
+                    for kind in [PedKind::Man, PedKind::TallMan, PedKind::Woman, PedKind::FatWoman] {
+                        assert!(wears(kind(look), true) && !wears(kind(look), false), "{:?}", kind(look));
+                    }
+                    assert!(!wears(PedKind::Gang(look), true));
+                }
+                for crew in [Crew::Cop, Crew::Fbi, Crew::Army] {
+                    assert!(!wears(PedKind::Law(crew), true), "{crew:?}");
+                }
+            })
+            .unwrap();
+        // It sits on the head, not above it or inside it.
+        let cache = crate::modelfmt::load_model_cache();
+        let top = |model: &str| cache.models[model].verts.iter().map(|v| v[2]).fold(f32::MIN, f32::max);
+        let brim = cache.models[SANTA_HAT.0].verts.iter().map(|v| v[2]).fold(f32::MAX, f32::min);
+        for kind in [PedKind::Man(0), PedKind::TallMan(0), PedKind::Woman(0), PedKind::FatWoman(0)] {
+            let head = top(kind.torso_model());
+            assert!(brim < head && head < top(SANTA_HAT.0), "{kind:?}");
+        }
+        let textures = crate::modelfmt::asset_root().join("textures");
+        assert!(textures.join(format!("{}.png", SANTA_HAT.1)).is_file());
     }
 
     fn gangster(position: Vec2, posted: bool) -> Ped {

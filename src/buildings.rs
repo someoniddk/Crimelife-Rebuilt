@@ -252,7 +252,7 @@ pub fn open(
             buildings.halls.push(Hall::default());
             continue;
         };
-        drawing.build(commands, library, tiles, place);
+        drawing.build(commands, library, tiles, place, false);
         if let Some((height, colour)) = cover {
             commands.spawn((
                 Mesh3d(library.meshes.add(shell(size, &drawing, height))),

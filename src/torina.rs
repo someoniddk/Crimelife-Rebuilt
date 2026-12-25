@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use std::collections::HashMap;
 
 use crate::cities::{City, TORINA_CORNER};
+use crate::clock::Clock;
 use crate::layers::{separate, Triangle};
 use crate::library::Library;
 use crate::menu::MainMenu;
@@ -22,6 +23,7 @@ use crate::textures::Tiles;
 use crate::pickups::{self, Goody, StarMakers};
 use crate::vehicles::{self, spawn_vehicle, VehicleSpec};
 use crate::weapons::{spawn_pickup, WeaponKind};
+use crate::winter;
 use crate::world::CollisionWorld;
 
 /// Crimelife 2 parks no taxi and has no fire engine, but the side jobs of
@@ -268,14 +270,15 @@ struct Look {
 const OUTLINE: u8 = 16;
 
 impl Look {
-    fn material(&self, library: &mut Library) -> Handle<StandardMaterial> {
+    fn material(&self, library: &mut Library, snowing: bool) -> Handle<StandardMaterial> {
+        let texture = &winter::ground(&self.texture, snowing);
         let white = self.colour == [255; 3];
         match (self.mode, self.alpha) {
-            (mode, _) if mode & OUTLINE != 0 => library.outline(&self.texture, self.colour),
-            (1, _) => library.shining(&self.texture, self.colour),
-            (0, 255) if white => library.solid(&self.texture),
-            (0, 255) => library.coloured(&self.texture, self.colour),
-            _ => library.tinted(&self.texture, self.colour, self.alpha),
+            (mode, _) if mode & OUTLINE != 0 => library.outline(texture, self.colour),
+            (1, _) => library.shining(texture, self.colour),
+            (0, 255) if white => library.solid(texture),
+            (0, 255) => library.coloured(texture, self.colour),
+            _ => library.tinted(texture, self.colour, self.alpha),
         }
     }
 
@@ -443,13 +446,15 @@ impl Drawing {
     }
 
     /// Meshes by square and look, in the order they are drawn, with the north-
-    /// west corner of the room at `corner`.
+    /// west corner of the room at `corner`. Outdoors, what lies on the ground
+    /// can be `snowing` under.
     pub fn build(
         &self,
         commands: &mut Commands,
         library: &mut Library,
         tiles: &mut Tiles,
         corner: Vec2,
+        snowing: bool,
     ) {
         let mut triangles = Vec::new();
         let mut pictures = Vec::new();
@@ -478,7 +483,7 @@ impl Drawing {
         }
         separate(&mut triangles);
         for ((_, look), members) in batches {
-            let material = self.looks[look].material(library);
+            let material = self.looks[look].material(library, snowing);
             let centre = triangles[members[0]].corners[0];
             let (mut positions, mut uvs) = (Vec::new(), Vec::new());
             for member in members {
@@ -616,6 +621,7 @@ pub fn open_city(
     cache: Res<ModelCache>,
     progress: Res<Progress>,
     menu: Res<MainMenu>,
+    clock: Res<Clock>,
     mut world: ResMut<CollisionWorld>,
     mut tiles: ResMut<Tiles>,
     waves: Option<Res<crate::water::Sea>>,
@@ -632,7 +638,7 @@ pub fn open_city(
         error!("cannot load Torina City from {}", asset_root().join("torina").display());
         return;
     };
-    town.drawing.build(&mut commands, &mut library, &mut tiles, TORINA_CORNER);
+    town.drawing.build(&mut commands, &mut library, &mut tiles, TORINA_CORNER, clock.snowing());
     let low = TORINA_CORNER - Vec2::splat(SEA_MARGIN);
     let place = Transform::from_translation(gm_to_bevy([low.x, low.y, SEA_LEVEL]));
     // Seaside's rolling waves; Crimelife 2's still sea if those are missing.

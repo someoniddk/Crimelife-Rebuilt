@@ -101,6 +101,9 @@ house, and the whole town of Crimelife 2 is there to explore.
   blurs into a disc at full speed and slows to a stop after landing. The skids
   stand under it the right way up, and the rotor stays on its mast when the
   helicopter tilts
+- **Snow at Christmas**: from the 25th to the 29th of December it snows, as in
+  Crimelife 3, with Santa hats on the townspeople and decorated trees. Here the
+  snow also lies on the ground, in both towns
 - **A hidden trainer**: press `` ` `` (the key under Esc) or numpad `*` (see
   [The trainer](#the-trainer))
 - **Mods**: replace pictures, sounds and models, tune the vehicles, and write

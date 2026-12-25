@@ -154,10 +154,11 @@ fn days_since_1970() -> u64 {
 }
 
 /// The original snows from the 25th to the 29th of December, by the calendar
-/// of the computer it runs on.
+/// of the computer it runs on. `CL3_SNOW` makes it snow on any day, and
+/// `CL3_SNOW=0` on none.
 fn is_snow_season(days: u64) -> bool {
-    if std::env::var_os("CL3_SNOW").is_some() {
-        return true;
+    if let Some(wanted) = std::env::var_os("CL3_SNOW") {
+        return wanted != "0";
     }
     // Civil date from a day number, after Howard Hinnant; years start in March.
     let day_of_era = (days + 719_468) % 146_097;
@@ -368,6 +369,8 @@ pub fn show_sky(
     for (dome, material) in &domes {
         let alpha = match dome.0 {
             SkyLayer::Clear => 1.0,
+            // `obj_SkySea` draws the snowy sky alone, also when it rains.
+            SkyLayer::Rain if clock.snowing => 0.0,
             SkyLayer::Rain => clock.clouds,
         };
         let colour = Color::srgba(sky.x, sky.y, sky.z, alpha);

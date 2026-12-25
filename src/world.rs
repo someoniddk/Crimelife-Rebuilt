@@ -4,6 +4,7 @@ use std::fs;
 use std::sync::Arc;
 
 use crate::cities::City;
+use crate::clock::Clock;
 use crate::torina::TorinaPlan;
 use crate::layers::{separate, Triangle};
 use crate::modelfmt::{
@@ -13,6 +14,7 @@ use crate::player::{FollowCamera, PlayerState};
 use crate::street::{posts, stands_alone, Post};
 use crate::textures::Tiles;
 use crate::water::{Sea, SEA_FRAMES, SURF_FRAMES};
+use crate::winter;
 
 #[derive(Clone, Debug)]
 struct DrawRow {
@@ -460,6 +462,7 @@ pub fn setup_world(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tiles: ResMut<Tiles>,
+    clock: Res<Clock>,
 ) {
     let mut draw_rows: HashMap<String, Vec<DrawRow>> = HashMap::new();
     let defs = include_str!("../assets/world_defs.tsv");
@@ -576,6 +579,7 @@ pub fn setup_world(
         let material = material_for(
             texture,
             row,
+            clock.snowing(),
             &asset_server,
             &mut materials,
             &mut image_cache,
@@ -651,7 +655,7 @@ pub fn setup_world(
     // Rain clouds are drawn over it; `clock.rs` fades them in and out.
     let sky_mesh = meshes.add(make_sky_mesh());
     for (layer, texture, scale, alpha_mode) in [
-        (SkyLayer::Clear, "b_back_sky", 1.0, AlphaMode::Opaque),
+        (SkyLayer::Clear, winter::sky(clock.snowing()), 1.0, AlphaMode::Opaque),
         (SkyLayer::Rain, "b_back_rainny", 0.98, AlphaMode::Blend),
     ] {
         let visible = if layer == SkyLayer::Clear { 1.0 } else { 0.0 };
@@ -885,6 +889,7 @@ fn is_cutout(texture: &str) -> bool {
 fn material_for(
     key: &str,
     row: &DrawRow,
+    snowing: bool,
     asset_server: &AssetServer,
     materials: &mut Assets<StandardMaterial>,
     image_cache: &mut HashMap<String, Handle<Image>>,
@@ -893,12 +898,12 @@ fn material_for(
     if let Some(handle) = material_cache.get(key) {
         return handle.clone();
     }
-    let path = format!("textures/{key}.png");
+    let path = format!("textures/{}.png", winter::ground(key, snowing));
     let image = image_cache
         .entry(key.to_string())
-        .or_insert_with(|| asset_server.load(path))
+        .or_insert_with(|| asset_server.load(path.clone()))
         .clone();
-    let texture_path = crate::modelfmt::asset(&format!("textures/{key}.png"));
+    let texture_path = crate::modelfmt::asset(&path);
     let has_transparency = image::open(texture_path)
         .map(|texture| texture.to_rgba8().pixels().any(|pixel| pixel.0[3] < 255))
         .unwrap_or(false);
