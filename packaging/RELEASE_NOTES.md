@@ -9,7 +9,15 @@ Extract the whole folder and start `crimelife3` in it. `README.txt` has the
 details. Windows may warn about an unknown program because the build is not
 signed: choose **More info**, then **Run anyway**.
 
-**New since the first test build**
+**New since `v1.0.0-test.2`**
+
+- **Snow** from 25 to 29 December: on the ground and the grass, with a grey sky,
+  Christmas trees, and Santa hats on the people in town
+- **People on the street talk**: small talk, complaints when you bump into them,
+  shouts when guns go off, and new screams. There is strong language in it
+- **Aim a gun at somebody** for a few seconds, and they panic and run
+
+**New in `v1.0.0-test.2`**
 
 - **Torina City**, the town of Crimelife 2, as a second town to start in: its
   own cars and traffic, the bus ride to your new house, a second house for sale,
