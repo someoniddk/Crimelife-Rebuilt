@@ -1,5 +1,5 @@
 //! What passers-by say: to pass the time, when somebody bumps into them, and
-//! when guns go off. Only one of them speaks at a time.
+//! when guns go off or are pointed at them. Only one of them speaks at a time.
 //!
 //! The recordings are made by the last part of `tools/convert_sounds.sh`.
 
@@ -44,11 +44,33 @@ pub enum Remark {
     RunAway,
     DontHurtMe,
     YouHaveAGun,
+    BoogersYummy,
+    BoogersSpeak,
+    HotDogs,
+    OutOfMyFace,
+    RobbedAStore,
+    MoveIt,
+    CarShop,
+    NewWig,
+    DrugMoney,
+    WeaponNation,
+    BurgersEmployee,
+    StandingAround,
+    MyCar,
+    WomanStop,
+    WomanShit,
+    DontKillMe,
+    HitAndRun,
+    WatchYourStep,
+    TheLights,
+    CardGame,
+    WhatTheHell,
+    WomanRun,
 }
 
 impl Remark {
     /// In declaration order: files in `audio/voices/peds`.
-    pub const FILES: [&'static str; 17] = [
+    pub const FILES: [&'static str; 39] = [
         "boogers",
         "spying",
         "burgers_world",
@@ -66,6 +88,28 @@ impl Remark {
         "run_away",
         "dont_hurt_me",
         "you_have_a_gun",
+        "boogers_yummy",
+        "boogers_speak",
+        "hot_dogs",
+        "out_of_my_face",
+        "robbed_a_store",
+        "move_it",
+        "car_shop",
+        "new_wig",
+        "drug_money",
+        "weapon_nation",
+        "burgers_employee",
+        "standing_around",
+        "my_car",
+        "woman_stop",
+        "woman_shit",
+        "dont_kill_me",
+        "hit_and_run",
+        "watch_your_step",
+        "the_lights",
+        "card_game",
+        "what_the_hell",
+        "woman_run",
     ];
 }
 
@@ -76,6 +120,14 @@ pub enum Occasion {
     Company,
     /// The player walked into them, or nearly drove over them.
     Bumped,
+    /// The player points a gun at them.
+    Aimed,
+    /// The player has knocked over one lamp post too many.
+    LightsOut,
+    /// The player has run somebody over.
+    HitAndRun,
+    /// They have stared into the barrel for long enough, and run.
+    Threatened,
     /// Thrown out of their car.
     Robbed,
     Gunfire { by_player: bool },
@@ -88,8 +140,9 @@ impl Occasion {
     fn urgency(self) -> usize {
         match self {
             Self::Company | Self::Bumped => 0,
-            Self::Robbed | Self::Gunfire { .. } => 1,
-            Self::Hurt => 2,
+            Self::Aimed | Self::LightsOut | Self::HitAndRun => 1,
+            Self::Robbed | Self::Threatened | Self::Gunfire { .. } => 2,
+            Self::Hurt => 3,
         }
     }
 
@@ -97,42 +150,71 @@ impl Occasion {
     fn pause(self) -> std::ops::Range<f32> {
         match self {
             Self::Company | Self::Bumped => 5.0..12.0,
-            Self::Robbed | Self::Gunfire { .. } => 1.5..4.0,
+            Self::Aimed | Self::LightsOut | Self::HitAndRun => 1.0..3.0,
+            Self::Robbed | Self::Threatened | Self::Gunfire { .. } => 1.5..4.0,
             Self::Hurt => 1.0..2.5,
         }
     }
 }
 
-/// What each of them has to say. Everybody keeps to one voice while calm.
+/// The old man in the olive shirt. Nobody else talks about boogers.
+const BOOGER_MAN: PedKind = PedKind::Man(4);
+
+/// What each of them has to say, if anything. Small talk is always in the same
+/// voice for the same looks.
 fn remarks(kind: PedKind, occasion: Occasion) -> &'static [Remark] {
-    use Remark::*;
-    let woman = kind.is_woman();
-    match (occasion, kind) {
+    match kind {
         // The police say nothing, and the West Gang only wants its way free.
-        (_, PedKind::Law(_)) => &[],
-        (Occasion::Bumped, PedKind::Gang(_)) => &[MoveAway],
-        (_, PedKind::Gang(_)) => &[],
+        PedKind::Law(_) => &[],
+        PedKind::Gang(_) if occasion == Occasion::Bumped => &[Remark::MoveAway],
+        PedKind::Gang(_) => &[],
+        PedKind::Woman(look) | PedKind::FatWoman(look) => womans_remarks(look, occasion),
+        PedKind::Man(_) | PedKind::TallMan(_) => mans_remarks(kind, occasion),
+    }
+}
 
-        // The old man in the olive shirt, and nobody else.
-        (Occasion::Company, PedKind::Man(4)) => &[Boogers],
-        // The one in a suit.
-        (Occasion::Company, PedKind::TallMan(2)) => &[Spying],
-        (Occasion::Company, PedKind::Man(0 | 2 | 3)) => &[BurgersWorld, NewCard],
-        (Occasion::Company, PedKind::Man(_) | PedKind::TallMan(_)) => &[GreatTime],
+fn womans_remarks(look: usize, occasion: Occasion) -> &'static [Remark] {
+    use Remark::*;
+    match occasion {
+        Occasion::Company => match look {
+            0 => &[CarShop, NewWig, DrugMoney],
+            2 => &[NoTime, CardGame],
+            _ => &[WeaponNation, BurgersEmployee, StandingAround],
+        },
+        Occasion::Bumped => &[NoTime, WatchYourStep],
+        Occasion::Aimed => &[WhatTheHell],
+        Occasion::LightsOut => &[TheLights],
+        Occasion::HitAndRun => &[HitAndRun],
+        Occasion::Threatened => &[YouHaveAGun, DontHurtMe, DontKillMe, WomanShit, WomanRun],
+        Occasion::Robbed => &[MyCar, WomanStop],
+        Occasion::Gunfire { by_player: true } => &[YouHaveAGun, DontHurtMe, WomanShit, WomanRun],
+        Occasion::Gunfire { by_player: false } => &[DontHurtMe, WomanShit, WomanRun],
+        Occasion::Hurt => &[DontHurtMe, DontKillMe, WomanStop],
+    }
+}
 
-        (Occasion::Bumped, PedKind::Man(0 | 2 | 3)) => &[WatchIt],
-        (Occasion::Bumped, PedKind::Man(4) | PedKind::TallMan(2)) => &[WatchItGruff],
-        (Occasion::Bumped, PedKind::Man(_) | PedKind::TallMan(_)) => &[MoveAway],
-
-        (Occasion::Company | Occasion::Bumped, _) => &[NoTime],
-        (Occasion::Gunfire { by_player: true }, _) if woman => &[YouHaveAGun, DontHurtMe],
-        (_, _) if woman => &[DontHurtMe],
-        (Occasion::Robbed, _) => &[Stop],
-        (Occasion::Gunfire { by_player: true }, _) => {
-            &[CrazyShooter, ShootingEveryone, HolyMove, RunAway]
+fn mans_remarks(kind: PedKind, occasion: Occasion) -> &'static [Remark] {
+    use Remark::*;
+    let suit = kind == PedKind::TallMan(2);
+    let young = matches!(kind, PedKind::Man(0 | 2 | 3));
+    match occasion {
+        Occasion::Company if kind == BOOGER_MAN => &[Boogers, BoogersYummy, BoogersSpeak],
+        Occasion::Company if suit => &[Spying, HotDogs, RobbedAStore],
+        Occasion::Company if young => &[BurgersWorld, NewCard],
+        Occasion::Company => &[GreatTime],
+        Occasion::Bumped if kind == BOOGER_MAN => &[WatchItGruff],
+        Occasion::Bumped if suit => &[WatchItGruff, OutOfMyFace],
+        Occasion::Bumped if young => &[WatchIt],
+        Occasion::Bumped => &[MoveAway],
+        // They only stare.
+        Occasion::Aimed | Occasion::LightsOut | Occasion::HitAndRun => &[],
+        Occasion::Threatened => &[HolyMove, RunAway, MoveIt, Stop],
+        Occasion::Robbed => &[Stop],
+        Occasion::Gunfire { by_player: true } => {
+            &[CrazyShooter, ShootingEveryone, HolyMove, RunAway, MoveIt]
         }
-        (Occasion::Gunfire { by_player: false }, _) => &[HolyMove, RunAway],
-        (Occasion::Hurt, _) => &[KillingMe, Stop],
+        Occasion::Gunfire { by_player: false } => &[HolyMove, RunAway, MoveIt],
+        Occasion::Hurt => &[KillingMe, Stop],
     }
 }
 
@@ -148,7 +230,7 @@ pub struct Provoked {
 pub struct Chatter {
     speaking: Option<Speech>,
     /// Steps until the next remark of each urgency.
-    rest: [u32; 3],
+    rest: [u32; 4],
     last: Option<Remark>,
 }
 
@@ -173,7 +255,8 @@ impl Chatter {
 
     fn may_speak(&self, occasion: Occasion) -> bool {
         let urgency = occasion.urgency();
-        self.rest[urgency] == 0
+        // Who loses their nerve always lets the player know.
+        (self.rest[urgency] == 0 || occasion == Occasion::Threatened)
             && self.speaking.as_ref().is_none_or(|speech| speech.occasion.urgency() < urgency)
     }
 
@@ -262,7 +345,7 @@ pub fn speak(
             // Whoever wonders about boogers does not wait for his turn.
             let next = company
                 .iter()
-                .find(|(_, kind)| remarks(*kind, Occasion::Company) == [Remark::Boogers])
+                .find(|(_, kind)| *kind == BOOGER_MAN)
                 .or_else(|| company.choose(&mut rng));
             wish.extend(next.map(|(entity, _)| (*entity, Occasion::Company)));
         }
@@ -274,11 +357,6 @@ pub fn speak(
     let Ok((_, mut ped)) = peds.get_mut(who) else {
         return;
     };
-    if occasion == Occasion::Company && ped.kind.is_woman() && rng.gen_bool(0.6) {
-        // Half the town are women, and they have only this to say.
-        ped.hold_tongue(SAID_ENOUGH);
-        return;
-    }
     let Some(remark) = chatter.choose(ped.kind, occasion, &mut rng) else {
         return;
     };
@@ -321,7 +399,11 @@ mod tests {
     use super::*;
     use crate::npcs::Crew;
 
-    const OCCASIONS: [Occasion; 6] = [
+    const OCCASIONS: [Occasion; 10] = [
+        Occasion::Aimed,
+        Occasion::LightsOut,
+        Occasion::HitAndRun,
+        Occasion::Threatened,
         Occasion::Company,
         Occasion::Bumped,
         Occasion::Robbed,
@@ -344,12 +426,14 @@ mod tests {
     fn only_the_old_man_in_olive_talks_about_boogers() {
         for kind in everybody() {
             for occasion in OCCASIONS {
-                let says = remarks(kind, occasion).contains(&Remark::Boogers);
+                let boogers = |remark: &Remark| Remark::FILES[*remark as usize].starts_with("boogers");
+                let all = remarks(kind, occasion);
                 let him = kind == PedKind::Man(4) && occasion == Occasion::Company;
-                assert_eq!(says, him, "{kind:?} {occasion:?}");
+                assert_eq!(all.iter().any(boogers), him, "{kind:?} {occasion:?}");
+                assert_eq!(all.iter().all(boogers) && !all.is_empty(), him, "{kind:?} {occasion:?}");
             }
         }
-        assert_eq!(remarks(PedKind::Man(4), Occasion::Company), [Remark::Boogers]);
+        assert_eq!(remarks(PedKind::Man(4), Occasion::Company).len(), 3);
         assert_eq!(PedKind::Man(4).body_texture(), "s_tex_peds_4");
     }
 
@@ -360,12 +444,19 @@ mod tests {
         for kind in everybody() {
             for occasion in OCCASIONS {
                 for remark in remarks(kind, occasion) {
-                    let womans = matches!(remark, NoTime | DontHurtMe | YouHaveAGun);
+                    let womans = matches!(
+                        remark,
+                        NoTime | DontHurtMe | YouHaveAGun | CarShop | NewWig | DrugMoney
+                            | WeaponNation | BurgersEmployee | StandingAround | MyCar | WomanStop
+                            | WomanShit | DontKillMe | HitAndRun | WatchYourStep | TheLights
+                            | CardGame | WhatTheHell | WomanRun
+                    );
                     assert_eq!(womans, kind.is_woman(), "{kind:?} {remark:?}");
                     used.push(*remark as usize);
                 }
                 let civilian = !matches!(kind, PedKind::Law(_) | PedKind::Gang(_));
-                assert!(!civilian || !remarks(kind, occasion).is_empty());
+                let stares = !kind.is_woman() && occasion.urgency() == 1;
+                assert!(!civilian || stares || !remarks(kind, occasion).is_empty());
             }
         }
         used.sort();
@@ -403,6 +494,12 @@ mod tests {
         chatter.speaking.as_ref().map(|speech| (speech.who, chatter.last.unwrap()))
     }
 
+    fn about_boogers(app: &App, who: Entity) -> bool {
+        said(app).is_some_and(|(speaker, remark)| {
+            speaker == who && remarks(BOOGER_MAN, Occasion::Company).contains(&remark)
+        })
+    }
+
     fn loudest(mixer: &mut crate::mixer::Mixer, seconds: f32) -> f32 {
         let samples = (seconds * 2.0 * crate::mixer::RATE as f32) as usize;
         mixer.take(samples).fold(0.0, |most, value| value.abs().max(most))
@@ -412,7 +509,7 @@ mod tests {
     fn he_talks_once_to_who_comes_near_and_stops_for_it() {
         let (mut app, people, mut mixer) = street(&[(PedKind::Man(4), 60.0), (PedKind::Man(1), 50.0)]);
         app.update();
-        assert_eq!(said(&app), Some((people[0], Remark::Boogers)));
+        assert!(about_boogers(&app, people[0]));
         assert!(loudest(&mut mixer, 1.0) > 0.1, "it can be heard");
         // Seven seconds later he is done, and does not start again at once.
         for _ in 0..(7.2 * STEPS_PER_SECOND) as u32 {
@@ -430,13 +527,13 @@ mod tests {
     fn gunfire_cuts_small_talk_short_and_the_dead_fall_silent() {
         let (mut app, people, mut mixer) = street(&[(PedKind::Man(4), 60.0), (PedKind::Woman(0), 300.0)]);
         app.update();
-        assert_eq!(said(&app), Some((people[0], Remark::Boogers)));
+        assert!(about_boogers(&app, people[0]));
         let shot = Occasion::Gunfire { by_player: true };
         app.world_mut().write_message(Provoked { who: people[1], occasion: shot });
         app.update();
         let (who, remark) = said(&app).unwrap();
         assert_eq!(who, people[1]);
-        assert!(matches!(remark, Remark::YouHaveAGun | Remark::DontHurtMe));
+        assert!(remarks(PedKind::Woman(0), shot).contains(&remark));
         // Another shot does not make her begin again.
         app.world_mut().write_message(Provoked { who: people[0], occasion: shot });
         app.update();
@@ -446,6 +543,20 @@ mod tests {
         assert_eq!(said(&app), None);
         loudest(&mut mixer, 0.1);
         assert_eq!(loudest(&mut mixer, 0.5), 0.0, "nothing is left of either");
+    }
+
+    #[test]
+    fn who_loses_their_nerve_does_not_wait_for_a_pause() {
+        let (mut app, people, _mixer) = street(&[(PedKind::Man(0), 200.0), (PedKind::Woman(1), 200.0)]);
+        for who in people {
+            app.world_mut().write_message(Provoked { who, occasion: Occasion::Threatened });
+            app.update();
+            assert_eq!(said(&app).unwrap().0, who);
+            while said(&app).is_some() {
+                app.update();
+            }
+            assert!(app.world().resource::<Chatter>().rest[2] > 0);
+        }
     }
 
     #[test]
@@ -463,16 +574,13 @@ mod tests {
 
     #[test]
     fn who_is_bumped_into_complains() {
-        for (kind, remark) in [
-            (PedKind::Man(0), Remark::WatchIt),
-            (PedKind::Man(4), Remark::WatchItGruff),
-            (PedKind::Gang(1), Remark::MoveAway),
-            (PedKind::FatWoman(2), Remark::NoTime),
-        ] {
+        for kind in [PedKind::Man(0), PedKind::Man(4), PedKind::Gang(1), PedKind::FatWoman(2)] {
             let (mut app, people, _mixer) = street(&[(kind, 15.0)]);
             app.world_mut().resource_mut::<PlayerState>().vel = Vec2::X * 2.0;
             app.update();
-            assert_eq!(said(&app), Some((people[0], remark)));
+            let (who, remark) = said(&app).unwrap();
+            assert_eq!(who, people[0]);
+            assert!(remarks(kind, Occasion::Bumped).contains(&remark));
         }
     }
 }

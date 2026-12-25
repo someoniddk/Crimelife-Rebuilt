@@ -288,6 +288,8 @@ fn main() {
                     vehicles::spill_rider,
                     achievements::keep_count,
                     npcs::suffer,
+                    npcs::fear_guns,
+                    npcs::see_lights_break,
                     chatter::speak,
                     npcs::live,
                     npcs::char_figures,

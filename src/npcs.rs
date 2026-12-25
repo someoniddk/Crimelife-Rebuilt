@@ -19,8 +19,9 @@ use crate::rig::{
 };
 use crate::roads::Lane;
 use crate::steps::Stepped;
+use crate::street::Struck;
 use crate::vehicles::{Spill, Vehicle};
-use crate::weapons::{Shot, WeaponKind};
+use crate::weapons::{Shot, WeaponKind, WeaponState};
 use crate::world::{room_objects, CollisionWorld};
 
 const SCALE: f32 = 6.4;
@@ -29,6 +30,15 @@ const VANISH_DISTANCE: f32 = 1100.0;
 /// Within this distance people run from gunfire, and police take notice.
 pub const EARSHOT: f32 = 460.0;
 const PANIC_STEPS: u32 = 80;
+/// With a gun pointed at them, people freeze after this many steps, and lose
+/// their nerve after 3 to 5 seconds. Then they run for a while.
+const FREEZE_STEPS: u32 = 12;
+const NERVE_STEPS: std::ops::RangeInclusive<u32> = 90..=150;
+const FLIGHT_STEPS: u32 = 2 * PANIC_STEPS;
+/// How far off the middle of the screen they may be, in room pixels.
+const SIGHTS_WIDTH: f32 = 14.0;
+/// From here people see who did it.
+const WITNESSES: f32 = 350.0;
 /// `burningman` runs at 4 while its `heal` goes from 20 down by 0.5 a step;
 /// then it falls, slows down by 0.8 a step, and burns out when its
 /// `deathtime` has gone from 50 below 10.
@@ -210,6 +220,10 @@ pub struct Ped {
     charred: bool,
     /// Steps without small talk or complaints.
     quiet: u32,
+    /// Steps they have been looking into the player's gun, and how many they
+    /// can bear.
+    aimed_at: u32,
+    nerve: u32,
     /// Figure below the root, replaced when run over.
     figure: Entity,
 }
@@ -230,7 +244,17 @@ impl Ped {
 
     /// Neither running away nor after anybody.
     pub fn calm(&self) -> bool {
-        self.alive() && self.panic == 0 && self.flinch == 0 && !self.grudge
+        self.alive() && self.panic == 0 && self.flinch == 0 && !self.grudge && !self.frozen()
+    }
+
+    /// Stares into the player's gun.
+    fn frozen(&self) -> bool {
+        self.aimed_at >= FREEZE_STEPS
+    }
+
+    /// Is near enough, and calm enough, to remark on what happens there.
+    fn witnesses(&self, spot: Vec2) -> bool {
+        self.calm() && self.position.distance(spot) < WITNESSES
     }
 
     pub fn has_said_enough(&self) -> bool {
@@ -246,6 +270,30 @@ impl Ped {
         self.mood = Mood::Standing;
         self.mood_steps = steps.max(1);
         self.direction = vector_direction(listener - self.position);
+    }
+
+    /// One more step in front of the player's gun.
+    fn stare(&mut self, gunman: Vec2) -> Option<Occasion> {
+        if self.panic > 0 {
+            // On the run already, and not about to stop.
+            self.aimed_at = 0;
+            if self.panic < PANIC_STEPS / 4 {
+                self.panic += PANIC_STEPS;
+            }
+            return None;
+        }
+        self.aimed_at += 1;
+        if self.aimed_at >= self.nerve {
+            self.aimed_at = 0;
+            self.panic = FLIGHT_STEPS;
+            self.direction = vector_direction(self.position - gunman);
+            self.mood = Mood::Walking;
+            return Some(Occasion::Threatened);
+        }
+        if self.frozen() {
+            self.stop_and_face(gunman, 2);
+        }
+        (self.aimed_at == FREEZE_STEPS).then_some(Occasion::Aimed)
     }
 
     /// Belongs to a mission.
@@ -510,6 +558,8 @@ pub fn spawn_arrivals(
                 by_player: false,
                 charred: false,
                 quiet: 0,
+                aimed_at: 0,
+                nerve: rand::thread_rng().gen_range(NERVE_STEPS),
                 figure,
             },
             Stepped::new(at),
@@ -648,6 +698,68 @@ pub fn run_over(
     }
 }
 
+/// Whom the player points a gun at: the nearest near the middle of the screen.
+fn in_sights<'a>(
+    player: &PlayerState,
+    camera: &CameraRig,
+    world: &CollisionWorld,
+    peds: impl Iterator<Item = (Entity, &'a Ped)>,
+) -> Option<Entity> {
+    let here = player.position();
+    let at = here.extend(player.z);
+    let (eye, way) = camera.sight(at);
+    let level = way.truncate().length_squared();
+    if level < 0.01 {
+        return None;
+    }
+    // Nobody between the camera and the player.
+    let nearest = (here - eye.truncate()).dot(way.truncate()) / level;
+    peds.filter(|(_, ped)| ped.alive() && ped.position.distance(here) < EARSHOT)
+        .filter_map(|(entity, ped)| {
+            // Where the line of sight comes closest to them.
+            let along = (ped.position - eye.truncate()).dot(way.truncate()) / level;
+            let point = eye + way * along;
+            let meant = along > nearest.max(0.0)
+                && point.truncate().distance(ped.position) < SIGHTS_WIDTH
+                && (ped.z - 6.0..ped.z + 46.0).contains(&point.z);
+            meant.then_some((entity, ped.position, along))
+        })
+        .min_by(|one, other| one.2.total_cmp(&other.2))
+        .filter(|(_, position, _)| world.sees(here, *position))
+        .map(|(entity, ..)| entity)
+}
+
+/// Townspeople who look into the player's gun freeze, and run when they can
+/// bear it no longer. Not in the original.
+pub fn fear_guns(
+    weapons: Res<WeaponState>,
+    player: Res<PlayerState>,
+    camera: Res<CameraRig>,
+    world: Res<CollisionWorld>,
+    mut provoked: MessageWriter<Provoked>,
+    mut peds: Query<(Entity, &mut Ped)>,
+) {
+    let target = weapons
+        .threatening()
+        .then(|| in_sights(&player, &camera, &world, peds.iter()))
+        .flatten();
+    for (entity, mut ped) in &mut peds {
+        if target != Some(entity) {
+            if ped.aimed_at > 0 {
+                ped.aimed_at -= 1;
+            }
+            continue;
+        }
+        if !ped.kind.is_festive() {
+            // The police and the West Gang are used to it.
+            continue;
+        }
+        if let Some(occasion) = ped.stare(player.position()) {
+            provoked.write(Provoked { who: entity, occasion });
+        }
+    }
+}
+
 pub fn suffer(
     mut commands: Commands,
     mut library: Library,
@@ -658,8 +770,10 @@ pub fn suffer(
     audio: Res<GameAudio>,
     player: Res<PlayerState>,
     mut peds: Query<&mut Ped>,
+    everybody: Query<Entity, With<Ped>>,
 ) {
     let mut attacked = Vec::new();
+    let mut run_over = Vec::new();
     for harm in harm.read() {
         let Ok(mut ped) = peds.get_mut(harm.target) else {
             continue;
@@ -700,6 +814,9 @@ pub fn suffer(
         }
 
         ped.health = 0.0;
+        if harm.cause == Cause::Car && harm.by_player {
+            run_over.push(ped.position);
+        }
         match harm.cause {
             Cause::Fire => {
                 // `burningman`: off in any direction, black and in flames.
@@ -741,6 +858,36 @@ pub fn suffer(
         }
     }
     rouse_gang(&attacked, peds.iter_mut());
+    for spot in run_over {
+        for who in &everybody {
+            if peds.get(who).is_ok_and(|ped| ped.witnesses(spot)) {
+                provoked.write(Provoked { who, occasion: Occasion::HitAndRun });
+            }
+        }
+    }
+}
+
+/// People see the player knock over the lamp posts, and put up with one.
+pub fn see_lights_break(
+    mut broken: Local<u32>,
+    mut struck: MessageReader<Struck>,
+    world: Res<CollisionWorld>,
+    mut provoked: MessageWriter<Provoked>,
+    peds: Query<(Entity, &Ped)>,
+) {
+    for struck in struck.read() {
+        let post = &world.posts[struck.post];
+        if !struck.falls || !struck.by_player || !post.is_light() {
+            continue;
+        }
+        *broken += 1;
+        if *broken < 2 {
+            continue;
+        }
+        for (who, _) in peds.iter().filter(|(_, ped)| ped.witnesses(post.at)) {
+            provoked.write(Provoked { who, occasion: Occasion::LightsOut });
+        }
+    }
 }
 
 /// The West Gang stands up for its own: whoever is near one that was attacked
@@ -1312,6 +1459,8 @@ mod tests {
             by_player: false,
             charred: false,
             quiet: 0,
+            aimed_at: 0,
+            nerve: *NERVE_STEPS.start(),
             figure: Entity::PLACEHOLDER,
         }
     }
@@ -1349,6 +1498,62 @@ mod tests {
             assert!(matches!(of(PedKind::FatWoman(1)), WomanScream1 | WomanScream2 | WomanScream3));
             assert!(matches!(of(PedKind::Man(1)), Scream1 | Scream2 | Scream3 | Scream4));
         }
+    }
+
+    #[test]
+    fn who_looks_into_a_gun_freezes_and_then_runs() {
+        let gunman = Vec2::new(100.0, 0.0);
+        for nerve in [*NERVE_STEPS.start(), *NERVE_STEPS.end()] {
+            let mut ped = Ped { nerve, ..Ped::for_tests(PedKind::Man(0), Vec2::ZERO) };
+            let mut happened = Vec::new();
+            for step in 1..=nerve {
+                assert_eq!(ped.panic, 0, "not before {nerve}");
+                happened.extend(ped.stare(gunman).map(|occasion| (step, occasion)));
+                if (FREEZE_STEPS..nerve).contains(&step) {
+                    assert!(ped.mood == Mood::Standing && ped.direction == 0.0 && !ped.calm());
+                }
+            }
+            assert_eq!(happened, [(FREEZE_STEPS, Occasion::Aimed), (nerve, Occasion::Threatened)]);
+            assert!((ped.direction - 180.0).abs() < 0.1, "away from the gun");
+            // Still aimed at, they run on and turn now and then; left alone they stop.
+            for _ in 0..1000 {
+                assert!(ped.stare(gunman).is_none() && ped.panic > 0);
+                ped.panic -= 1;
+            }
+            assert!(ped.panic <= PANIC_STEPS * 5 / 4);
+        }
+        // 3 to 5 seconds.
+        assert_eq!((*NERVE_STEPS.start(), *NERVE_STEPS.end()), (90, 150));
+    }
+
+    #[test]
+    fn a_gun_is_pointed_at_whoever_is_in_the_middle_of_the_screen() {
+        let mut world = World::new();
+        let town = crate::world::town_collision();
+        let mut player = PlayerState::default();
+        // On the road before the player's home.
+        (player.x, player.y, player.z) = (3881.0, 6352.0, 0.0);
+        let mut camera = CameraRig::default();
+        camera.pitch = -4.0;
+        let clear = (0..36).map(|turn| turn as f32 * 10.0).find(|yaw| {
+            town.sees(player.position(), player.position() + direction_vector(*yaw) * 300.0)
+        });
+        camera.yaw = clear.unwrap();
+        let ahead = |way: f32, far: f32| player.position() + direction_vector(way) * far;
+        let mut add = |spot| world.spawn(Ped::for_tests(PedKind::Man(0), spot)).id();
+        let far = add(ahead(camera.yaw, 200.0));
+        add(ahead(camera.yaw + 30.0, 100.0));
+        add(ahead(camera.yaw + 180.0, 20.0));
+        let target = |world: &mut World, camera: &CameraRig| {
+            let mut peds = world.query::<(Entity, &Ped)>();
+            in_sights(&player, camera, &town, peds.iter(world))
+        };
+        assert_eq!(target(&mut world, &camera), Some(far));
+        let near = world.spawn(Ped::for_tests(PedKind::Man(0), ahead(camera.yaw, 90.0))).id();
+        assert_eq!(target(&mut world, &camera), Some(near));
+        // At the sky, over everybody's head.
+        camera.pitch = 40.0;
+        assert_eq!(target(&mut world, &camera), None);
     }
 
     #[test]

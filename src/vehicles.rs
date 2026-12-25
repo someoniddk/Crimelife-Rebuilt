@@ -1762,7 +1762,8 @@ pub fn move_vehicles(
                     continue;
                 }
             }
-            struck.write(Struck { post: index, velocity, falls });
+            let by_player = vehicle.driven_by_player();
+            struck.write(Struck { post: index, velocity, falls, by_player });
         }
     }
 

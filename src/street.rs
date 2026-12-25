@@ -149,6 +149,10 @@ pub struct Post {
 }
 
 impl Post {
+    pub fn is_light(&self) -> bool {
+        !matches!(self.kind, Kind::Booth)
+    }
+
     pub fn new(kind: Kind, origin: Vec2, direction: f32) -> Self {
         let (offset, radius) = kind.foot();
         let at = origin + direction_vector(direction) * offset.x;
@@ -181,6 +185,7 @@ pub struct Struck {
     pub post: usize,
     pub velocity: Vec2,
     pub falls: bool,
+    pub by_player: bool,
 }
 
 /// The fall.

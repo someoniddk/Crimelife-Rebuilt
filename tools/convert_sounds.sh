@@ -150,6 +150,32 @@ street "Male/Runaway.wav" run_away -14
 street "${women}seraphina - regal villainess.mp3" no_time -16
 street "${women}blue - melancholic & reflective.mp3" dont_hurt_me -15
 street "${women}lola - female action character.mp3" you_have_a_gun -14
+# The lines added later.
+men="NEW LINES/Male/voice_preview_"
+women="NEW LINES/Female/voice_preview_"
+street "${men}bongpal - cheerful, clear and measured(1).mp3" boogers_yummy -16
+street "${men}bongpal - cheerful, clear and measured.mp3" boogers_speak -16
+street "${men}joker - sarcastic & insidious.mp3" hot_dogs -16
+street "${men}joker - sarcastic & insidious(1).mp3" out_of_my_face -16
+street "${men}joker - sarcastic & insidious(2).mp3" robbed_a_store -16
+street "${men}joker - sarcastic & insidioussss.mp3" move_it -14
+street "${women}blue - melancholic & reflective.mp3" car_shop -16
+street "${women}blue - melancholic & reflective(1).mp3" new_wig -16
+street "${women}blue - melancholic & reflective(2).mp3" drug_money -16
+street "${women}lola - female action character.mp3" weapon_nation -16
+street "${women}lola - female action character(5).mp3" burgers_employee -16
+street "${women}lola - female action character(6).mp3" standing_around -16
+street "${women}lola - female action character(1).mp3" my_car -14
+street "${women}lola - female action character(2).mp3" woman_stop -14
+street "${women}lola - female action character(3).mp3" woman_shit -14
+street "${women}lola - female action character(4).mp3" dont_kill_me -14
+street "${women}seraphina - regal villainess.mp3" hit_and_run -16
+street "${women}seraphina - regal villainess(1).mp3" watch_your_step -16
+street "${women}seraphina - regal villainess(2).mp3" the_lights -16
+street "${women}seraphina - regal villainess(3).mp3" card_game -16
+street "${women}seraphina - regal villainess(4).mp3" what_the_hell -15
+street "${women}seraphina - regal villainess(5).mp3" woman_run -14
+men="Male/Elevenlabs voices/voice_preview_"
 # Cries. The first recording of a woman has three in a row.
 street "Female/female-scream-01.wav" woman_cry_1 -13 0.3:2.0
 street "Female/female-scream-01.wav" woman_cry_2 -13 2.3:4.0

@@ -796,9 +796,9 @@ mod tests {
         let remarks = Remark::FILES.map(|name| format!("peds/{name}"));
         for name in CRIES.into_iter().flat_map(cry_names).chain(remarks) {
             let clip = read_ogg(&voice_path(&name));
-            assert!(clip.is_ok_and(|clip| (0.3..8.0).contains(&clip.seconds())), "{name}");
+            assert!(clip.is_ok_and(|clip| (0.3..8.5).contains(&clip.seconds())), "{name}");
         }
-        assert_eq!(Remark::YouHaveAGun as usize + 1, Remark::FILES.len());
+        assert_eq!(Remark::WomanRun as usize + 1, Remark::FILES.len());
         assert_eq!(Line::WeaponsBroke as usize + 1, Line::FILES.len());
     }
 

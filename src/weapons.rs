@@ -349,6 +349,19 @@ impl WeaponState {
         self.shooting = 0;
     }
 
+    /// A loaded gun is pointed at whatever is in the middle of the screen. The
+    /// hook and what is thrown scare nobody.
+    pub fn threatening(&self) -> bool {
+        self.targeting
+            && self.selected.is_some_and(|kind| {
+                let harmless = matches!(
+                    kind,
+                    WeaponKind::Grappler | WeaponKind::Grenade | WeaponKind::Molotov
+                );
+                !harmless && self.has(kind)
+            })
+    }
+
     /// Looking through the telescope of the rifle.
     pub fn scoped(&self) -> bool {
         self.targeting && self.selected == Some(WeaponKind::Sniper)

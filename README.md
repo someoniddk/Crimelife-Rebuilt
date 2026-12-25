@@ -141,6 +141,7 @@ house, and the whole town of Crimelife 2 is there to explore.
 - Light poles in both towns and phone booths that can be knocked over, as in the originals
 - A main menu theme, "Livin' the Crime Life"
 - Passers-by who talk, complain when you bump into them and shout when guns go off
+- Aim a gun at somebody for a few seconds, and they panic and run
 - New ambience and shop voices, and a small park across from your house
 
 ## Running it
