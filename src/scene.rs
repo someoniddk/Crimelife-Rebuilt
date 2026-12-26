@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use crate::actors::{spawn_actor, Actor, Role};
 use crate::achievements::Achievement;
-use crate::audio::{GameAudio, Sfx};
+use crate::audio::GameAudio;
 use crate::beacons::Beacons;
 use crate::clock::Clock;
 use crate::crime::Crime;
@@ -187,12 +187,11 @@ impl Scene<'_, '_> {
         self.saves.write(SaveGame { slot: None });
     }
 
-    /// "MISSION COMPLETE!"
+    /// "MISSION COMPLETE!", which `triumph.rs` shows and plays.
     pub fn pass(&mut self, reward: u32) {
         self.crime.money += reward;
         self.crime.pardon();
         self.notices.pass(reward);
-        self.audio.play(Sfx::MissionComplete);
         self.save();
     }
 }

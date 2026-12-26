@@ -60,6 +60,7 @@ mod flight;
 mod mods;
 mod scripting;
 mod trainer;
+mod triumph;
 mod wasted;
 mod water;
 mod weapons;
@@ -174,6 +175,7 @@ fn main() {
         .init_resource::<textures::Tiles>()
         .init_resource::<townmap::MapView>()
         .init_resource::<wasted::Film>()
+        .init_resource::<triumph::Triumph>()
         .add_systems(
             Startup,
             (
@@ -200,6 +202,7 @@ fn main() {
                     dialog::setup_dialogs,
                     townmap::setup_map,
                     wasted::setup_film,
+                    triumph::setup_triumph,
                     intro::setup_intro,
                     menu::setup_menu,
                     audio::setup_audio,
@@ -348,7 +351,7 @@ fn main() {
                 (
                     (settings::apply_settings, torina::open_city).chain(),
                     menu::play_theme,
-                    wasted::play,
+                    (wasted::play, triumph::play).chain(),
                     intro::accompany,
                     steps::show_steps,
                     weapons::choose_weapon
@@ -401,7 +404,7 @@ fn main() {
                     (hud::update_hud, radio::show_label).chain(),
                     dialog::show_dialogs,
                     townmap::show_map,
-                    wasted::show_film,
+                    (wasted::show_film, triumph::show).chain(),
                     intro::show_intro,
                     hud::show_fps,
                     pad::fill_hints,

@@ -63,6 +63,8 @@ house, and the whole town of Crimelife 2 is there to explore.
   Some men hit back
 - **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you attack them
 - **Eight story missions**, all optional, plus races, taxi rides and other side jobs
+- **A golden finish**: a completed mission slams its banner onto the screen, and
+  the reward counts up while the town goes quiet for the jingle
 - **Achievements** with the original pop-up and sound
 - **Day, night and weather**, a minimap and a full town map
 - **Five save slots**, plus an autosave

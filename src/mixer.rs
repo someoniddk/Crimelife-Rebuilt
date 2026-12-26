@@ -254,6 +254,8 @@ enum Command {
     Level(Kind, f32),
     /// 0 for normal hearing, 1 for hardly any.
     Muffle(f32),
+    /// How much quieter everything but `Kind::Clear` is, 0 to 1.
+    Duck(f32),
     /// The complete wanted state of a slot. It is resent every frame, so a
     /// message lost while the sound card is stalled corrects itself.
     Loop {
@@ -309,6 +311,11 @@ impl MixerHandle {
     /// Call every frame.
     pub fn muffle(&self, amount: f32) {
         let _ = self.commands.try_send(Command::Muffle(amount));
+    }
+
+    /// Call every frame.
+    pub fn duck(&self, amount: f32) {
+        let _ = self.commands.try_send(Command::Duck(amount));
     }
 
     pub fn set_loop(&self, slot: Slot, clip: Option<&Arc<Clip>>, gain: f32, pitch: f32) {
@@ -454,6 +461,8 @@ pub struct Mixer {
     envelope: f32,
     muffled: f32,
     muffled_goal: f32,
+    ducked: f32,
+    ducked_goal: f32,
     volumes: [f32; BUSES],
     volumes_goal: [f32; BUSES],
     /// Two low-pass filters in a row, for each ear.
@@ -474,6 +483,8 @@ pub fn mixer() -> (MixerHandle, Mixer) {
         envelope: 0.0,
         muffled: 0.0,
         muffled_goal: 0.0,
+        ducked: 0.0,
+        ducked_goal: 0.0,
         volumes: [1.0; BUSES],
         volumes_goal: [1.0; BUSES],
         deep: [[0.0; 2]; 2],
@@ -500,6 +511,7 @@ impl Mixer {
                 Command::Radio { song, gain } => tune(&mut self.radio, song, gain),
                 Command::Film { song, gain } => tune(&mut self.film, song, gain),
                 Command::Muffle(amount) => self.muffled_goal = amount.clamp(0.0, 1.0),
+                Command::Duck(amount) => self.ducked_goal = amount.clamp(0.0, 1.0),
                 Command::Loop {
                     slot,
                     clip,
@@ -622,7 +634,9 @@ impl Mixer {
             }
             None => false,
         });
-        let world = self.muffle(world);
+        // Within a tenth of a second.
+        self.ducked += (self.ducked_goal - self.ducked) * 0.0008;
+        let world = self.muffle(world).map(|value| value * (1.0 - self.ducked));
         let sum = [world[0] + clear[0], world[1] + clear[1]];
 
         // Peak limiter: turns the whole mix down instead of flattening peaks.
@@ -845,6 +859,20 @@ mod tests {
         assert!(level(Kind::Effect, 0.0) > 0.45);
         assert!(level(Kind::Effect, 1.0) < 0.05);
         assert!(level(Kind::Clear, 1.0) > 0.45);
+    }
+
+    #[test]
+    fn the_world_makes_room_for_a_jingle() {
+        let level = |kind, ducked| {
+            let (handle, mut mixer) = mixer();
+            handle.duck(ducked);
+            render(&mut mixer, 0.5);
+            handle.play(&Arc::new(sine(440.0, 1.0, 48_000, 0.5)), 1.0, kind, Bus::Effects);
+            render(&mut mixer, 0.5).iter().fold(0.0f32, |most, value| most.max(value.abs()))
+        };
+        assert!(level(Kind::Effect, 0.0) > 0.45);
+        assert!((0.17..0.23).contains(&level(Kind::Effect, 0.6)), "quieter, not silent");
+        assert!(level(Kind::Clear, 0.6) > 0.45);
     }
 
     #[test]

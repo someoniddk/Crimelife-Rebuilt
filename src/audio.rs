@@ -116,6 +116,11 @@ pub enum Sfx {
     Swing,
     Punch,
     Kick,
+    /// The banner of a completed mission hits the screen, its reward counts up
+    /// and is all there.
+    Impact,
+    Tick,
+    Chime,
 }
 
 impl Sfx {
@@ -147,7 +152,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 63] = [
+    const TABLE: [(&'static str, f32); 66] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -211,6 +216,9 @@ impl Sfx {
         ("fists/swing", 0.35),
         ("fists/punch", 0.7),
         ("fists/kick", 0.8),
+        ("reward/impact", 0.32),
+        ("reward/tick", 0.12),
+        ("reward/chime", 0.3),
     ];
 }
 
@@ -493,6 +501,12 @@ impl GameAudio {
     /// Call every frame with how little the player hears of the world, 0 to 1.
     pub fn muffle(&self, amount: f32) {
         self.mixer.muffle(amount);
+    }
+
+    /// Call every frame with how much of the world's sound is taken away for
+    /// what `play_clear` plays, 0 to 1.
+    pub fn duck(&self, amount: f32) {
+        self.mixer.duck(amount);
     }
 
     /// Call every frame with how hard it rains, 0 to 1.
@@ -813,7 +827,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::Kick as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::Chime as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Helicopter as usize + 1, Engine::FILES.len());
     }
 

@@ -19,6 +19,7 @@ use crate::settings::Settings;
 use crate::steps::Stepped;
 use crate::townmap::heading;
 use crate::traffic::pursuers;
+use crate::triumph::Triumph;
 use crate::vehicles::{DrivingState, Vehicle, TANK};
 use crate::weapons::{WeaponKind, WeaponState};
 
@@ -42,8 +43,7 @@ const TORINA_MAP: &str = "torina_minimap";
 const MAP_DOTS: usize = 12;
 const STARS: u8 = crate::crime::MAYHEM;
 const BEACON_DOTS: usize = 24;
-/// Steps that "MISSION COMPLETE!" and an achievement stay on screen.
-const PASSED_STEPS: u32 = 100;
+/// Steps that an achievement stays on screen.
 const POP_UP_STEPS: u32 = 120;
 /// Steps that a mod's message stays on screen, and how many wait their turn.
 const MESSAGE_STEPS: u32 = 120;
@@ -65,7 +65,8 @@ pub struct Notices {
     pub closeness: Option<f32>,
     /// Red dots on the map.
     pub enemies: Vec<Vec2>,
-    passed: Option<(u32, u32)>,
+    /// The reward of a mission that was completed just now, for `triumph.rs`.
+    passed: Option<u32>,
     pop_ups: VecDeque<(u32, String)>,
     /// What mods have to say, one after another.
     messages: VecDeque<(u32, String)>,
@@ -73,9 +74,12 @@ pub struct Notices {
 
 impl Notices {
     pub fn pass(&mut self, reward: u32) {
-        self.passed = Some((PASSED_STEPS, reward));
+        self.passed = Some(reward);
     }
 
+    pub fn take_passed(&mut self) -> Option<u32> {
+        self.passed.take()
+    }
 
     /// A line from a mod, shown for a while below the top of the screen.
     pub fn message(&mut self, text: String) {
@@ -95,9 +99,6 @@ impl Notices {
         self.countdown = None;
         self.closeness = None;
         self.enemies.clear();
-        self.passed = self
-            .passed
-            .and_then(|(steps, reward)| steps.checked_sub(1).map(|steps| (steps, reward)));
         if let Some((steps, _)) = self.pop_ups.front_mut() {
             *steps = steps.saturating_sub(1);
             if *steps == 0 {
@@ -142,8 +143,6 @@ pub(crate) enum HudPart {
     HintBox,
     Hint,
     Status,
-    Passed,
-    Reward,
     PopUp,
     PopUpText,
     MessageBox,
@@ -454,15 +453,6 @@ fn setup_notices(
                 },
             ));
     });
-    commands.spawn(strip(156.0)).with_child((
-        HudPart::Passed,
-        ImageNode::new(picture("s_sprite6545_0".into())),
-        sized(380.0, 88.0),
-    ));
-    commands.spawn(strip(248.0)).with_child((
-        HudPart::Reward,
-        words(20.0, Color::srgb(1.0, 0.85, 0.2)),
-    ));
     commands.spawn(strip(200.0)).with_child((
         HudPart::Countdown,
         ImageNode::new(pictures.countdown[1].clone()),
@@ -572,7 +562,7 @@ pub(crate) fn update_hud(
     (notices, beacons): (Res<Notices>, Res<Beacons>),
     (clock, place, camera): (Res<Clock>, Res<Place>, Res<CameraRig>),
     (assets, mut in_torina): (Res<AssetServer>, Local<bool>),
-    (driving, arcade): (Res<DrivingState>, Res<crate::arcade::Arcade>),
+    (driving, arcade, triumph): (Res<DrivingState>, Res<crate::arcade::Arcade>, Res<Triumph>),
     player: Res<PlayerState>,
     weapons: Res<WeaponState>,
     pictures: Res<HudPictures>,
@@ -627,7 +617,7 @@ pub(crate) fn update_hud(
                 let lit = *number < crime.wanted && !escape.blinks();
                 show(image, if lit { &pictures.lit } else { &pictures.unlit });
             }
-            HudPart::Money => say(format!("${}", crime.money)),
+            HudPart::Money => say(format!("${}", crime.money.saturating_sub(triumph.uncounted()))),
             HudPart::Health => {
                 node.width = Val::Px(crime.health / FULL_HEALTH * 100.0);
             }
@@ -729,11 +719,6 @@ pub(crate) fn update_hud(
             HudPart::HintBox => visible = !notices.hint.is_empty(),
             HudPart::Hint => say(settings.fill(&notices.hint)),
             HudPart::Status => say(notices.status.clone()),
-            HudPart::Passed => visible = notices.passed.is_some(),
-            HudPart::Reward => say(match notices.passed {
-                Some((_, reward)) if reward > 0 => format!("REWARD: ${reward}"),
-                _ => String::new(),
-            }),
             HudPart::PopUp => match notices.pop_ups.front() {
                 Some((steps, _)) => {
                     let frame = ((POP_UP_STEPS - steps) as f32 * 0.3) as usize;
