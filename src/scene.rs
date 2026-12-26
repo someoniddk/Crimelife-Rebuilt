@@ -190,7 +190,7 @@ impl Scene<'_, '_> {
     /// "MISSION COMPLETE!"
     pub fn pass(&mut self, reward: u32) {
         self.crime.money += reward;
-        self.crime.forget();
+        self.crime.pardon();
         self.notices.pass(reward);
         self.audio.play(Sfx::MissionComplete);
         self.save();

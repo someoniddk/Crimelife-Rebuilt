@@ -128,6 +128,8 @@ pub enum Occasion {
     HitAndRun,
     /// They have stared into the barrel for long enough, and run.
     Threatened,
+    /// The one who has had enough of the player, and draws a gun.
+    FightsBack,
     /// Thrown out of their car.
     Robbed,
     Gunfire { by_player: bool },
@@ -141,7 +143,7 @@ impl Occasion {
         match self {
             Self::Company | Self::Bumped => 0,
             Self::Aimed | Self::LightsOut | Self::HitAndRun => 1,
-            Self::Robbed | Self::Threatened | Self::Gunfire { .. } => 2,
+            Self::Robbed | Self::Threatened | Self::FightsBack | Self::Gunfire { .. } => 2,
             Self::Hurt => 3,
         }
     }
@@ -151,7 +153,7 @@ impl Occasion {
         match self {
             Self::Company | Self::Bumped => 5.0..12.0,
             Self::Aimed | Self::LightsOut | Self::HitAndRun => 1.0..3.0,
-            Self::Robbed | Self::Threatened | Self::Gunfire { .. } => 1.5..4.0,
+            Self::Robbed | Self::Threatened | Self::FightsBack | Self::Gunfire { .. } => 1.5..4.0,
             Self::Hurt => 1.0..2.5,
         }
     }
@@ -186,6 +188,7 @@ fn womans_remarks(look: usize, occasion: Occasion) -> &'static [Remark] {
         Occasion::LightsOut => &[TheLights],
         Occasion::HitAndRun => &[HitAndRun],
         Occasion::Threatened => &[YouHaveAGun, DontHurtMe, DontKillMe, WomanShit, WomanRun],
+        Occasion::FightsBack => &[WomanStop],
         Occasion::Robbed => &[MyCar, WomanStop],
         Occasion::Gunfire { by_player: true } => &[YouHaveAGun, DontHurtMe, WomanShit, WomanRun],
         Occasion::Gunfire { by_player: false } => &[DontHurtMe, WomanShit, WomanRun],
@@ -209,6 +212,7 @@ fn mans_remarks(kind: PedKind, occasion: Occasion) -> &'static [Remark] {
         // They only stare.
         Occasion::Aimed | Occasion::LightsOut | Occasion::HitAndRun => &[],
         Occasion::Threatened => &[HolyMove, RunAway, MoveIt, Stop],
+        Occasion::FightsBack => &[Stop, MoveIt],
         Occasion::Robbed => &[Stop],
         Occasion::Gunfire { by_player: true } => {
             &[CrazyShooter, ShootingEveryone, HolyMove, RunAway, MoveIt]
@@ -399,7 +403,8 @@ mod tests {
     use super::*;
     use crate::npcs::Crew;
 
-    const OCCASIONS: [Occasion; 10] = [
+    const OCCASIONS: [Occasion; 11] = [
+        Occasion::FightsBack,
         Occasion::Aimed,
         Occasion::LightsOut,
         Occasion::HitAndRun,

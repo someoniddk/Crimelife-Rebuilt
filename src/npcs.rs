@@ -8,9 +8,12 @@ use crate::chatter::{Occasion, Provoked};
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::crime::Crime;
+use crate::escape::Escape;
 use crate::effects::Effect;
 use crate::flames::set_alight;
+use crate::hud::Notices;
 use crate::library::Library;
+use crate::paths::{Around, Waypoint, Ways, WIDTH};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, CameraRig, PlayerState, BODIES};
 use crate::rig::{
@@ -26,6 +29,18 @@ use crate::world::{room_objects, CollisionWorld};
 
 const SCALE: f32 = 6.4;
 const MOST_PEDS: usize = 8;
+/// While the player has six stars: how many people are about, and how many of
+/// them at most are of the law and of the West Gang.
+const MOST_IN_MAYHEM: usize = 15;
+const MOST_LAW: usize = 7;
+const MOST_GANG: usize = 3;
+/// Everybody after the player runs then, in pixels per step.
+const HUNT_SPEED: f32 = 2.0;
+const MAYHEM_SPEED: f32 = 3.2;
+/// The one townsman who fights back is hard to bring down.
+const FIGHTER_HEALTH: f32 = 60.0;
+/// This close to where the player was seen last they begin to look about.
+const FOUND: f32 = 40.0;
 const VANISH_DISTANCE: f32 = 1100.0;
 /// Within this distance people run from gunfire, and police take notice.
 pub const EARSHOT: f32 = 460.0;
@@ -52,7 +67,6 @@ const CHARRED: &str = "b_background1423";
 const SANTA_HAT: (&str, &str) = ("santhat", "b_background1944");
 /// `burningman` leaves three notes, not one.
 const BURNT_MONEY: usize = 3;
-const WIDTH: f32 = 5.0;
 const GANG_LOOKS: usize = 3;
 /// One passer-by in this many belongs to the West Gang.
 const GANG_SHARE: u32 = 6;
@@ -210,8 +224,13 @@ pub struct Ped {
     burst: u32,
     /// The player has come into sight once.
     noticed: bool,
-    /// Of the West Gang: out to kill the player.
+    /// Out to kill the player: of the West Gang, or the one townsman who
+    /// fights back.
     grudge: bool,
+    /// Has come to where the player was seen last, and looks about.
+    searching: bool,
+    /// On the way to the player.
+    waypoint: Waypoint,
     /// Of the West Gang: waits where a mission put them.
     posted: bool,
     /// The player is to blame for the death.
@@ -301,17 +320,22 @@ impl Ped {
         self.posted
     }
 
-    /// Of the West Gang, and after the player.
+    /// After the player, and not of the law.
     pub fn has_grudge(&self) -> bool {
         self.grudge
+    }
+
+    /// One of those the player has to hide from.
+    pub fn hunts(&self, crime: &Crime) -> bool {
+        let one_of_them = self.kind.crew().is_some() || crime.rampage();
+        self.alive() && one_of_them && self.hostile(crime.wanted)
     }
 
     /// Draws a gun on the player.
     fn hostile(&self, wanted: u8) -> bool {
         match self.kind {
-            PedKind::Gang(_) => self.grudge,
             PedKind::Law(_) => wanted > 0,
-            _ => false,
+            _ => self.grudge,
         }
     }
 
@@ -327,7 +351,8 @@ pub struct NewPed {
     kind: PedKind,
     position: Vec2,
     direction: f32,
-    panicked: bool,
+    /// Runs for their life, and why.
+    fleeing: Option<Occasion>,
     /// One of a mission's gangsters.
     posted: bool,
 }
@@ -339,7 +364,7 @@ impl NewPed {
             kind: PedKind::Gang(rng.gen_range(0..GANG_LOOKS)),
             position,
             direction: rng.gen_range(0.0..360.0),
-            panicked: false,
+            fleeing: None,
             posted: true,
         }
     }
@@ -350,8 +375,17 @@ impl NewPed {
             kind: vehicle.rider,
             position,
             direction: rand::thread_rng().gen_range(0.0..360.0),
-            panicked: vehicle.spec.crew.is_none(),
+            fleeing: vehicle.spec.crew.is_none().then_some(Occasion::Robbed),
             posted: false,
+        }
+    }
+
+    /// Whoever is at the wheel leaves the car to get away from a tank.
+    pub fn runs_from(vehicle: &Vehicle, position: Vec2, tank: Vec2) -> Self {
+        Self {
+            direction: vector_direction(position - tank),
+            fleeing: Some(Occasion::Gunfire { by_player: false }),
+            ..Self::driver_of(vehicle, position)
         }
     }
 }
@@ -467,9 +501,10 @@ pub fn dress(
 pub fn populate(
     mut countdown: Local<u32>,
     collision: Res<CollisionWorld>,
-    crime: Res<Crime>,
+    (crime, escape): (Res<Crime>, Res<Escape>),
     player: Res<PlayerState>,
     camera: Res<CameraRig>,
+    rampage: Res<Rampage>,
     peds: Query<&Ped>,
     mut arrivals: MessageWriter<NewPed>,
 ) {
@@ -478,7 +513,7 @@ pub fn populate(
         .iter()
         .filter(|ped| ped.alive() && !ped.posted)
         .count();
-    if *countdown > 0 || living >= MOST_PEDS {
+    if *countdown > 0 || living >= if crime.rampage() { MOST_IN_MAYHEM } else { MOST_PEDS } {
         return;
     }
     *countdown = 12;
@@ -498,7 +533,14 @@ pub fn populate(
     };
     for _ in 0..12 {
         // The original's spawn points, and the pavements in between.
-        let spot = if rng.gen_bool(share) {
+        let spot = if crime.rampage() && !escape.cold() && rng.gen_bool(0.3) {
+            // No corner of the map is safe: across open country as well.
+            let spot = here + direction_vector(rng.gen_range(0.0..360.0)) * rng.gen_range(400.0..950.0);
+            if collision.in_sea(spot) {
+                continue;
+            }
+            spot
+        } else if rng.gen_bool(share) {
             markers[rng.gen_range(0..markers.len())]
         } else {
             let lane = Lane::pick(city, &mut rng);
@@ -510,13 +552,136 @@ pub fn populate(
         let nearest = if seen { 750.0 } else { 400.0 };
         if (nearest..950.0).contains(&distance) && !blocked_at(&collision, spot.x, spot.y, 8.0) {
             arrivals.write(NewPed {
-                kind: PedKind::passer_by(crime.wanted, &mut rng),
+                kind: if escape.cold() {
+                    // Nobody knows where to send more of them.
+                    PedKind::civilian(&mut rng)
+                } else if crime.rampage() {
+                    let about = peds.iter().filter(|ped| ped.alive()).map(|ped| ped.kind);
+                    in_mayhem(about, rampage.wants_fighter(), &mut rng)
+                } else {
+                    PedKind::passer_by(crime.wanted, &mut rng)
+                },
                 position: spot,
                 direction: rng.gen_range(0..4) as f32 * 90.0,
-                panicked: false,
+                fleeing: None,
                 posted: false,
             });
             return;
+        }
+    }
+}
+
+/// Who comes round the corner while the player has six stars: the law and the
+/// West Gang up to their number, and townspeople.
+fn in_mayhem(
+    about: impl Iterator<Item = PedKind>,
+    wants_fighter: bool,
+    rng: &mut impl Rng,
+) -> PedKind {
+    let (mut law, mut gang, mut men) = (0, 0, 0);
+    for kind in about {
+        match kind {
+            PedKind::Law(_) => law += 1,
+            PedKind::Gang(_) => gang += 1,
+            PedKind::Man(_) => men += 1,
+            _ => {}
+        }
+    }
+    if wants_fighter && men == 0 {
+        return PedKind::Man(rng.gen_range(0..5));
+    }
+    match rng.gen_range(0..10) {
+        0..=4 if law < MOST_LAW => PedKind::Law(match rng.gen_range(0..4) {
+            0 => Crew::Cop,
+            1 => Crew::Fbi,
+            _ => Crew::Army,
+        }),
+        5..=6 if gang < MOST_GANG => PedKind::Gang(rng.gen_range(0..GANG_LOOKS)),
+        _ => PedKind::civilian(rng),
+    }
+}
+
+/// What six stars do to the people in town.
+#[derive(Resource, Default)]
+pub struct Rampage {
+    on: bool,
+    /// The one who fights back.
+    fighter: Option<Entity>,
+    /// The player has killed them, and nobody takes their place.
+    fallen: bool,
+}
+
+impl Rampage {
+    fn wants_fighter(&self) -> bool {
+        self.fighter.is_none() && !self.fallen
+    }
+}
+
+/// With six stars the West Gang is always after the player, the townspeople
+/// are in panic all the time, and a single one of them fights back.
+pub fn run_riot(
+    crime: Res<Crime>,
+    player: Res<PlayerState>,
+    mut rampage: ResMut<Rampage>,
+    mut notices: ResMut<Notices>,
+    mut provoked: MessageWriter<Provoked>,
+    mut peds: Query<(Entity, &mut Ped)>,
+) {
+    if !crime.rampage() {
+        if std::mem::take(&mut *rampage).on {
+            for (_, mut ped) in &mut peds {
+                ped.grudge &= ped.posted;
+            }
+        }
+        return;
+    }
+    if !rampage.on {
+        rampage.on = true;
+        notices.message("SIX STARS! THE WHOLE TOWN IS AFTER YOU".into());
+        notices.message("ONLY A VERY DARK PLACE AT NIGHT CAN HIDE YOU".into());
+    }
+    // Only whom the player killed is not replaced: some are left behind, and
+    // the army hits whoever stands in its way.
+    if let Some(fighter) = rampage.fighter {
+        match peds.get(fighter) {
+            Ok((_, ped)) if ped.alive() => {}
+            Ok((_, ped)) => (rampage.fighter, rampage.fallen) = (None, ped.by_player),
+            Err(_) => rampage.fighter = None,
+        }
+    }
+    if rampage.wants_fighter() {
+        let here = player.position();
+        let brave = peds
+            .iter_mut()
+            .filter(|(_, ped)| ped.alive() && matches!(ped.kind, PedKind::Man(_)))
+            .map(|(entity, ped)| (ped.position.distance(here), entity, ped))
+            .min_by(|one, other| one.0.total_cmp(&other.0));
+        if let Some((_, entity, mut ped)) = brave {
+            ped.grudge = true;
+            ped.health = FIGHTER_HEALTH;
+            ped.panic = 0;
+            ped.aimed_at = 0;
+            rampage.fighter = Some(entity);
+            provoked.write(Provoked { who: entity, occasion: Occasion::FightsBack });
+        }
+    }
+    let mut rng = rand::thread_rng();
+    for (entity, mut ped) in &mut peds {
+        if !ped.alive() || rampage.fighter == Some(entity) {
+            continue;
+        }
+        match ped.kind {
+            PedKind::Law(_) => {}
+            PedKind::Gang(_) => ped.grudge = true,
+            _ => {
+                if ped.panic < PANIC_STEPS / 4 {
+                    ped.panic += PANIC_STEPS;
+                }
+                if rng.gen_ratio(1, 150) {
+                    let occasion = Occasion::Gunfire { by_player: true };
+                    provoked.write(Provoked { who: entity, occasion });
+                }
+            }
         }
     }
 }
@@ -548,7 +713,7 @@ pub fn spawn_arrivals(
                 state: State::Alive,
                 mood: Mood::Walking,
                 mood_steps: 200,
-                panic: if new.panicked { 3 * PANIC_STEPS } else { 0 },
+                panic: if new.fleeing.is_some() { 3 * PANIC_STEPS } else { 0 },
                 flinch: 0,
                 trigger: 0.0,
                 burst: 0,
@@ -559,14 +724,16 @@ pub fn spawn_arrivals(
                 charred: false,
                 quiet: 0,
                 aimed_at: 0,
+                searching: false,
+                waypoint: Waypoint::default(),
                 nerve: rand::thread_rng().gen_range(NERVE_STEPS),
                 figure,
             },
             Stepped::new(at),
             at,
         ));
-        if new.panicked {
-            provoked.write(Provoked { who: root, occasion: Occasion::Robbed });
+        if let Some(occasion) = new.fleeing {
+            provoked.write(Provoked { who: root, occasion });
         }
         spawn_shadow(&mut commands, &mut library, root);
 
@@ -588,9 +755,13 @@ pub fn spawn_arrivals(
         let body = new.kind.body_texture();
         swap("pedhit", [0.1, 0.0, 1.2], &body, false);
         let offset = [0.1, 0.0, 1.2];
-        if let PedKind::Gang(_) = new.kind {
+        // One of the townsmen may fight back one day.
+        if let PedKind::Gang(_) | PedKind::Man(_) = new.kind {
             swap("pedbodytarg", offset, &body, true);
             swap("policebodytargun", offset, "s_tex_weapons_0", true);
+            if clock.snowing() && new.kind.is_festive() {
+                swap(SANTA_HAT.0, offset, SANTA_HAT.1, true);
+            }
         }
         match new.kind.crew() {
             Some(Crew::Cop) => {
@@ -750,7 +921,7 @@ pub fn fear_guns(
             }
             continue;
         }
-        if !ped.kind.is_festive() {
+        if !ped.kind.is_festive() || ped.grudge {
             // The police and the West Gang are used to it.
             continue;
         }
@@ -796,9 +967,9 @@ pub fn suffer(
         ped.by_player |= harm.by_player;
         ped.panic = PANIC_STEPS;
 
-        if matches!(ped.kind, PedKind::Gang(_)) {
+        if matches!(ped.kind, PedKind::Gang(_)) || ped.grudge {
             ped.panic = 0;
-            if harm.by_player {
+            if harm.by_player && matches!(ped.kind, PedKind::Gang(_)) {
                 attacked.push(ped.position);
             }
         }
@@ -976,8 +1147,9 @@ pub fn char_figures(
 pub fn live(
     mut commands: Commands,
     mut library: Library,
+    mut ways: Local<Ways>,
     collision: Res<CollisionWorld>,
-    crime: Res<Crime>,
+    (crime, escape): (Res<Crime>, Res<Escape>),
     player: Res<PlayerState>,
     mut effects: MessageWriter<Effect>,
     mut shots: MessageWriter<Shot>,
@@ -988,15 +1160,30 @@ pub fn live(
     let mut rng = rand::thread_rng();
     let driving = vehicles.iter().any(Vehicle::driven_by_player);
     let on_foot = (crime.alive() && !driving).then(|| player.position());
+    let cars: Vec<&Vehicle> = vehicles.iter().collect();
+    // Those who are thrown through the air or lie dead are in nobody's way.
+    let mut people: Vec<(Entity, Vec2)> = peds
+        .iter()
+        .filter(|(_, ped, _)| ped.can_be_hit())
+        .map(|(entity, ped, _)| (entity, ped.position))
+        .collect();
+    if crime.alive() && peds.iter().any(|(_, ped, _)| ped.alive() && ped.hostile(crime.wanted)) {
+        ways.renew(escape.trail(player.position()), &collision, &cars);
+    }
     for (entity, mut ped, mut stepped) in &mut peds {
         let ped = &mut *ped;
-        let gangster = matches!(ped.kind, PedKind::Gang(_));
+        let around = Around { world: &collision, cars: &cars, people: &people, me: entity };
+        // Those who are not of the law lose sight of the player, but for six stars.
+        let gangster = ped.kind.crew().is_none() && !crime.rampage();
         let distance = ped.position.distance(player.position());
         // The West Gang waits until its mission is over.
         if distance > VANISH_DISTANCE && !(ped.posted && ped.alive()) {
             commands.entity(entity).despawn();
             continue;
         }
+        // Whoever has lost the player looks for them where they were.
+        let lost = escape.lost() && !ped.posted && ped.hunts(&crime);
+        ped.searching &= lost;
         let mut tumble = 0.0;
         match ped.state {
             State::Alive => {
@@ -1008,16 +1195,29 @@ pub fn live(
                 let hunting = crime.alive()
                     && ped.hostile(crime.wanted)
                     && (!gangster || distance < GANG_SIGHT);
-                if hunting {
+                let speed = if crime.rampage() { MAYHEM_SPEED } else { HUNT_SPEED };
+                let trail = escape.trail(player.position());
+                if lost && !ped.searching {
+                    close_in(ped, trail, FOUND, speed, &around, &ways);
+                    if ped.position.distance(trail) <= FOUND {
+                        // From here in all directions, not all in one.
+                        ped.searching = true;
+                        ped.direction = rng.gen_range(0.0..360.0);
+                        ped.mood = Mood::Walking;
+                        ped.mood_steps = rng.gen_range(50..150);
+                    }
+                } else if lost {
+                    wander(ped, &player, &around, &mut rng);
+                } else if hunting {
                     hunt(
-                        ped, entity, &player, &collision, &vehicles, &mut shots, &mut rng,
+                        ped, speed, &player, &around, &ways, &mut shots, &mut rng,
                     );
                 } else if ped.posted {
                     ped.velocity = Vec2::ZERO;
                 } else {
-                    wander(ped, &player, &mut rng);
+                    wander(ped, &player, &around, &mut rng);
                 }
-                step_on_foot(ped, &collision, &vehicles, on_foot, hunting, &mut rng);
+                step_on_foot(ped, &around, on_foot, hunting, &mut rng);
                 if let Ok(mut pose) = poses.get_mut(ped.figure) {
                     let speed = ped.velocity.length();
                     if speed < 0.1 {
@@ -1079,7 +1279,7 @@ pub fn live(
                     direction_vector(ped.direction) * BURNING_SPEED
                 };
                 // Off walls and cars as off a wall in the original.
-                step_on_foot(ped, &collision, &vehicles, on_foot, false, &mut rng);
+                step_on_foot(ped, &around, on_foot, false, &mut rng);
                 if let Ok(mut pose) = poses.get_mut(ped.figure) {
                     if falling {
                         fall_dead(&mut pose, steps - BURN_STEPS);
@@ -1104,8 +1304,13 @@ pub fn live(
             State::Dead => continue,
         }
 
+        if let Some(entry) = people.iter_mut().find(|(who, _)| *who == entity) {
+            entry.1 = ped.position;
+        }
+
         let facing = if ped.alive()
             && ped.hostile(crime.wanted)
+            && !lost
             && (!gangster || distance < GANG_SIGHT)
         {
             vector_direction(player.position() - ped.position)
@@ -1151,7 +1356,7 @@ pub fn fall_dead(pose: &mut Pose, steps: u32) {
 fn leave_remains(ped: &Ped, effects: &mut MessageWriter<Effect>) {
     effects.write(Effect::Pool { at: ped.position });
     effects.write(Effect::Money { at: ped.position });
-    if let PedKind::Gang(_) = ped.kind {
+    if matches!(ped.kind, PedKind::Gang(_)) || ped.grudge {
         effects.write(Effect::Weapon {
             at: ped.position + Vec2::new(14.0, 10.0),
             kind: WeaponKind::Pistol,
@@ -1169,7 +1374,7 @@ fn leave_remains(ped: &Ped, effects: &mut MessageWriter<Effect>) {
     }
 }
 
-fn wander(ped: &mut Ped, player: &PlayerState, rng: &mut impl Rng) {
+fn wander(ped: &mut Ped, player: &PlayerState, around: &Around, rng: &mut impl Rng) {
     if ped.panic > 0 {
         ped.panic -= 1;
         // Away from the player, but not all in one line.
@@ -1177,6 +1382,7 @@ fn wander(ped: &mut Ped, player: &PlayerState, rng: &mut impl Rng) {
         if ped.panic % 40 == 39 {
             ped.direction = away + rng.gen_range(-50.0..50.0);
         }
+        look_ahead(ped, around, 32.0, 40.0);
         ped.velocity = direction_vector(ped.direction) * 4.0;
         return;
     }
@@ -1192,39 +1398,54 @@ fn wander(ped: &mut Ped, player: &PlayerState, rng: &mut impl Rng) {
             }
         }
     }
+    if ped.mood == Mood::Walking {
+        look_ahead(ped, around, 26.0, 12.0);
+    }
     ped.velocity = match ped.mood {
         Mood::Walking => direction_vector(ped.direction),
         Mood::Standing => Vec2::ZERO,
     };
 }
 
+/// Turn before there is a wall, a car or somebody else, at most `turn` in one
+/// step.
+fn look_ahead(ped: &mut Ped, around: &Around, distance: f32, turn: f32) {
+    let here = ped.position;
+    let blocked = |spot: Vec2| around.blocked(here, spot);
+    let free = free_heading(blocked, here, ped.direction, distance);
+    ped.direction += turn_between(ped.direction, free).clamp(-turn, turn);
+}
+
+/// Run to a place, around whatever is in between, and stop close to it, with
+/// nothing in between.
+fn close_in(ped: &mut Ped, goal: Vec2, close: f32, speed: f32, around: &Around, ways: &Ways) {
+    let here = ped.position;
+    let way = ped.waypoint.follow(ways, around.world, here, goal);
+    let there = here.distance(goal) <= close && (way.is_none() || around.world.sees(here, goal));
+    if there {
+        ped.direction = vector_direction(goal - here);
+        ped.velocity = Vec2::ZERO;
+    } else {
+        ped.direction = around.heading(here, way.unwrap_or(goal), speed, way.is_some());
+        ped.velocity = direction_vector(ped.direction) * speed;
+    }
+}
+
 /// Officers and gangsters close in on the player and open fire.
+#[allow(clippy::too_many_arguments)]
 fn hunt(
     ped: &mut Ped,
-    entity: Entity,
+    speed: f32,
     player: &PlayerState,
-    world: &CollisionWorld,
-    vehicles: &Query<&Vehicle>,
+    around: &Around,
+    ways: &Ways,
     shots: &mut MessageWriter<Shot>,
     rng: &mut impl Rng,
 ) {
     let to_player = player.position() - ped.position;
     let distance = to_player.length();
     let heading = vector_direction(to_player);
-    if distance > 90.0 {
-        let here = ped.position;
-        let blocked = |spot: Vec2| {
-            blocked_at(world, spot.x, spot.y, WIDTH + 1.0)
-                || vehicles.iter().any(|vehicle| {
-                    vehicle.covers(spot, WIDTH + 1.0) && !vehicle.covers(here, WIDTH + 1.0)
-                })
-        };
-        ped.direction = free_heading(blocked, here, heading, 14.0);
-        ped.velocity = direction_vector(ped.direction) * 2.0;
-    } else {
-        ped.direction = heading;
-        ped.velocity = Vec2::ZERO;
-    }
+    close_in(ped, player.position(), 90.0, speed, around, ways);
 
     let crew = ped.kind.crew();
     let (patience, gain) = match crew {
@@ -1236,7 +1457,7 @@ fn hunt(
     if ped.trigger <= patience || distance > 200.0 {
         return;
     }
-    if !world.sees(ped.position, player.position()) {
+    if !around.world.sees(ped.position, player.position()) {
         return;
     }
     let muzzle = ped.position + direction_vector(heading) * 17.0;
@@ -1246,7 +1467,7 @@ fn hunt(
         let side = direction_vector(heading + 90.0) * rng.gen_range(-16.0..16.0);
         target += side.extend(0.0);
     }
-    shots.write(Shot::by_enemy(entity, crew, muzzle, target));
+    shots.write(Shot::by_enemy(around.me, crew, muzzle, target));
     ped.burst += 1;
     if crew == Some(Crew::Army) && ped.burst < 3 {
         // Two more at once.
@@ -1283,30 +1504,43 @@ pub fn free_heading(
 
 fn step_on_foot(
     ped: &mut Ped,
-    world: &CollisionWorld,
-    vehicles: &Query<&Vehicle>,
+    around: &Around,
     player: Option<Vec2>,
     hunting: bool,
     rng: &mut impl Rng,
 ) {
+    let world = around.world;
+    let here = ped.position;
+    if blocked_at(world, here.x, here.y, WIDTH) {
+        // Never stay inside a wall, and never walk on through it.
+        if let Some(out) = around.out_of_wall(here) {
+            ped.velocity = (out - here).clamp_length_max(4.0);
+            ped.position += ped.velocity;
+        }
+        return;
+    }
+    if !ped.posted {
+        let aside = here + around.apart(here);
+        if aside != here && !blocked_at(world, aside.x, aside.y, WIDTH) {
+            ped.position = aside;
+        }
+    }
     if ped.velocity == Vec2::ZERO {
         return;
     }
     let next = ped.position + ped.velocity;
     let in_the_way = blocked_at(world, next.x, next.y, WIDTH)
-        || vehicles.iter().any(|vehicle| {
+        || around.cars.iter().any(|vehicle| {
             // Moving vehicles do not stop for anybody; see `run_over`.
             vehicle.motion.speed() <= 2.0
                 && vehicle.covers(next, WIDTH)
                 && !vehicle.covers(ped.position, WIDTH)
         })
+        || around.somebody(ped.position, next)
         || player.is_some_and(|at| {
             at.distance(next) < BODIES && at.distance(next) < at.distance(ped.position)
         });
     if !in_the_way {
-        ped.position = next;
-    } else if blocked_at(world, ped.position.x, ped.position.y, WIDTH) {
-        // Never stay inside a wall.
         ped.position = next;
     } else if hunting {
         ped.velocity = Vec2::ZERO;
@@ -1348,6 +1582,7 @@ pub fn hear_shots(
                         attacked.push(ped.position);
                     }
                 }
+                None if ped.grudge => {}
                 None => {
                     ped.panic = ped.panic.max(PANIC_STEPS);
                     let occasion = Occasion::Gunfire { by_player: shot.by_player() };
@@ -1460,6 +1695,8 @@ mod tests {
             charred: false,
             quiet: 0,
             aimed_at: 0,
+            searching: false,
+            waypoint: Waypoint::default(),
             nerve: *NERVE_STEPS.start(),
             figure: Entity::PLACEHOLDER,
         }
@@ -1497,6 +1734,78 @@ mod tests {
             assert!(matches!(of(PedKind::Woman(1)), WomanScream1 | WomanScream2 | WomanScream3));
             assert!(matches!(of(PedKind::FatWoman(1)), WomanScream1 | WomanScream2 | WomanScream3));
             assert!(matches!(of(PedKind::Man(1)), Scream1 | Scream2 | Scream3 | Scream4));
+        }
+    }
+
+    #[test]
+    fn six_stars_turn_the_town_against_the_player() {
+        let mut app = App::new();
+        app.add_message::<Provoked>()
+            .init_resource::<Crime>()
+            .init_resource::<PlayerState>()
+            .init_resource::<Rampage>()
+            .init_resource::<Notices>()
+            .add_systems(Update, run_riot);
+        let mut add = |kind, x| app.world_mut().spawn(Ped::for_tests(kind, Vec2::new(x, 0.0))).id();
+        let men = [100.0, 200.0, 300.0].map(|x| add(PedKind::Man(1), x));
+        let woman = add(PedKind::Woman(1), 50.0);
+        let gang = add(PedKind::Gang(0), 900.0);
+        let ped = |app: &App, who: Entity| {
+            let ped = app.world().get::<Ped>(who).unwrap();
+            (ped.grudge, ped.panic > 0)
+        };
+        let fighters = |app: &App| men.into_iter().filter(|who| ped(app, *who).0).collect::<Vec<_>>();
+
+        app.world_mut().resource_mut::<Crime>().set_wanted(5);
+        app.update();
+        assert!(fighters(&app).is_empty() && ped(&app, woman) == (false, false));
+
+        app.world_mut().resource_mut::<Crime>().set_wanted(6);
+        for _ in 0..200 {
+            app.update();
+            let brave = fighters(&app);
+            assert_eq!(brave.len(), 1, "one, and only one");
+            assert_eq!(ped(&app, brave[0]), (true, false));
+            assert!(men.iter().all(|who| *who == brave[0] || ped(&app, *who) == (false, true)));
+            assert_eq!((ped(&app, woman), ped(&app, gang).0), ((false, true), true));
+        }
+
+        // The army hits him: another one takes his place.
+        let first = fighters(&app)[0];
+        app.world_mut().get_mut::<Ped>(first).unwrap().state = State::Dead;
+        app.world_mut().get_mut::<Ped>(first).unwrap().grudge = false;
+        app.update();
+        let second = fighters(&app);
+        assert!(second.len() == 1 && second[0] != first);
+        // The player kills that one: he was the last.
+        let mut dead = app.world_mut().get_mut::<Ped>(second[0]).unwrap();
+        (dead.state, dead.by_player, dead.grudge) = (State::Dead, true, false);
+        for _ in 0..50 {
+            app.update();
+            assert!(fighters(&app).is_empty());
+        }
+
+        // It is over, and the next time begins anew.
+        app.world_mut().resource_mut::<Crime>().set_wanted(0);
+        app.update();
+        assert!(!ped(&app, gang).0);
+        app.world_mut().resource_mut::<Crime>().set_wanted(6);
+        app.update();
+        assert_eq!(fighters(&app).len(), 1);
+    }
+
+    #[test]
+    fn a_town_in_mayhem_keeps_people_to_scare() {
+        let mut rng = rand::thread_rng();
+        for _ in 0..200 {
+            let mut about = Vec::new();
+            while about.len() < MOST_IN_MAYHEM {
+                about.push(in_mayhem(about.iter().copied(), true, &mut rng));
+            }
+            let count = |is: fn(&PedKind) -> bool| about.iter().filter(|kind| is(kind)).count();
+            assert!(count(|kind| kind.crew().is_some()) <= MOST_LAW);
+            assert!(count(|kind| matches!(kind, PedKind::Gang(_))) <= MOST_GANG);
+            assert!(count(|kind| matches!(kind, PedKind::Man(_))) >= 1);
         }
     }
 
@@ -1602,6 +1911,70 @@ mod tests {
         }
         // Straight-line chasing may hang behind a wide wall, but never in it.
         assert!(!world.blocked(at.x, at.y));
+    }
+
+    fn stroll(world: &CollisionWorld, count: usize, panic: bool, from: Vec2) -> (usize, usize) {
+        let mut rng = rand::thread_rng();
+        let mut app = App::new();
+        let player = PlayerState::default();
+        let mut peds: Vec<(Entity, Ped)> = Vec::new();
+        while peds.len() < count {
+            let at = from + Vec2::new(rng.gen_range(-300.0..300.0), rng.gen_range(-300.0..300.0));
+            let apart = peds.iter().all(|(_, ped)| ped.position.distance(at) > BODIES);
+            if apart && !blocked_at(world, at.x, at.y, WIDTH) {
+                peds.push((app.world_mut().spawn_empty().id(), gangster(at, false)));
+            }
+        }
+        let (mut stuck, mut steps) = (0, 0);
+        for step in 0..600 {
+            for index in 0..peds.len() {
+                let people: Vec<_> = peds.iter().map(|(who, ped)| (*who, ped.position)).collect();
+                let (me, ped) = &mut peds[index];
+                let around = Around { world, cars: &[], people: &people, me: *me };
+                ped.panic = if panic { 700 - step } else { 0 };
+                wander(ped, &player, &around, &mut rng);
+                let walks = ped.velocity != Vec2::ZERO;
+                step_on_foot(ped, &around, None, false, &mut rng);
+                steps += walks as usize;
+                stuck += (walks && ped.velocity == Vec2::ZERO) as usize;
+                assert!(!blocked_at(world, ped.position.x, ped.position.y, WIDTH));
+                let nearest = people.iter().filter(|(who, _)| who != me);
+                let nearest = nearest.map(|(_, at)| at.distance(ped.position));
+                assert!(nearest.fold(f32::MAX, f32::min) > BODIES - 0.2);
+            }
+        }
+        (stuck, steps)
+    }
+
+    #[test]
+    fn strollers_turn_before_walls_and_each_other() {
+        let world = crate::world::town_collision();
+        for from in [Vec2::new(5760.0, 1456.0), Vec2::new(4650.0, 5900.0), Vec2::new(5930.0, 3760.0)] {
+            for panic in [false, true] {
+                let (stuck, steps) = stroll(&world, 12, panic, from);
+                assert!(steps > 1000 && stuck * 50 < steps, "{from} {panic}: {stuck} of {steps}");
+            }
+        }
+    }
+
+    #[test]
+    fn who_is_in_a_wall_comes_out_the_short_way() {
+        let world = crate::world::town_collision();
+        let mut rng = rand::thread_rng();
+        // From open ground into the first wall.
+        let mut at = Vec2::new(5760.0, 1456.0);
+        while !blocked_at(&world, at.x, at.y, WIDTH) {
+            at.x += 1.0;
+        }
+        let mut ped = gangster(at + Vec2::X * 6.0, false);
+        ped.velocity = Vec2::X * 4.0;
+        let around = Around { world: &world, cars: &[], people: &[], me: Entity::PLACEHOLDER };
+        for _ in 0..10 {
+            step_on_foot(&mut ped, &around, None, true, &mut rng);
+            ped.velocity = Vec2::ZERO;
+        }
+        assert!(!blocked_at(&world, ped.position.x, ped.position.y, WIDTH));
+        assert!(ped.position.distance(at) < 25.0);
     }
 
     #[test]

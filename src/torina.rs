@@ -623,7 +623,7 @@ pub fn open_city(
     menu: Res<MainMenu>,
     clock: Res<Clock>,
     mut world: ResMut<CollisionWorld>,
-    mut tiles: ResMut<Tiles>,
+    (mut tiles, mut makers): (ResMut<Tiles>, ResMut<StarMakers>),
     waves: Option<Res<crate::water::Sea>>,
     mut player: ResMut<PlayerState>,
     mut camera: ResMut<CameraRig>,
@@ -662,7 +662,7 @@ pub fn open_city(
     for (goody, at) in &town.pickups {
         pickups::spawn(&mut commands, &mut library, *goody, *at, None);
     }
-    commands.insert_resource(StarMakers::new(town.star_makers.clone()));
+    makers.add(&town.star_makers);
     let buildings = crate::buildings::open(&mut commands, &mut library, &mut tiles, &mut world, &town.doors);
     commands.insert_resource(buildings);
     world.torina = Some(town.plan);

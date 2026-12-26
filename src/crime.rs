@@ -11,14 +11,19 @@ use crate::vehicles::{Bodywork, DrivingState, Vehicle};
 use crate::world::room_objects;
 
 pub const FULL_HEALTH: f32 = 100.0;
+/// With this many stars the whole town is at war with the player, until they
+/// are dead or have hidden in the dark, see `escape.rs`.
+pub const MAYHEM: u8 = 6;
 /// `global.copnerves` needed for each star, and what it must fall below to
 /// lose that star again.
-const STARS: [(f32, f32); 5] = [
+const STARS: [(f32, f32); MAYHEM as usize] = [
     (50.0, 1.0),
     (100.0, 60.0),
     (170.0, 100.0),
     (250.0, 160.0),
     (360.0, 220.0),
+    // Not in the original. These stars do not go; see `Crime::rampage`.
+    (470.0, 470.0),
 ];
 const MOST_NERVES: f32 = 500.0;
 const START_MONEY: u32 = 300;
@@ -58,6 +63,12 @@ impl Crime {
         self.health > 0.0
     }
 
+    /// Six stars: the law and the West Gang never let go, and nothing but the
+    /// player's death or a dark night (`escape.rs`) ends it.
+    pub fn rampage(&self) -> bool {
+        self.wanted >= MAYHEM && self.alive()
+    }
+
     pub fn hurt(&mut self, damage: f32) {
         if self.alive() && !self.god {
             let caught = damage.min(self.armor);
@@ -65,6 +76,11 @@ impl Crime {
             self.health = (self.health - (damage - caught)).max(0.0);
             self.pain = 1.0;
         }
+    }
+
+    /// How upset the police are.
+    pub fn nerves(&self) -> f32 {
+        self.nerves
     }
 
     pub fn upset(&mut self, nerves: f32) {
@@ -131,9 +147,9 @@ impl Crime {
 
     /// One star less, with the police calmed down to the middle of the stars
     /// that are left, so that they neither come back nor go at once.
-    /// `false` if the player was not wanted.
+    /// `false` if the player was not wanted, or far too much for that.
     pub fn lose_star(&mut self) -> bool {
-        if self.wanted == 0 {
+        if self.wanted == 0 || self.wanted >= MAYHEM {
             return false;
         }
         self.wanted -= 1;
@@ -143,6 +159,13 @@ impl Crime {
             _ => (STARS[stars - 1].1 + STARS[stars].0) / 2.0,
         };
         true
+    }
+
+    /// A clean record, for whom the police would still forgive.
+    pub fn pardon(&mut self) {
+        if self.wanted < MAYHEM {
+            self.forget();
+        }
     }
 
     pub fn forget(&mut self) {
@@ -156,7 +179,7 @@ impl Crime {
         let stars = self.wanted as usize;
         if stars < STARS.len() && self.nerves > STARS[stars].0 {
             self.wanted += 1;
-        } else if stars > 0 && self.nerves < STARS[stars - 1].1 {
+        } else if (1..STARS.len()).contains(&stars) && self.nerves < STARS[stars - 1].1 {
             self.wanted -= 1;
         }
     }
@@ -213,7 +236,7 @@ pub fn visit_paint_shop(
     if crime.wanted > 2 {
         achieved.write(Achievement::ThreeForMyKind);
     }
-    crime.forget();
+    crime.pardon();
     vehicle.health = FULL_HEALTH;
     audio.play(Sfx::Money);
     let paint = rand::thread_rng().gen_range(0..vehicle.spec.paints());
@@ -252,9 +275,9 @@ mod tests {
     #[test]
     fn wanted_levels_can_be_set() {
         let mut crime = Crime::default();
-        for stars in [3, 5, 1, 0, 4, 9] {
+        for stars in [3, 5, 1, 6, 0, 4, 9] {
             crime.set_wanted(stars);
-            let wanted = stars.min(5);
+            let wanted = stars.min(6);
             assert_eq!(crime.wanted, wanted);
             // And it stays so.
             for _ in 0..30 {
@@ -269,10 +292,7 @@ mod tests {
     fn a_star_that_is_taken_away_stays_away() {
         for wanted in 1..=5u8 {
             let mut crime = Crime::default();
-            crime.upset(MOST_NERVES);
-            for _ in 0..10 {
-                crime.step();
-            }
+            crime.set_wanted(5);
             while crime.wanted > wanted {
                 crime.lose_star();
             }
@@ -297,11 +317,11 @@ mod tests {
         crime.upset(10.0);
         crime.step();
         assert_eq!(crime.wanted, 1);
-        crime.upset(1000.0);
+        crime.upset(400.0);
         for _ in 0..10 {
             crime.step();
         }
-        assert_eq!((crime.wanted, crime.nerves > 499.0), (5, true));
+        assert_eq!((crime.wanted, crime.nerves > 459.0), (5, true));
         crime.nerves = 30.0;
         for _ in 0..10 {
             crime.step();
@@ -309,6 +329,35 @@ mod tests {
         assert_eq!(crime.wanted, 1, "the last star goes only when all is calm");
         crime.nerves = 0.5;
         crime.step();
+        assert_eq!(crime.wanted, 0);
+    }
+
+    #[test]
+    fn six_stars_do_not_wear_off() {
+        let mut crime = Crime::default();
+        crime.set_wanted(5);
+        let mut victims = 0;
+        while crime.wanted < MAYHEM {
+            crime.upset(10.0);
+            crime.step();
+            victims += 1;
+            assert!(victims < 20);
+        }
+        assert!(crime.rampage());
+        crime.nerves = 0.0;
+        for _ in 0..1000 {
+            crime.step();
+        }
+        assert!(!crime.lose_star(), "stars from the street are no help");
+        crime.pardon();
+        assert_eq!(crime.wanted, MAYHEM);
+        crime.hurt(500.0);
+        assert!(!crime.rampage());
+        crime.bury();
+        crime.step();
+        assert_eq!(crime.wanted, 0);
+        crime.set_wanted(5);
+        crime.pardon();
         assert_eq!(crime.wanted, 0);
     }
 

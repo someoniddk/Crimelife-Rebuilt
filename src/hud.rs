@@ -40,7 +40,7 @@ const TORINA_PICTURE: Vec2 = Vec2::new(924.0, 774.0);
 const TORINA_MAP_CORNER: Vec2 = Vec2::new(60.0, 60.0);
 const TORINA_MAP: &str = "torina_minimap";
 const MAP_DOTS: usize = 12;
-const STARS: u8 = 5;
+const STARS: u8 = crate::crime::MAYHEM;
 const BEACON_DOTS: usize = 24;
 /// Steps that "MISSION COMPLETE!" and an achievement stay on screen.
 const PASSED_STEPS: u32 = 100;
@@ -234,11 +234,11 @@ pub fn setup_hud(mut commands: Commands, assets: Res<AssetServer>) {
         ..at(edge + 72.0, 16.0, 0.0, 18.0)
     }));
     for star in 0..STARS {
-        let right = edge + star as f32 * 22.0;
+        let right = edge + star as f32 * 18.5;
         commands.spawn((
             HudPart::Star(star),
             ImageNode::new(pictures.unlit.clone()),
-            at(right, 58.0, 20.0, 20.0),
+            at(right, 59.0, 18.0, 18.0),
         ));
     }
 
@@ -562,8 +562,9 @@ fn on_picture(position: Vec2) -> Vec2 {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn update_hud(
-    (crime, shop, intro, settings): (
+    (crime, escape, shop, intro, settings): (
         Res<Crime>,
+        Res<crate::escape::Escape>,
         Res<PaintShop>,
         Res<Intro>,
         Res<Settings>,
@@ -623,7 +624,7 @@ pub(crate) fn update_hud(
         };
         match part {
             HudPart::Star(number) => {
-                let lit = *number < crime.wanted;
+                let lit = *number < crime.wanted && !escape.blinks();
                 show(image, if lit { &pictures.lit } else { &pictures.unlit });
             }
             HudPart::Money => say(format!("${}", crime.money)),

@@ -315,7 +315,7 @@ pub fn use_trainer(
             }
             (Line::Wanted, 0) => None,
             (Line::Wanted, _) => {
-                let wanted = (crime.wanted as i32 + way).clamp(0, 5) as u8;
+                let wanted = (crime.wanted as i32 + way).clamp(0, crate::crime::MAYHEM as i32) as u8;
                 crime.set_wanted(wanted);
                 None
             }

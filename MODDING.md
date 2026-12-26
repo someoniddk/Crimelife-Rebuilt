@@ -159,7 +159,7 @@ F-keys or the number pad for your own.
 | `set_money(n)`, `give_money(n)`  | sets or adds to it (`give_money(-50)` takes); never below 0 |
 | `health()`, `set_health(n)`      | 0 to 100; while alive it stays at least 1     |
 | `armor()`, `set_armor(n)`        | 0 to 100                                      |
-| `wanted()`, `set_wanted(n)`      | police stars, 0 to 5                          |
+| `wanted()`, `set_wanted(n)`      | police stars, 0 to 6                          |
 | `god()`, `set_god(true/false)`   | can't be hurt                                 |
 | `give_all_weapons()`             | every weapon, with ammo                       |
 

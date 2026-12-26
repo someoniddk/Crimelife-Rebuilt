@@ -95,7 +95,7 @@ pub fn crushes(tank: &Vehicle, other: &Vehicle, wanted: u8) -> bool {
 /// The crews of the army's tanks aim and fire.
 pub fn fire_at_player(
     collision: Res<CollisionWorld>,
-    crime: Res<Crime>,
+    (crime, escape): (Res<Crime>, Res<crate::escape::Escape>),
     player: Res<PlayerState>,
     mut shots: MessageWriter<Shot>,
     mut vehicles: Query<(Entity, &mut Vehicle)>,
@@ -119,6 +119,7 @@ pub fn fire_at_player(
         let hostile = matches!(tank.driver, Driver::Autopilot(_))
             && chasing(tank.spec, &crime)
             && crime.wanted >= WAR
+            && !escape.lost()
             && (BLIND..GUN_RANGE).contains(&distance)
             && collision.sees(from, here);
         let target = hostile.then(|| {

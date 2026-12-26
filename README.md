@@ -83,9 +83,9 @@ house, and the whole town of Crimelife 2 is there to explore.
   car with its light bar, school bus, bus, forklift and the chopper, which
   people ride as they do Crimelife 3's bikes. The boats and the helicopter of
   Crimelife 2 are not in the game
-- **Crimelife 2's pick-ups** in Torina City: three health packs, which heal you
-  if you are hurt, and stars, which take one star of your wanted level away. Two
-  places put a new star out again and again; you can take them in a car too
+- **Crimelife 2's pick-ups** in both towns: health packs, which heal you if you
+  are hurt, and stars, which take one star of your wanted level away. In each
+  town two places put a new star out again and again; you can take them in a car too
 - **The sea of Seaside City**, as in Crimelife 3: walk into it and you swim
   (`Shift` swims faster, guns stay put away). The jet ski floats off the west
   beach; swim or walk up to it and press `E`. A car or bike driven into the
@@ -138,10 +138,23 @@ house, and the whole town of Crimelife 2 is there to explore.
 - Settings for controls, graphics and sound
 - A car radio you can tune, with your own music if you like
 - Tanks crush cars, and the army's tanks shoot at you at five stars
+- **Six stars**: keep killing at five, and the whole town is at war with you. The
+  police, the army and the West Gang never stop hunting you, people panic, drivers
+  race off and leave their cars when they see a tank, and one brave man fights
+  back. No star, paint job, mission or new outfit helps. The only way out alive
+  is to get out of your car and hide in a very dark place at night (about nine
+  to three), far from streets and lamps, for 20 seconds. If they come too close
+  they find you again, and a shot brings them back
+- **Getting away** with one to five stars: stay out of sight, and every ten
+  seconds one star goes (the first takes 15 seconds more after a crime); the
+  stars blink while they have lost you. Or change your outfit at home, which
+  clears them all, if no cop sees you go in or recognizes you as you come out
 - Light poles in both towns and phone booths that can be knocked over, as in the originals
 - A main menu theme, "Livin' the Crime Life"
 - Passers-by who talk, complain when you bump into them and shout when guns go off
 - Aim a gun at somebody for a few seconds, and they panic and run
+- People do not walk through each other, turn before they reach a wall, and the
+  police and gangs find their way around buildings, fences and parked cars
 - New ambience and shop voices, and a small park across from your house
 
 ## Running it
@@ -304,7 +317,7 @@ choose a row, left and right change its value, `Enter` does it.
 | STOP THE CLOCK | The time stands still |
 | MONEY | Adds $1,000 or $10,000 |
 | HEALTH AND ARMOR | Both full |
-| WANTED LEVEL | From no stars to five |
+| WANTED LEVEL | From no stars to six |
 | ALL WEAPONS | Every weapon, with plenty of ammo |
 | GOD MODE | Nothing hurts you |
 | TELEPORT | Home, the hospital or the helicopter of your town; on foot and outdoors |

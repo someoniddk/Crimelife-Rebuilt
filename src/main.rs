@@ -18,6 +18,7 @@ mod crime;
 mod torina;
 mod dialog;
 mod effects;
+mod escape;
 mod chatter;
 mod cinema;
 mod film;
@@ -36,6 +37,7 @@ mod mixer;
 mod modelfmt;
 mod npcs;
 mod pad;
+mod paths;
 mod physics;
 mod pickups;
 mod player;
@@ -127,11 +129,13 @@ fn main() {
         .init_resource::<steps::Presses>()
         .init_resource::<crime::Crime>()
         .init_resource::<crime::PaintShop>()
+        .init_resource::<escape::Escape>()
         .add_message::<effects::Effect>()
         .add_message::<npcs::Harm>()
         .add_message::<npcs::NewPed>()
         .add_message::<chatter::Provoked>()
         .init_resource::<chatter::Chatter>()
+        .init_resource::<npcs::Rampage>()
         .add_message::<weapons::Shot>()
         .add_message::<street::Struck>()
         .add_message::<thrown::Throw>()
@@ -177,6 +181,7 @@ fn main() {
                     vehicles::setup_vehicles,
                     npcs::setup_people,
                     weapons::setup_weapons,
+                    pickups::setup_seaside,
                     effects::setup_effects,
                     flames::setup_flames,
                     balls::setup_balls,
@@ -290,6 +295,7 @@ fn main() {
                     npcs::suffer,
                     npcs::fear_guns,
                     npcs::see_lights_break,
+                    npcs::run_riot,
                     chatter::speak,
                     npcs::live,
                     npcs::char_figures,
@@ -314,6 +320,7 @@ fn main() {
                     // Also indoors, so that it dies away behind a door.
                     flames::roar,
                     actors::act,
+                    escape::watch,
                     crime::keep_score,
                     clock::tick,
                     achievements::award,

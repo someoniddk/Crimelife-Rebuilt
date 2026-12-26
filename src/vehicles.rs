@@ -2210,11 +2210,11 @@ mod tests {
         let (army, empty) = (drive(&TANK, auto), drive(&TANK, Driver::Nobody));
         let car = drive(&MUSTANG, auto);
         let police = drive(&POLICE_CAR, auto);
-        for wanted in 0..=5 {
+        for wanted in 0..=6 {
             assert!(crushes(&mine, &car, wanted) && crushes(&mine, &police, wanted));
             assert!(!crushes(&mine, &army, wanted) && !crushes(&army, &mine, wanted));
             assert!(!crushes(&empty, &car, wanted) && !crushes(&car, &police, wanted));
-            assert_eq!(crushes(&army, &car, wanted), wanted == 5);
+            assert_eq!(crushes(&army, &car, wanted), wanted >= 5);
             assert!(!crushes(&army, &police, wanted));
             assert!(!crushes(&army, &drive(&MUSTANG, Driver::Player), wanted));
             assert!(!crushes(&army, &Vehicle { locked: true, ..drive(&GOLF, auto) }, wanted));

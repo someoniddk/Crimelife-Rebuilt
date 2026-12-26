@@ -1,4 +1,4 @@
-//! The health packs and the stars of Crimelife 2 in Torina City.
+//! The health packs and the stars of Crimelife 2, in both towns.
 //!
 //! `healthpak` heals the player and `want_star` takes a star of the wanted
 //! level away, on foot or in a car (Crimelife 2's cars are the player too).
@@ -6,6 +6,8 @@
 //! hurt, and a star, as in the original, only by somebody who is wanted.
 //! Neither comes back, but `cre_star` puts a new star where it stands every
 //! 3000 steps while there is none.
+//!
+//! Crimelife 3 has neither; their places in Seaside City are new.
 
 use bevy::prelude::*;
 
@@ -84,6 +86,20 @@ impl Goody {
     }
 }
 
+/// Seaside City: by the hospital, in the park, by the basketball courts, on
+/// the south beach, and out in the east by the rocket launcher.
+const SEASIDE_HEALTH: [Vec2; 5] = [
+    Vec2::new(8080.0, 4760.0),
+    Vec2::new(4650.0, 5900.0),
+    Vec2::new(5930.0, 3760.0),
+    Vec2::new(4600.0, 9200.0),
+    Vec2::new(8300.0, 6912.0),
+];
+/// By the crane, and where new ones come: behind the gas station and at the
+/// train yard.
+const SEASIDE_STAR: Vec2 = Vec2::new(4000.0, 4800.0);
+const SEASIDE_MAKERS: [Vec2; 2] = [Vec2::new(5300.0, 3200.0), Vec2::new(1300.0, 1200.0)];
+
 #[derive(Component)]
 pub struct Pickup {
     goody: Goody,
@@ -100,9 +116,15 @@ pub struct StarMakers {
 }
 
 impl StarMakers {
-    pub fn new(spots: Vec<Vec2>) -> Self {
+    #[cfg(test)]
+    fn new(spots: Vec<Vec2>) -> Self {
         let countdown = vec![FIRST_STAR; spots.len()];
         Self { spots, countdown }
+    }
+
+    pub fn add(&mut self, spots: &[Vec2]) {
+        self.spots.extend(spots);
+        self.countdown.resize(self.spots.len(), FIRST_STAR);
     }
 
     /// Counts down; the makers whose time has come.
@@ -134,6 +156,18 @@ pub fn spawn(
             MeshMaterial3d(library.solid(goody.texture())),
             Transform::default(),
         ));
+}
+
+pub fn setup_seaside(
+    mut commands: Commands,
+    mut library: Library,
+    mut makers: ResMut<StarMakers>,
+) {
+    for at in SEASIDE_HEALTH {
+        spawn(&mut commands, &mut library, Goody::Health, at, None);
+    }
+    spawn(&mut commands, &mut library, Goody::Star, SEASIDE_STAR, None);
+    makers.add(&SEASIDE_MAKERS);
 }
 
 /// Turn, are taken, and come again.
@@ -189,6 +223,44 @@ mod tests {
         crime.police_killed();
         assert!(Goody::Star.take(&mut crime));
         assert_eq!(crime.wanted, 1);
+    }
+
+    /// Everything in Seaside City stands in the open, beside the streets, and
+    /// can be walked to from the player's home.
+    #[test]
+    fn seaside_can_be_walked_to_its_health_packs_and_stars() {
+        use std::collections::{HashSet, VecDeque};
+        let world = crate::world::town_collision();
+        let free = |at: Vec2| !crate::player::blocked_at(&world, at.x, at.y, 8.0);
+        const GRID: f32 = 24.0;
+        let cell = |at: Vec2| ((at.x / GRID).round() as i32, (at.y / GRID).round() as i32);
+        let middle = |(x, y): (i32, i32)| Vec2::new(x as f32, y as f32) * GRID;
+        // In front of the player's home.
+        let start = cell(Vec2::new(3881.0, 6352.0));
+        let mut reached = HashSet::from([start]);
+        let mut next = VecDeque::from([start]);
+        while let Some((x, y)) = next.pop_front() {
+            for to in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                let inside = (0..460).contains(&to.0) && (0..460).contains(&to.1);
+                if inside && !reached.contains(&to) && free(middle(to)) {
+                    reached.insert(to);
+                    next.push_back(to);
+                }
+            }
+        }
+        let spots = SEASIDE_HEALTH.into_iter().chain([SEASIDE_STAR]).chain(SEASIDE_MAKERS);
+        let bad: Vec<String> = spots
+            .filter_map(|at| {
+                let open = (0..8).all(|turn| {
+                    let way = crate::physics::direction_vector(turn as f32 * 45.0);
+                    free(at + way * 20.0)
+                });
+                let road = crate::roads::distance_to_street(at);
+                let walk = reached.contains(&cell(at));
+                (!open || !walk || road < 45.0).then(|| format!("{at}: open {open} walk {walk} road {road}"))
+            })
+            .collect();
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::cities::City;
 use crate::clock::Clock;
@@ -43,6 +43,72 @@ pub struct CollisionWorld {
     pub posts: Vec<Post>,
     /// What is solid in Torina City, once one is there.
     pub torina: Option<TorinaPlan>,
+    /// What lies where of the pieces above, made when first needed.
+    index: OnceLock<PieceIndex>,
+}
+
+/// Which map pieces reach into each square of Seaside City, so that nobody has
+/// to ask all of them.
+struct PieceIndex {
+    low: Vec2,
+    width: usize,
+    squares: Vec<Square>,
+}
+
+#[derive(Default, Clone)]
+struct Square {
+    chunks: Vec<u16>,
+    shores: Vec<u16>,
+    buildings: Vec<u16>,
+}
+
+const SQUARE: f32 = 144.0;
+
+impl PieceIndex {
+    fn new(world: &CollisionWorld) -> Self {
+        let half = Vec2::splat(COLLISION_TILE_HALF);
+        let around = |chunk: &CollisionChunk| {
+            let middle = Vec2::new(chunk.x, chunk.y);
+            (middle - half, middle + half)
+        };
+        let chunks: Vec<_> = world.chunks.iter().map(around).collect();
+        let shores: Vec<_> = world.shores.iter().map(around).collect();
+        let buildings: Vec<_> =
+            world.buildings.iter().map(|house| (house.corner, house.corner + house.size)).collect();
+        let all = || chunks.iter().chain(&shores).chain(&buildings);
+        let low = all().fold(Vec2::INFINITY, |low, area| low.min(area.0)) - 1.0;
+        let high = all().fold(Vec2::NEG_INFINITY, |high, area| high.max(area.1)) + 1.0;
+        if !(low.is_finite() && high.is_finite()) {
+            return Self { low: Vec2::ZERO, width: 0, squares: Vec::new() };
+        }
+        let size = ((high - low) / SQUARE).ceil().as_uvec2();
+        let width = size.x as usize;
+        let mut squares = vec![Square::default(); width * size.y as usize];
+        let mut enter = |areas: &[(Vec2, Vec2)], list: fn(&mut Square) -> &mut Vec<u16>| {
+            for (number, (from, to)) in areas.iter().enumerate() {
+                // A little more, so that no rounding leaves an edge out.
+                let from = ((*from - low - 0.5) / SQUARE).floor().max(Vec2::ZERO).as_uvec2();
+                let to = ((*to - low + 0.5) / SQUARE).floor().as_uvec2().min(size - 1);
+                for y in from.y..=to.y {
+                    for x in from.x..=to.x {
+                        list(&mut squares[y as usize * width + x as usize]).push(number as u16);
+                    }
+                }
+            }
+        };
+        enter(&chunks, |square| &mut square.chunks);
+        enter(&shores, |square| &mut square.shores);
+        enter(&buildings, |square| &mut square.buildings);
+        Self { low, width, squares }
+    }
+
+    fn square(&self, x: f32, y: f32) -> Option<&Square> {
+        let at = ((Vec2::new(x, y) - self.low) / SQUARE).floor();
+        if at.min_element() < 0.0 || at.x >= self.width as f32 {
+            return None;
+        }
+        self.squares.get(at.y as usize * self.width + at.x as usize)
+    }
 }
 
 /// Rooms inside buildings lie this far east of the town.
@@ -278,12 +344,19 @@ impl CollisionWorld {
         self.solid(x, y) || self.on_shoreline(x, y)
     }
 
+    fn square(&self, x: f32, y: f32) -> Option<&Square> {
+        self.index.get_or_init(|| PieceIndex::new(self)).square(x, y)
+    }
+
     fn on_shoreline(&self, x: f32, y: f32) -> bool {
         if x > INDOORS {
             return false;
         }
         match City::at(Vec2::new(x, y)) {
-            City::Seaside => self.shores.iter().any(|shore| shore.at(x, y) == Some(true)),
+            City::Seaside => self.square(x, y).is_some_and(|square| {
+                let mut shores = square.shores.iter().map(|number| &self.shores[*number as usize]);
+                shores.any(|shore| shore.at(x, y) == Some(true))
+            }),
             City::Torina => self.torina.as_ref().is_some_and(|plan| plan.shore(Vec2::new(x, y))),
         }
     }
@@ -296,8 +369,13 @@ impl CollisionWorld {
         if City::at(Vec2::new(x, y)) == City::Torina {
             return self.torina.as_ref().is_none_or(|plan| plan.blocked(Vec2::new(x, y)));
         }
-        self.chunks.iter().any(|chunk| chunk.at(x, y) == Some(true))
-            || self.buildings.iter().any(|building| building.blocks(x, y))
+        self.square(x, y).is_some_and(|square| {
+            let mut chunks = square.chunks.iter().map(|number| &self.chunks[*number as usize]);
+            let mut buildings =
+                square.buildings.iter().map(|number| &self.buildings[*number as usize]);
+            chunks.any(|chunk| chunk.at(x, y) == Some(true))
+                || buildings.any(|building| building.blocks(x, y))
+        })
     }
 
     /// Water deep enough to swim in: in Seaside City where a coast piece shows
@@ -1024,6 +1102,26 @@ mod tests {
             .filter(|at| world.solid(at.x, at.y))
             .count();
         assert!(rocks > 100, "{rocks} solid spots on the beach");
+    }
+
+    /// Asking only the pieces close by gives the same answer as asking all.
+    #[test]
+    fn walls_are_the_same_with_the_index() {
+        let world = town_collision();
+        let all = |x: f32, y: f32| {
+            world.chunks.iter().chain(&world.shores).any(|piece| piece.at(x, y) == Some(true))
+                || world.buildings.iter().any(|building| building.blocks(x, y))
+        };
+        let (mut walls, mut wrong) = (0, 0);
+        for row in 0..1700 {
+            for column in 0..1700 {
+                let (x, y) = (column as f32 * 7.03 - 700.0, row as f32 * 7.03 - 700.0);
+                let solid = all(x, y);
+                walls += solid as u32;
+                wrong += (solid != world.blocked(x, y)) as u32;
+            }
+        }
+        assert!(walls > 10_000 && wrong == 0, "{wrong} of {walls}");
     }
 
     #[test]

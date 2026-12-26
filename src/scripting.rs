@@ -293,7 +293,7 @@ fn register(engine: &mut Engine, shared: &Shared) {
     engine.register_fn("set_armor", with!(|bridge, amount: f64| bridge.view.armor = clamp_life(amount)));
 
     engine.register_fn("wanted", with!(|bridge| bridge.view.wanted));
-    engine.register_fn("set_wanted", with!(|bridge, stars: i64| bridge.view.wanted = stars.clamp(0, 5)));
+    engine.register_fn("set_wanted", with!(|bridge, stars: i64| bridge.view.wanted = stars.clamp(0, crate::crime::MAYHEM as i64)));
 
     engine.register_fn("hour", with!(|bridge| bridge.view.hour));
     engine.register_fn("minute", with!(|bridge| bridge.view.minute));
@@ -443,7 +443,7 @@ impl Game<'_, '_> {
             self.crime.armor = after.armor.clamp(0, FULL_HEALTH as i64) as f32;
         }
         if after.wanted != before.wanted {
-            self.crime.set_wanted(after.wanted.clamp(0, 5) as u8);
+            self.crime.set_wanted(after.wanted.clamp(0, crate::crime::MAYHEM as i64) as u8);
         }
         if (after.hour, after.minute) != (before.hour, before.minute) {
             self.clock.set(after.hour.rem_euclid(24) as u32, after.minute.rem_euclid(60) as u32);
@@ -642,7 +642,7 @@ mod tests {
         );
         let (after, orders) = scripts.call(view(), "on_start", vec![]);
         assert!(scripts.scripts[0].running(), "{:?}", scripts.scripts[0].error);
-        assert_eq!((after.health, after.armor, after.wanted), (100, 0, 5));
+        assert_eq!((after.health, after.armor, after.wanted), (100, 0, 6));
         assert_eq!((after.hour, after.minute, after.god), (1, 10, true));
         assert_eq!(
             orders,
