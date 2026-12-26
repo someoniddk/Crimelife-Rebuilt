@@ -113,6 +113,7 @@ impl Hero {
                 pelvis: Vec::new(),
                 arms: ["arm_r", "arm_l"].map(|model| Some(part(model, &body))),
                 forearms: ["forearm_r", "forearm_l"].map(|model| Some(part(model, &body))),
+                elbow: None,
                 thighs: ["thigh_r", "thigh_l"].map(|model| Some(part(model, &legs))),
                 shins: ["shin_r", "shin_l"].map(|model| Some(part(model, &legs))),
             };
@@ -134,6 +135,8 @@ impl Hero {
                 Some(part("rlowarm", 5.6, [-0.04, 0.81, 0.05], &body)),
                 Some(part("llowarm", 5.6, [-0.04, -0.81, 0.05], &body)),
             ],
+            // The middle of where his sleeve ends.
+            elbow: Some(Vec2::new(-0.65, 1.0)),
             thighs: [
                 Some(part("rupleg", 6.0, [0.05, 0.27, 0.0], &legs)),
                 Some(part("lupleg", 6.0, [0.05, -0.27, 0.0], &legs)),

@@ -218,7 +218,7 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
             ("Look around", "RIGHT STICK".into()),
             ("Run", format!("{} / CLICK STICK", foot(Action::Run))),
             ("Jump", foot(Action::Jump)),
-            ("Shoot", foot(Action::Fire)),
+            ("Shoot / punch", foot(Action::Fire)),
             ("Aim", foot(Action::Aim)),
             ("Change weapon", both.join(" / ")),
             ("Put it away", foot(Action::PutAway)),

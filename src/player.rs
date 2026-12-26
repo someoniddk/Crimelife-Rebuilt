@@ -11,6 +11,7 @@ use crate::cities::City;
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
+use crate::fists::Fists;
 use crate::grapple::Grapple;
 use crate::heroes::{Hero, Look};
 use crate::library::Library;
@@ -512,7 +513,7 @@ pub fn walk(
     rig: Res<CameraRig>,
     mut crime: ResMut<Crime>,
     driving: Res<DrivingState>,
-    weapons: Res<WeaponState>,
+    (weapons, fists): (Res<WeaponState>, Res<Fists>),
     grapple: Res<Grapple>,
     mut progress: ResMut<Progress>,
     collision: Res<CollisionWorld>,
@@ -610,6 +611,8 @@ pub fn walk(
 
     if weapons.aiming() {
         state.dir = rig.yaw;
+    } else if let Some(facing) = fists.facing() {
+        state.dir = facing;
     } else if state.vel != Vec2::ZERO {
         state.dir = vector_direction(state.vel);
     }
@@ -684,6 +687,7 @@ pub fn walk(
         swim_limbs(&mut state, &mut pose, running);
     } else {
         move_limbs(&state, &mut pose, running);
+        fists.show(&mut pose);
     }
     stepped.set(state.root());
 }
@@ -1017,6 +1021,7 @@ mod tests {
             .init_resource::<Crime>()
             .init_resource::<DrivingState>()
             .init_resource::<WeaponState>()
+            .init_resource::<Fists>()
             .init_resource::<Grapple>()
             .init_resource::<Progress>()
             .add_systems(Update, walk);

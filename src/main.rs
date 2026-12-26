@@ -22,6 +22,7 @@ mod escape;
 mod chatter;
 mod cinema;
 mod film;
+mod fists;
 mod flames;
 mod grapple;
 mod heroes;
@@ -127,6 +128,7 @@ fn main() {
         .init_resource::<library::LibraryStore>()
         .init_resource::<controls::Doing>()
         .init_resource::<steps::Presses>()
+        .init_resource::<fists::Fists>()
         .init_resource::<crime::Crime>()
         .init_resource::<crime::PaintShop>()
         .init_resource::<escape::Escape>()
@@ -260,6 +262,7 @@ fn main() {
                     grapple::swing,
                     vehicles::enter_and_leave,
                     player::walk,
+                    fists::fight,
                 )
                     .chain()
                     .run_if(intro::is_over),

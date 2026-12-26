@@ -59,7 +59,9 @@ house, and the whole town of Crimelife 2 is there to explore.
   flamethrower, and a **tank** with a working cannon. A gun you already have
   that you pick up only adds ammo; it does not take the place of the one in
   your hand
-- **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you shoot
+- **Fists**: with no weapon in your hand you punch left, punch right and kick.
+  Some men hit back
+- **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you attack them
 - **Eight story missions**, all optional, plus races, taxi rides and other side jobs
 - **Achievements** with the original pop-up and sound
 - **Day, night and weather**, a minimap and a full town map
@@ -210,7 +212,8 @@ Every key can be changed under **Settings > Controls**.
 
 Weapons: `1` pistol, `2` MK23, `3` shotgun, `4` Uzi, `5` grenade,
 `6` grappling gun, `7` Molotov, `8` AK-47, `9` RPG, `-` sniper rifle,
-`=` flamethrower, `0` put away. In the tank, the left mouse button fires the cannon.
+`=` flamethrower, `0` put away. With nothing in your hand, the left mouse button
+or trigger punches: three in a row are a left, a right and a kick. In the tank, the left mouse button fires the cannon.
 
 ### Controllers
 

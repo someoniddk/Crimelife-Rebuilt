@@ -26,6 +26,9 @@ pub enum Role {
     Lady(usize),
 }
 
+/// As much as a townsman has.
+const HEALTH: f32 = 20.0;
+
 #[derive(Component)]
 pub struct Actor {
     pub position: Vec2,
@@ -38,6 +41,8 @@ pub struct Actor {
     pause: u32,
     /// Steps since a bullet or a car hit them.
     hurt: Option<u32>,
+    /// What bare hands can still do to them.
+    health: f32,
 }
 
 impl Actor {
@@ -47,6 +52,28 @@ impl Actor {
 
     pub fn harm(&mut self) {
         self.hurt.get_or_insert(0);
+    }
+
+    /// A punch or a kick.
+    pub fn bruise(&mut self, damage: f32) {
+        self.health -= damage;
+        if self.health <= 0.0 {
+            self.harm();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_tests(position: Vec2) -> Self {
+        Self {
+            position,
+            direction: 0.0,
+            goal: None,
+            roams: None,
+            speed: 0.0,
+            pause: 0,
+            hurt: None,
+            health: HEALTH,
+        }
     }
 
     pub fn covers(&self, point: Vec2, z: f32) -> bool {
@@ -89,6 +116,7 @@ pub fn spawn_actor(
                 speed: 0.0,
                 pause: 60,
                 hurt: None,
+                health: HEALTH,
             },
             Pose::default(),
             Stepped::new(at),
@@ -185,15 +213,7 @@ mod tests {
 
     #[test]
     fn hurt_people_stay_hurt() {
-        let mut actor = Actor {
-            position: Vec2::ZERO,
-            direction: 0.0,
-            goal: None,
-            roams: None,
-            speed: 0.0,
-            pause: 0,
-            hurt: None,
-        };
+        let mut actor = Actor::for_tests(Vec2::ZERO);
         assert!(actor.covers(Vec2::new(5.0, 0.0), 20.0));
         actor.harm();
         assert!(!actor.unharmed() && !actor.covers(Vec2::ZERO, 20.0));

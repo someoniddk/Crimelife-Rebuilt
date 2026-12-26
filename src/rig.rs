@@ -124,14 +124,15 @@ pub struct Joint {
     kind: JointKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum JointKind {
     /// Torso and pelvis.
     Body,
     ArmBase,
     ForearmBase,
     Shoulder(usize),
-    Elbow(usize),
+    /// With `Outfit::elbow`.
+    Elbow(usize, Option<Vec2>),
     /// Spread of the right (1) or left (-1) leg.
     Hip(i8),
     Thigh(usize),
@@ -154,10 +155,20 @@ impl JointKind {
                 lean,
             ),
             Self::Shoulder(joint) => (SHOULDER_HEIGHT, swing(pose.rot[joint])),
-            Self::Elbow(joint) => (
-                -LIMB_LENGTH,
-                swing(pose.rot[joint]) * roll(side(joint) * pose.forearm_roll),
-            ),
+            Self::Elbow(joint, elbow) => {
+                let bend = swing(pose.rot[joint]);
+                let rotation = bend * roll(side(joint) * pose.forearm_roll);
+                let mut at = Vec3::NEG_Y * LIMB_LENGTH;
+                if let Some(elbow) = elbow {
+                    // Turn about the elbow, not about the forearm's origin, and
+                    // from the same shoulder as the upper arm, which is lower.
+                    let elbow = elbow.extend(0.0);
+                    let higher = Vec3::Y * (FOREARM_HEIGHT - ARM_HEIGHT);
+                    let raised = swing(pose.rot[joint - 1]);
+                    at += elbow - bend * elbow + higher - raised.inverse() * higher;
+                }
+                return Transform::from_translation(at).with_rotation(rotation);
+            }
             Self::Hip(side) => (
                 HIP_HEIGHT + pose.waist,
                 roll(side as f32 * pose.leg_spread),
@@ -187,6 +198,9 @@ pub struct Outfit {
     pub pelvis: Vec<Shape>,
     pub arms: [Option<Shape>; 2],
     pub forearms: [Option<Shape>; 2],
+    /// Where the forearm meets the upper arm, forwards and up from the
+    /// forearm's origin, if it is not there that they meet.
+    pub elbow: Option<Vec2>,
     pub thighs: [Option<Shape>; 2],
     pub shins: [Option<Shape>; 2],
 }
@@ -273,7 +287,7 @@ pub fn spawn_look(
         if let Some(shape) = &outfit.forearms[side] {
             let base = joint(commands, owner, parent, JointKind::ForearmBase);
             let shoulder = joint(commands, owner, base, JointKind::Shoulder(arm));
-            let elbow = joint(commands, owner, shoulder, JointKind::Elbow(forearm));
+            let elbow = joint(commands, owner, shoulder, JointKind::Elbow(forearm, outfit.elbow));
             let part = attach(commands, elbow, shape);
             if side == 0 {
                 hand = Some(elbow);
@@ -365,6 +379,34 @@ mod tests {
             .world_mut()
             .query_filtered::<Entity, (With<Transform>, Without<Visibility>)>();
         assert_eq!(hidden.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn an_elbow_holds_the_arm_together_however_it_bends() {
+        let elbow = Vec2::new(-0.65, 1.0);
+        let ends = |arm: f32, forearm: f32, elbow_of: Option<Vec2>| {
+            let mut pose = Pose::default();
+            pose.rot[RIGHT_ARM] = arm;
+            pose.rot[RIGHT_FOREARM] = forearm;
+            let shoulder = JointKind::Shoulder(RIGHT_ARM).place(&pose);
+            let upper = JointKind::ArmBase.place(&pose) * shoulder;
+            let lower = JointKind::ForearmBase.place(&pose)
+                * shoulder
+                * JointKind::Elbow(RIGHT_FOREARM, elbow_of).place(&pose);
+            let joined = elbow + Vec2::Y * (FOREARM_HEIGHT - ARM_HEIGHT - LIMB_LENGTH);
+            let gap = upper.transform_point(joined.extend(0.0))
+                - lower.transform_point(elbow.extend(0.0));
+            (gap.length(), lower)
+        };
+        for arm in [-15.0, 0.0, 40.0, 88.0] {
+            for forearm in [0.0, 20.0, 60.0, 100.0] {
+                let gap = ends(arm, forearm, Some(elbow)).0;
+                assert!(gap < 0.001, "{arm} {forearm}: {gap}");
+            }
+        }
+        // Hanging down nothing changes.
+        let (with, without) = (ends(0.0, 0.0, Some(elbow)).1, ends(0.0, 0.0, None).1);
+        assert!(with.translation.distance(without.translation) < 0.001);
     }
 
     #[test]

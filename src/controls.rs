@@ -135,7 +135,7 @@ impl Action {
             Self::Phone => "Answer the phone",
             Self::Job => "Start / stop a side job",
             Self::Map => "Map",
-            Self::Fire => "Shoot",
+            Self::Fire => "Shoot / punch",
             Self::Aim => "Aim",
             Self::PutAway => "Put the weapon away",
             Self::Pistol => "Pistol",

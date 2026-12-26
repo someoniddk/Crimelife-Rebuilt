@@ -99,6 +99,11 @@ impl Crime {
         self.provoke(60.0);
     }
 
+    /// They saw the player's fists at work, or felt them.
+    pub fn brawl_near_police(&mut self) {
+        self.provoke(60.0);
+    }
+
     pub fn police_run_over(&mut self) {
         self.provoke(80.0);
         self.upset(20.0);

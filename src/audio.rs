@@ -112,6 +112,10 @@ pub enum Sfx {
     SheepLife,
     SheepOver,
     SheepPen,
+    /// Bare hands: the air, a punch and a kick that land.
+    Swing,
+    Punch,
+    Kick,
 }
 
 impl Sfx {
@@ -143,7 +147,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 60] = [
+    const TABLE: [(&'static str, f32); 63] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -204,6 +208,9 @@ impl Sfx {
         ("sheepway/life", 0.8),
         ("sheepway/over", 0.8),
         ("sheepway/pen", 0.8),
+        ("fists/swing", 0.35),
+        ("fists/punch", 0.7),
+        ("fists/kick", 0.8),
     ];
 }
 
@@ -382,6 +389,28 @@ impl GameAudio {
             dial: (load_dial(), AtomicUsize::new(0)),
         };
         (audio, mixer)
+    }
+
+    /// Every sound there is, without a sample in it.
+    #[cfg(test)]
+    pub(crate) fn silent() -> Self {
+        let clip = || Arc::new(Clip::new(&[], 1, RATE));
+        let clips = |count: usize| (0..count).map(|_| clip()).collect::<Vec<_>>();
+        Self {
+            mixer: mixer().0,
+            effects: clips(Sfx::TABLE.len()),
+            engines: clips(Engine::FILES.len()),
+            skid: clip(),
+            rain: clip(),
+            phone: clip(),
+            bus_engine: clip(),
+            flamethrower: clip(),
+            burning: clip(),
+            lines: Line::FILES.iter().map(|ways| (clips(ways.len()), AtomicUsize::new(0))).collect(),
+            remarks: clips(Remark::FILES.len()),
+            cries: CRIES.map(|(_, count)| clips(count)),
+            dial: (clips(1), AtomicUsize::new(0)),
+        }
     }
 
     /// Somebody behind a counter speaks, after they have stopped saying
@@ -784,7 +813,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::SheepPen as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::Kick as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Helicopter as usize + 1, Engine::FILES.len());
     }
 
