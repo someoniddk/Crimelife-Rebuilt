@@ -245,6 +245,7 @@ pub fn visit_paint_shop(
     vehicle.health = FULL_HEALTH;
     audio.play(Sfx::Money);
     let paint = rand::thread_rng().gen_range(0..vehicle.spec.paints());
+    vehicle.paint = paint;
     let material = library.solid(&vehicle.spec.paint(paint));
     for (part, mut current) in &mut bodywork {
         if part.0 == active {

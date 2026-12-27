@@ -1,5 +1,6 @@
-//! What passers-by say: to pass the time, when somebody bumps into them, and
-//! when guns go off or are pointed at them. Only one of them speaks at a time.
+//! What people on the street say: to pass the time, when somebody bumps into
+//! them, when guns go off or are pointed at them, and what the police and the
+//! West Gang shout at the player. Only one of them speaks at a time.
 //!
 //! The recordings are made by the last part of `tools/convert_sounds.sh`.
 
@@ -12,13 +13,17 @@ use crate::crime::Crime;
 use crate::dialog::Dialogs;
 use crate::interiors::Place;
 use crate::intro::Intro;
-use crate::npcs::{Ped, PedKind};
+use crate::escape::Escape;
+use crate::npcs::{Crew, Ped, PedKind};
 use crate::physics::STEPS_PER_SECOND;
 use crate::player::{PlayerState, BODIES};
 use crate::vehicles::Vehicle;
 
 /// Passers-by talk to a player on foot who is this close.
 const COMPANY: f32 = 120.0;
+/// Whoever is after the player shouts from here, and shoots from there.
+const SHOUTING: f32 = 420.0;
+const SHOOTING: f32 = 200.0;
 /// A car that passes this close is worth a complaint.
 const CLOSE_SHAVE: f32 = 16.0;
 /// Steps until the same person makes small talk or complains again.
@@ -66,11 +71,32 @@ pub enum Remark {
     CardGame,
     WhatTheHell,
     WomanRun,
+    CopFreeze,
+    CopOpenFire,
+    CopTheLaw,
+    CopDead,
+    CopArrest,
+    CopRunning,
+    CopResistingArrest,
+    CopResisting,
+    GangHomie,
+    GangBro,
+    GangSup,
+    GangDontMess,
+    GangDie,
+    GangDieToo,
+    GangWestGang,
+    GangBones,
+    GangInsult,
+    GangShoot,
+    GangForMoney,
+    GangCurse,
+    GangCrimeLife,
 }
 
 impl Remark {
     /// In declaration order: files in `audio/voices/peds`.
-    pub const FILES: [&'static str; 39] = [
+    pub const FILES: [&'static str; 60] = [
         "boogers",
         "spying",
         "burgers_world",
@@ -110,6 +136,27 @@ impl Remark {
         "card_game",
         "what_the_hell",
         "woman_run",
+        "cop_freeze",
+        "cop_open_fire",
+        "cop_the_law",
+        "cop_dead",
+        "cop_arrest",
+        "cop_running",
+        "cop_resisting_arrest",
+        "cop_resisting",
+        "gang_whats_up_homie",
+        "gang_whats_up_bro",
+        "gang_sup",
+        "gang_dont_mess",
+        "gang_die",
+        "gang_die_too",
+        "gang_west_gang_now",
+        "gang_break_bones",
+        "gang_insult",
+        "gang_shoot_him",
+        "gang_for_money",
+        "gang_curse",
+        "gang_crime_life",
     ];
 }
 
@@ -135,6 +182,10 @@ pub enum Occasion {
     Gunfire { by_player: bool },
     /// Hit by a bullet, and still standing.
     Hurt,
+    /// After the player, and out of range.
+    Pursuit,
+    /// After the player, and close enough to shoot.
+    Firefight,
 }
 
 impl Occasion {
@@ -142,7 +193,7 @@ impl Occasion {
     fn urgency(self) -> usize {
         match self {
             Self::Company | Self::Bumped => 0,
-            Self::Aimed | Self::LightsOut | Self::HitAndRun => 1,
+            Self::Aimed | Self::LightsOut | Self::HitAndRun | Self::Pursuit | Self::Firefight => 1,
             Self::Robbed | Self::Threatened | Self::FightsBack | Self::Gunfire { .. } => 2,
             Self::Hurt => 3,
         }
@@ -153,6 +204,7 @@ impl Occasion {
         match self {
             Self::Company | Self::Bumped => 5.0..12.0,
             Self::Aimed | Self::LightsOut | Self::HitAndRun => 1.0..3.0,
+            Self::Pursuit | Self::Firefight => 2.0..5.0,
             Self::Robbed | Self::Threatened | Self::FightsBack | Self::Gunfire { .. } => 1.5..4.0,
             Self::Hurt => 1.0..2.5,
         }
@@ -166,12 +218,42 @@ const BOOGER_MAN: PedKind = PedKind::Man(4);
 /// voice for the same looks.
 fn remarks(kind: PedKind, occasion: Occasion) -> &'static [Remark] {
     match kind {
-        // The police say nothing, and the West Gang only wants its way free.
-        PedKind::Law(_) => &[],
-        PedKind::Gang(_) if occasion == Occasion::Bumped => &[Remark::MoveAway],
-        PedKind::Gang(_) => &[],
+        PedKind::Law(crew) => laws_remarks(crew, occasion),
+        PedKind::Gang(_) => gangs_remarks(occasion),
         PedKind::Woman(look) | PedKind::FatWoman(look) => womans_remarks(look, occasion),
         PedKind::Man(_) | PedKind::TallMan(_) => mans_remarks(kind, occasion),
+    }
+}
+
+fn laws_remarks(crew: Crew, occasion: Occasion) -> &'static [Remark] {
+    use Remark::*;
+    match occasion {
+        Occasion::Bumped => &[CopTheLaw],
+        Occasion::Hurt => &[CopDead, CopOpenFire],
+        // The army is not there to arrest anybody.
+        Occasion::Pursuit if crew == Crew::Army => &[CopFreeze, CopRunning],
+        Occasion::Pursuit => {
+            &[CopFreeze, CopRunning, CopArrest, CopTheLaw, CopResistingArrest, CopResisting]
+        }
+        Occasion::Firefight if crew == Crew::Army => &[CopOpenFire, CopDead],
+        Occasion::Firefight => &[CopOpenFire, CopDead, CopResisting, CopResistingArrest, CopFreeze],
+        _ => &[],
+    }
+}
+
+fn gangs_remarks(occasion: Occasion) -> &'static [Remark] {
+    use Remark::*;
+    match occasion {
+        Occasion::Company => &[GangHomie, GangBro, GangSup],
+        Occasion::Bumped | Occasion::Aimed => {
+            &[GangDontMess, GangBones, GangForMoney, GangCrimeLife]
+        }
+        Occasion::Hurt => &[GangCurse, GangInsult, GangDieToo],
+        Occasion::Pursuit => &[GangWestGang, GangShoot, GangCrimeLife, GangBones],
+        Occasion::Firefight => {
+            &[GangDie, GangDieToo, GangShoot, GangWestGang, GangInsult, GangCurse]
+        }
+        _ => &[],
     }
 }
 
@@ -193,6 +275,8 @@ fn womans_remarks(look: usize, occasion: Occasion) -> &'static [Remark] {
         Occasion::Gunfire { by_player: true } => &[YouHaveAGun, DontHurtMe, WomanShit, WomanRun],
         Occasion::Gunfire { by_player: false } => &[DontHurtMe, WomanShit, WomanRun],
         Occasion::Hurt => &[DontHurtMe, DontKillMe, WomanStop],
+        // Not one of them is ever after the player.
+        Occasion::Pursuit | Occasion::Firefight => &[],
     }
 }
 
@@ -212,7 +296,7 @@ fn mans_remarks(kind: PedKind, occasion: Occasion) -> &'static [Remark] {
         // They only stare.
         Occasion::Aimed | Occasion::LightsOut | Occasion::HitAndRun => &[],
         Occasion::Threatened => &[HolyMove, RunAway, MoveIt, Stop],
-        Occasion::FightsBack => &[Stop, MoveIt],
+        Occasion::FightsBack | Occasion::Pursuit | Occasion::Firefight => &[Stop, MoveIt],
         Occasion::Robbed => &[Stop],
         Occasion::Gunfire { by_player: true } => {
             &[CrazyShooter, ShootingEveryone, HolyMove, RunAway, MoveIt]
@@ -285,7 +369,7 @@ pub fn speak(
     mut chatter: ResMut<Chatter>,
     mut provoked: MessageReader<Provoked>,
     audio: Res<GameAudio>,
-    crime: Res<Crime>,
+    (crime, escape): (Res<Crime>, Res<Escape>),
     intro: Res<Intro>,
     player: Res<PlayerState>,
     vehicles: Query<&Vehicle>,
@@ -321,6 +405,17 @@ pub fn speak(
     let most = wish.iter().map(|(_, occasion)| occasion.urgency()).max();
     wish.retain(|(_, occasion)| Some(occasion.urgency()) == most);
 
+    // Whoever has lost the player does not shout at them.
+    if wish.is_empty() && crime.alive() && !escape.lost() && chatter.may_speak(Occasion::Pursuit) {
+        let nearest = peds
+            .iter()
+            .filter(|(_, ped)| ped.attacks(crime.wanted))
+            .map(|(entity, ped)| (entity, ped.position.distance(here)))
+            .min_by(|one, other| one.1.total_cmp(&other.1));
+        wish.extend(nearest.filter(|(_, distance)| *distance < SHOUTING).map(|(entity, distance)| {
+            (entity, if distance < SHOOTING { Occasion::Firefight } else { Occasion::Pursuit })
+        }));
+    }
     if wish.is_empty() && crime.alive() && intro.is_over() && chatter.speaking.is_none() {
         let mut company = Vec::new();
         for (entity, ped) in &peds {
@@ -401,9 +496,10 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::npcs::Crew;
 
-    const OCCASIONS: [Occasion; 11] = [
+    const OCCASIONS: [Occasion; 13] = [
+        Occasion::Pursuit,
+        Occasion::Firefight,
         Occasion::FightsBack,
         Occasion::Aimed,
         Occasion::LightsOut,
@@ -457,10 +553,15 @@ mod tests {
                             | CardGame | WhatTheHell | WomanRun
                     );
                     assert_eq!(womans, kind.is_woman(), "{kind:?} {remark:?}");
+                    let file = Remark::FILES[*remark as usize];
+                    let whose = (file.starts_with("cop_"), file.starts_with("gang_"));
+                    let who = (matches!(kind, PedKind::Law(_)), matches!(kind, PedKind::Gang(_)));
+                    assert_eq!(whose, who, "{kind:?} {remark:?}");
                     used.push(*remark as usize);
                 }
                 let civilian = !matches!(kind, PedKind::Law(_) | PedKind::Gang(_));
-                let stares = !kind.is_woman() && occasion.urgency() == 1;
+                let stares = !kind.is_woman() && occasion.urgency() == 1
+                    || matches!(occasion, Occasion::Pursuit | Occasion::Firefight);
                 assert!(!civilian || stares || !remarks(kind, occasion).is_empty());
             }
         }
@@ -481,6 +582,7 @@ mod tests {
         app.add_message::<Provoked>()
             .init_resource::<Chatter>()
             .init_resource::<Crime>()
+            .init_resource::<Escape>()
             .init_resource::<Dialogs>()
             .init_resource::<Place>()
             .insert_resource(player)
@@ -575,6 +677,41 @@ mod tests {
         app.world_mut().resource_mut::<Dialogs>().say("A mission");
         app.update();
         assert_eq!(said(&app), None);
+    }
+
+    #[test]
+    fn the_police_shout_only_at_who_is_wanted() {
+        let (mut app, people, _mixer) = street(&[(PedKind::Law(Crew::Cop), 150.0)]);
+        app.update();
+        assert_eq!(said(&app), None);
+        app.world_mut().resource_mut::<Crime>().wanted = 2;
+        app.update();
+        let (who, remark) = said(&app).unwrap();
+        assert_eq!(who, people[0]);
+        let cop = PedKind::Law(Crew::Cop);
+        assert!(remarks(cop, Occasion::Firefight).contains(&remark));
+        while said(&app).is_some() {
+            app.update();
+        }
+        // He takes a breath, runs after the player and goes on.
+        app.world_mut().get_mut::<Ped>(people[0]).unwrap().position.x = 400.0;
+        let mut quiet = 0;
+        while said(&app).is_none() {
+            app.update();
+            quiet += 1;
+            assert!(quiet < 6 * STEPS_PER_SECOND as u32);
+        }
+        assert!(quiet > STEPS_PER_SECOND as u32);
+        assert!(remarks(cop, Occasion::Pursuit).contains(&said(&app).unwrap().1));
+    }
+
+    #[test]
+    fn the_west_gang_greets_who_leaves_it_alone() {
+        let (mut app, people, _mixer) = street(&[(PedKind::Gang(1), 60.0)]);
+        app.update();
+        let (who, remark) = said(&app).unwrap();
+        assert_eq!(who, people[0]);
+        assert!(remarks(PedKind::Gang(1), Occasion::Company).contains(&remark));
     }
 
     #[test]

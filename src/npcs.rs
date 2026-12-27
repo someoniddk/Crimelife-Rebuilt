@@ -2,6 +2,7 @@
 
 use bevy::prelude::*;
 use rand::Rng;
+use std::collections::HashMap;
 
 use crate::audio::{GameAudio, Sfx};
 use crate::chatter::{Occasion, Provoked};
@@ -12,6 +13,7 @@ use crate::escape::Escape;
 use crate::effects::Effect;
 use crate::fists::{Blow, STRAIGHT_GUARD};
 use crate::flames::set_alight;
+use crate::gore::{Flesh, Hit, Limb, Slain};
 use crate::hud::Notices;
 use crate::library::Library;
 use crate::paths::{Around, Waypoint, Ways, WIDTH};
@@ -22,6 +24,7 @@ use crate::rig::{
     PED_RUN, PED_WALK, RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::roads::Lane;
+use crate::settings::Settings;
 use crate::steps::Stepped;
 use crate::street::Struck;
 use crate::vehicles::{Spill, Vehicle};
@@ -43,6 +46,10 @@ const FIGHTER_HEALTH: f32 = 60.0;
 /// This close to where the player was seen last they begin to look about.
 const FOUND: f32 = 40.0;
 const VANISH_DISTANCE: f32 = 1100.0;
+/// Those on the vacation island are seen from far out at sea.
+const HOLIDAY_OVER: f32 = 5500.0;
+/// On the back, legs stretched out.
+const SUNBATHING: [f32; 9] = [90.0, 0.0, 90.0, 0.0, 14.0, 0.0, -14.0, 0.0, 90.0];
 /// Within this distance people run from gunfire, and police take notice.
 pub const EARSHOT: f32 = 460.0;
 const PANIC_STEPS: u32 = 80;
@@ -76,6 +83,8 @@ const BURNING_SPEED: f32 = 4.0;
 const BURN_STEPS: u32 = 39;
 const FALL_STEPS: u32 = 40;
 const BURNING_SLOWS: f32 = 0.8;
+/// Whoever is caught in a blast burns for so long.
+const BLAST_BURNS: u32 = 300;
 /// What burnt people look like, `background1423`.
 const CHARRED: &str = "b_background1423";
 /// `santhat` and `background1944`: what townspeople wear while it snows.
@@ -252,6 +261,8 @@ pub struct Ped {
     by_player: bool,
     /// Has been on fire: black all over.
     charred: bool,
+    /// Steps the body still burns after a blast.
+    aflame: u32,
     /// Steps without small talk or complaints.
     quiet: u32,
     /// Steps they have been looking into the player's gun, and how many they
@@ -265,8 +276,20 @@ pub struct Ped {
     /// into a punch they are.
     brawl: u32,
     punch: u32,
+    /// On holiday, and where.
+    stay: Option<Stay>,
     /// Figure below the root, replaced when run over.
     figure: Entity,
+}
+
+/// The holiday of somebody on the vacation island, who never leaves it.
+#[derive(Clone, Copy, Debug)]
+struct Stay {
+    home: Vec2,
+    /// How far they stroll from there.
+    reach: f32,
+    /// Lies in the sun until something happens.
+    lying: bool,
 }
 
 impl Ped {
@@ -274,8 +297,33 @@ impl Ped {
         self.state == State::Alive
     }
 
+    /// Hit, but still on their feet.
+    pub fn wounded(&self) -> bool {
+        self.alive() && !self.burning() && self.health < self.kind.health()
+    }
+
+    /// In the air, thrown by a car, a shotgun or a blast.
+    pub fn thrown(&self) -> bool {
+        matches!(self.state, State::Flying { .. })
+    }
+
     pub fn burning(&self) -> bool {
         matches!(self.state, State::Burning { .. })
+    }
+
+    /// In flames, alive or dead.
+    pub fn in_flames(&self) -> bool {
+        self.burning() || self.aflame > 0
+    }
+
+    /// The entity that carries their `Pose`, and later their limp body.
+    pub fn figure(&self) -> Entity {
+        self.figure
+    }
+
+    /// Of the law or with a grudge, and after the player.
+    pub fn attacks(&self, wanted: u8) -> bool {
+        self.alive() && self.hostile(wanted) && (self.kind.crew().is_some() || self.noticed)
     }
 
     /// Still on their feet, if on fire: bullets, cars and flames reach them.
@@ -309,8 +357,16 @@ impl Ped {
         self.quiet = steps;
     }
 
-    /// Stands still for a talk.
+    /// Lies in the sun.
+    fn lying(&self) -> bool {
+        self.stay.is_some_and(|stay| stay.lying)
+    }
+
+    /// Stands still for a talk; who lies in the sun talks lying down.
     pub fn stop_and_face(&mut self, listener: Vec2, steps: u32) {
+        if self.lying() {
+            return;
+        }
         self.mood = Mood::Standing;
         self.mood_steps = steps.max(1);
         self.direction = vector_direction(listener - self.position);
@@ -385,6 +441,18 @@ pub struct NewPed {
     fleeing: Option<Occasion>,
     /// One of a mission's gangsters.
     posted: bool,
+    stay: Option<Stay>,
+    end: Option<End>,
+}
+
+/// What kills somebody the moment they turn up.
+#[derive(Clone, Copy, Debug)]
+struct End {
+    cause: Cause,
+    push: Vec2,
+    by_player: bool,
+    /// So high above the ground they are then.
+    height: f32,
 }
 
 impl NewPed {
@@ -396,7 +464,28 @@ impl NewPed {
             direction: rng.gen_range(0.0..360.0),
             fleeing: None,
             posted: true,
+            stay: None,
+            end: None,
         }
+    }
+
+    /// Somebody on holiday who strolls about near a place.
+    pub fn holidaymaker(number: usize, home: Vec2, direction: f32, reach: f32) -> Self {
+        Self {
+            kind: if number % 2 == 0 { PedKind::Woman(number / 2 % 4) } else { PedKind::Man(number / 2 % 5) },
+            position: home,
+            direction,
+            fleeing: None,
+            posted: false,
+            stay: Some(Stay { home, reach, lying: false }),
+            end: None,
+        }
+    }
+
+    /// Somebody on holiday who lies on a towel, the feet in `direction`.
+    pub fn sunbather(number: usize, home: Vec2, direction: f32) -> Self {
+        let stay = Some(Stay { home, reach: 60.0, lying: true });
+        Self { stay, ..Self::holidaymaker(number + 3, home, direction, 60.0) }
     }
 
     /// Whoever was at the wheel gets out.
@@ -407,7 +496,24 @@ impl NewPed {
             direction: rand::thread_rng().gen_range(0.0..360.0),
             fleeing: vehicle.spec.crew.is_none().then_some(Occasion::Robbed),
             posted: false,
+            stay: None,
+            end: None,
         }
+    }
+
+    /// Whoever was at the wheel when it blew up: thrown out by the blast in
+    /// flames, or still able to get out, and burning from head to foot.
+    pub fn blown_out_of(vehicle: &Vehicle, position: Vec2, rng: &mut impl Rng) -> Self {
+        let outwards = (position - vehicle.position).normalize_or(Vec2::X);
+        let thrown = vehicle.airborne() || rng.gen_bool(0.6);
+        let push = Vec2::from_angle(rng.gen_range(-0.5..0.5)).rotate(outwards) * rng.gen_range(3.0..6.5);
+        let end = End {
+            cause: if thrown { Cause::Blast } else { Cause::Fire },
+            push: if thrown { push + vehicle.motion.velocity * 0.4 } else { Vec2::ZERO },
+            by_player: vehicle.hit_by_player,
+            height: vehicle.altitude + if thrown { 12.0 } else { 0.0 },
+        };
+        Self { fleeing: None, end: Some(end), ..Self::driver_of(vehicle, position) }
     }
 
     /// Whoever is at the wheel leaves the car to get away from a tank.
@@ -439,6 +545,8 @@ pub struct Harm {
     /// Motion given to the victim, pixels per step.
     pub push: Vec2,
     pub by_player: bool,
+    /// Where exactly, if it does not get all of them.
+    pub hit: Option<Hit>,
 }
 
 /// The weapon a law officer aims, shown while the player is wanted.
@@ -458,8 +566,12 @@ pub fn setup_people(mut library: Library, clock: Res<Clock>) {
         outfit(&mut library, kind, clock.snowing());
         library.solid(&kind.body_texture());
     }
-    for model in ["hittedped1legs", "hittedped1body", "deadped1legs", "deadped1body"] {
-        library.part(model, [SCALE; 3], [0.0; 3]);
+    for kind in ["hitted", "dead"] {
+        for (part, limbs) in [("legs", &Limb::LOWER[..]), ("body", &Limb::UPPER[..])] {
+            for limb in limbs {
+                library.limb(&format!("{kind}ped1{part}"), *limb, [SCALE; 3], [0.0; 3]);
+            }
+        }
     }
 }
 
@@ -482,11 +594,10 @@ fn outfit(library: &mut Library, kind: PedKind, snowing: bool) -> Outfit {
         kind.skirt_model(),
     );
     if snowing && kind.is_festive() {
-        // Part of the torso, as it is drawn with it: it leans with the body,
-        // and is not there while they flinch.
+        // It leans with the body, and is not there while they flinch.
         let (model, texture) = SANTA_HAT;
         let hat = library.part(model, [SCALE; 3], [0.1, 0.0, 1.2]);
-        outfit.torso.push((hat, library.solid(texture)));
+        outfit.hat = Some((hat, library.solid(texture)));
     }
     outfit
 }
@@ -510,8 +621,17 @@ pub fn dress(
         Some(skirt) => vec![part(skirt, s, [0.1, 0.0, 1.2], false)],
         None => vec![part("lowbody", s, [0.1, 0.0, -0.04], false)],
     };
+    let upper = [Limb::Trunk, Limb::Head]
+        .map(|limb| vec![(library.limb(torso, limb, [s; 3], [0.1, 0.0, 1.2]), body.clone())]);
+    let [torso, head] = upper;
+    let mut part = |model: &str, height: f32, offset: [f32; 3], body_part: bool| {
+        let material = if body_part { &body } else { &legs };
+        (library.part(model, [s, s, height], offset), material.clone())
+    };
     Outfit {
-        torso: vec![part(torso, s, [0.1, 0.0, 1.2], true)],
+        torso,
+        head,
+        hat: None,
         pelvis,
         arms: [
             Some(part("pedarml", 6.0, [0.0, 0.7, 0.1], true)),
@@ -534,7 +654,7 @@ pub fn dress(
 pub fn populate(
     mut countdown: Local<u32>,
     collision: Res<CollisionWorld>,
-    (crime, escape): (Res<Crime>, Res<Escape>),
+    (crime, escape, settings): (Res<Crime>, Res<Escape>, Res<Settings>),
     player: Res<PlayerState>,
     camera: Res<CameraRig>,
     rampage: Res<Rampage>,
@@ -544,12 +664,14 @@ pub fn populate(
     *countdown = countdown.saturating_sub(1);
     let living = peds
         .iter()
-        .filter(|ped| ped.alive() && !ped.posted)
+        .filter(|ped| ped.alive() && !ped.posted && ped.stay.is_none())
         .count();
-    if *countdown > 0 || living >= if crime.rampage() { MOST_IN_MAYHEM } else { MOST_PEDS } {
+    let most = settings.crowd(if crime.rampage() { MOST_IN_MAYHEM } else { MOST_PEDS });
+    if *countdown > 0 || living >= most {
         return;
     }
-    *countdown = 12;
+    // A larger crowd gathers as fast as a small one.
+    *countdown = (12 * MOST_PEDS / settings.crowd(MOST_PEDS)).clamp(1, 12) as u32;
     let mut rng = rand::thread_rng();
     let here = player.position();
     let city = City::at(here);
@@ -590,7 +712,8 @@ pub fn populate(
                     PedKind::civilian(&mut rng)
                 } else if crime.rampage() {
                     let about = peds.iter().filter(|ped| ped.alive()).map(|ped| ped.kind);
-                    in_mayhem(about, rampage.wants_fighter(), &mut rng)
+                    let most = [MOST_LAW, MOST_GANG].map(|most| settings.crowd(most));
+                    in_mayhem(about, most, rampage.wants_fighter(), &mut rng)
                 } else {
                     PedKind::passer_by(crime.wanted, &mut rng)
                 },
@@ -598,6 +721,8 @@ pub fn populate(
                 direction: rng.gen_range(0..4) as f32 * 90.0,
                 fleeing: None,
                 posted: false,
+                stay: None,
+                end: None,
             });
             return;
         }
@@ -608,6 +733,7 @@ pub fn populate(
 /// West Gang up to their number, and townspeople.
 fn in_mayhem(
     about: impl Iterator<Item = PedKind>,
+    [most_law, most_gang]: [usize; 2],
     wants_fighter: bool,
     rng: &mut impl Rng,
 ) -> PedKind {
@@ -624,12 +750,12 @@ fn in_mayhem(
         return PedKind::Man(rng.gen_range(0..5));
     }
     match rng.gen_range(0..10) {
-        0..=4 if law < MOST_LAW => PedKind::Law(match rng.gen_range(0..4) {
+        0..=4 if law < most_law => PedKind::Law(match rng.gen_range(0..4) {
             0 => Crew::Cop,
             1 => Crew::Fbi,
             _ => Crew::Army,
         }),
-        5..=6 if gang < MOST_GANG => PedKind::Gang(rng.gen_range(0..GANG_LOOKS)),
+        5..=6 if gang < most_gang => PedKind::Gang(rng.gen_range(0..GANG_LOOKS)),
         _ => PedKind::civilian(rng),
     }
 }
@@ -725,10 +851,13 @@ pub fn spawn_arrivals(
     clock: Res<Clock>,
     mut arrivals: MessageReader<NewPed>,
     mut provoked: MessageWriter<Provoked>,
+    mut harm: MessageWriter<Harm>,
 ) {
     for new in arrivals.read() {
-        let clothes = outfit(&mut library, new.kind, clock.snowing());
-        let at = figure_at(new.position, 0.0, new.direction);
+        let hats = clock.snowing() && new.stay.is_none();
+        let clothes = outfit(&mut library, new.kind, hats);
+        let height = new.end.map_or(0.0, |end| end.height);
+        let at = figure_at(new.position, height, new.direction);
         let root = commands.spawn_empty().id();
         let figure = commands
             .spawn((Transform::default(), Visibility::default(), ChildOf(root)))
@@ -739,7 +868,7 @@ pub fn spawn_arrivals(
             Ped {
                 kind: new.kind,
                 position: new.position,
-                z: 0.0,
+                z: height,
                 direction: new.direction,
                 velocity: Vec2::ZERO,
                 health: new.kind.health(),
@@ -755,6 +884,7 @@ pub fn spawn_arrivals(
                 posted: new.posted,
                 by_player: false,
                 charred: false,
+                aflame: 0,
                 quiet: 0,
                 aimed_at: 0,
                 searching: false,
@@ -764,56 +894,75 @@ pub fn spawn_arrivals(
                 shove: Vec2::ZERO,
                 brawl: 0,
                 punch: 0,
+                stay: new.stay,
                 figure,
             },
             Stepped::new(at),
             at,
         ));
+        if let Some(End { cause, push, by_player, .. }) = new.end {
+            harm.write(Harm { target: root, cause, push, by_player, hit: None });
+        }
         if let Some(occasion) = new.fleeing {
             provoked.write(Provoked { who: root, occasion });
         }
         spawn_shadow(&mut commands, &mut library, root);
 
-        // `pedhit` takes the place of the torso while flinching.
-        let mut swap = |model: &str, offset, texture: &str, marker: bool| {
-            let mut entity = commands.spawn((
+        // What takes the place of the torso, limb by limb, as each can bleed.
+        let body = library.solid(&new.kind.body_texture());
+        let offset = [0.1, 0.0, 1.2];
+        for limb in Limb::UPPER {
+            let flesh = Flesh { spare: true, ..Flesh::new(figure, limb) };
+            let mut swap = |model: &str| {
+                commands.spawn((
+                    Mesh3d(library.limb(model, limb, [SCALE; 3], offset)),
+                    MeshMaterial3d(body.clone()),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    flesh,
+                    ChildOf(sockets.body),
+                )).id()
+            };
+            // `pedhit` while flinching.
+            let hit = swap("pedhit");
+            // One of the townsmen may fight back one day.
+            let aiming = match new.kind {
+                PedKind::Gang(_) | PedKind::Man(_) => Some(swap("pedbodytarg")),
+                PedKind::Law(Crew::Cop) => Some(swap("policebodytarg")),
+                PedKind::Law(Crew::Fbi | Crew::Army) => Some(swap("polcbodytarshotgun")),
+                _ => None,
+            };
+            commands.entity(hit).insert(FlinchingBody(root));
+            if let Some(aiming) = aiming {
+                commands.entity(aiming).insert(AimedBody(root));
+            }
+        }
+        let mut hold = |model: &str, offset, texture: &str| {
+            commands.spawn((
                 Mesh3d(library.part(model, [SCALE; 3], offset)),
                 MeshMaterial3d(library.solid(texture)),
                 Transform::default(),
                 Visibility::Hidden,
+                AimedBody(root),
                 ChildOf(sockets.body),
-            ));
-            if marker {
-                entity.insert(AimedBody(root));
-            } else {
-                entity.insert(FlinchingBody(root));
-            }
+            )).id()
         };
-        let body = new.kind.body_texture();
-        swap("pedhit", [0.1, 0.0, 1.2], &body, false);
-        let offset = [0.1, 0.0, 1.2];
-        // One of the townsmen may fight back one day.
-        if let PedKind::Gang(_) | PedKind::Man(_) = new.kind {
-            swap("pedbodytarg", offset, &body, true);
-            swap("policebodytargun", offset, "s_tex_weapons_0", true);
-            if clock.snowing() && new.kind.is_festive() {
-                swap(SANTA_HAT.0, offset, SANTA_HAT.1, true);
+        match new.kind {
+            PedKind::Gang(_) | PedKind::Man(_) | PedKind::Law(Crew::Cop) => {
+                hold("policebodytargun", offset, "s_tex_weapons_0");
             }
+            PedKind::Law(Crew::Fbi) => {
+                hold("polcshotgun", offset, "s_tex_weapons_2");
+            }
+            PedKind::Law(Crew::Army) => {
+                hold("ak47aiming", [0.1, 0.0, 0.0], "s_tex_weapons_7");
+            }
+            _ => {}
         }
-        match new.kind.crew() {
-            Some(Crew::Cop) => {
-                swap("policebodytarg", offset, &body, true);
-                swap("policebodytargun", offset, "s_tex_weapons_0", true);
-            }
-            Some(Crew::Fbi) => {
-                swap("polcbodytarshotgun", offset, &body, true);
-                swap("polcshotgun", offset, "s_tex_weapons_2", true);
-            }
-            Some(Crew::Army) => {
-                swap("polcbodytarshotgun", offset, &body, true);
-                swap("ak47aiming", [0.1, 0.0, 0.0], "s_tex_weapons_7", true);
-            }
-            None => {}
+        if hats && matches!(new.kind, PedKind::Man(_)) {
+            let hat = hold(SANTA_HAT.0, offset, SANTA_HAT.1);
+            let flesh = Flesh { skin: false, spare: true, ..Flesh::new(figure, Limb::Head) };
+            commands.entity(hat).insert(flesh);
         }
     }
 }
@@ -842,8 +991,9 @@ pub fn swap_bodies(
             && ped.hostile(crime.wanted)
             && (ped.kind.crew().is_some() || ped.noticed)
     };
+    let owners: HashMap<Entity, &Ped> = peds.iter().map(|ped| (ped.figure, ped)).collect();
     for (part, mut visibility) in &mut parts {
-        let Some(ped) = peds.iter().find(|ped| ped.figure == part.owner) else {
+        let Some(ped) = owners.get(&part.owner) else {
             continue;
         };
         visibility.set_if_neq(show(!flinches(ped) && !aims(ped)));
@@ -891,6 +1041,7 @@ pub fn run_over(
                 cause: Cause::Car,
                 push,
                 by_player: vehicle.driven_by_player(),
+                hit: None,
             });
             // A fat woman throws the rider of a fast bike off: `pedwomanfat1`.
             let fat = matches!(ped.kind, PedKind::FatWoman(_));
@@ -959,7 +1110,14 @@ pub fn fear_guns(
             continue;
         }
         if !ped.kind.is_festive() || ped.grudge {
-            // The police and the West Gang are used to it.
+            // The police and the West Gang are used to it, but the gang warns
+            // once.
+            if matches!(ped.kind, PedKind::Gang(_)) && !ped.grudge && ped.alive() {
+                ped.aimed_at = (ped.aimed_at + 1).min(FREEZE_STEPS + 1);
+                if ped.aimed_at == FREEZE_STEPS {
+                    provoked.write(Provoked { who: entity, occasion: Occasion::Aimed });
+                }
+            }
             continue;
         }
         if let Some(occasion) = ped.stare(player.position()) {
@@ -973,7 +1131,7 @@ pub fn suffer(
     mut library: Library,
     mut harm: MessageReader<Harm>,
     mut effects: MessageWriter<Effect>,
-    mut provoked: MessageWriter<Provoked>,
+    (mut provoked, mut slain): (MessageWriter<Provoked>, MessageWriter<Slain>),
     mut crime: ResMut<Crime>,
     audio: Res<GameAudio>,
     player: Res<PlayerState>,
@@ -1003,11 +1161,16 @@ pub fn suffer(
             _ => false,
         };
         let blow = matches!(harm.cause, Cause::Blow { .. });
-        if harm.cause != Cause::Fire && !(blow && survives) {
-            effects.write(Effect::Blood {
-                at: ped.position,
-                z: 20.0,
-            });
+        let drops = match harm.cause {
+            Cause::Fire => 0,
+            Cause::Blow { .. } => if survives { 3 } else { 12 },
+            Cause::Bullet => 10,
+            Cause::Shotgun | Cause::Car => 20,
+            Cause::Blast => 24,
+        };
+        if drops > 0 {
+            let z = harm.hit.map_or(20.0, |hit| hit.at.z.clamp(1.0, 34.0));
+            effects.write(Effect::Blood { at: ped.position, z, drops });
         }
         ped.by_player |= harm.by_player;
         ped.panic = PANIC_STEPS;
@@ -1054,6 +1217,13 @@ pub fn suffer(
         }
 
         ped.health = 0.0;
+        slain.write(Slain {
+            figure: ped.figure,
+            cause: harm.cause,
+            tears: harm.hit.is_some_and(|hit| hit.tears),
+            push: harm.push,
+            woman: ped.kind.is_woman(),
+        });
         if harm.cause == Cause::Car && harm.by_player {
             run_over.push(ped.position);
         }
@@ -1094,6 +1264,14 @@ pub fn suffer(
                 }
                 if harm.cause != Cause::Shotgun || ped.kind.is_woman() {
                     audio.cry_at(ped.kind.is_woman(), distance);
+                }
+                if harm.cause == Cause::Blast {
+                    // On fire at once, and black.
+                    if !ped.in_flames() {
+                        set_alight(&mut commands, &mut library, harm.target);
+                    }
+                    ped.charred = true;
+                    ped.aflame = BLAST_BURNS;
                 }
                 lie_down(&mut commands, &mut library, ped, "hitted", Transform::default());
             }
@@ -1189,21 +1367,22 @@ fn lie_down(
 ) {
     commands.entity(ped.figure).despawn_related::<Children>();
     commands.entity(ped.figure).remove::<Pose>().insert(at);
-    let mut add = |model: &str, texture: &str| {
-        commands.spawn((
-            Mesh3d(library.part(model, [SCALE; 3], [0.0; 3])),
-            MeshMaterial3d(library.solid(texture)),
-            Transform::default(),
-            ChildOf(ped.figure),
-        ));
-    };
     let (legs, body) = if ped.charred {
         (CHARRED.to_string(), CHARRED.to_string())
     } else {
         (ped.kind.legs_texture().to_string(), ped.kind.body_texture())
     };
-    add(&format!("{kind}ped1legs"), &legs);
-    add(&format!("{kind}ped1body"), &body);
+    for (part, texture, limbs) in [("legs", legs, &Limb::LOWER[..]), ("body", body, &Limb::UPPER[..])] {
+        for limb in limbs {
+            commands.spawn((
+                Mesh3d(library.limb(&format!("{kind}ped1{part}"), *limb, [SCALE; 3], [0.0; 3])),
+                MeshMaterial3d(library.solid(&texture)),
+                Transform::default(),
+                Flesh::new(ped.figure, *limb),
+                ChildOf(ped.figure),
+            ));
+        }
+    }
 }
 
 /// A figure that has caught fire; everything it wears turns black.
@@ -1264,7 +1443,8 @@ pub fn live(
         let gangster = ped.kind.crew().is_none() && !crime.rampage();
         let distance = ped.position.distance(player.position());
         // The West Gang waits until its mission is over.
-        if distance > VANISH_DISTANCE && !(ped.posted && ped.alive()) {
+        let vanish = if ped.stay.is_some() { HOLIDAY_OVER } else { VANISH_DISTANCE };
+        if distance > vanish && !(ped.posted && ped.alive()) {
             commands.entity(entity).despawn();
             continue;
         }
@@ -1272,11 +1452,16 @@ pub fn live(
         let lost = escape.lost() && !ped.posted && ped.hunts(&crime);
         ped.searching &= lost;
         let mut tumble = 0.0;
+        ped.aflame = ped.aflame.saturating_sub(1);
         match ped.state {
             State::Alive => {
                 ped.flinch = ped.flinch.saturating_sub(1);
                 ped.quiet = ped.quiet.saturating_sub(1);
                 ped.stagger = ped.stagger.saturating_sub(1);
+                let disturbed = !ped.calm() || ped.aimed_at > 0 || ped.stagger > 0;
+                if let Some(stay) = ped.stay.as_mut().filter(|_| disturbed) {
+                    stay.lying = false;
+                }
                 ped.noticed |= distance < GANG_SIGHT;
                 // Those on the street are satisfied once the player is down.
                 ped.grudge &= crime.alive() || ped.posted;
@@ -1308,6 +1493,8 @@ pub fn live(
                     );
                 } else if ped.posted {
                     ped.velocity = Vec2::ZERO;
+                } else if ped.lying() {
+                    ped.velocity = Vec2::ZERO;
                 } else if ped.brawl > 0 {
                     if brawl(ped, &player, &around) {
                         crime.hurt(BRAWL_DAMAGE);
@@ -1317,10 +1504,14 @@ pub fn live(
                     wander(ped, &player, &around, &mut rng);
                 }
                 let keeps_on = hunting || ped.brawl > 0 || ped.stagger > 0;
-                step_on_foot(ped, &around, on_foot, keeps_on, &mut rng);
+                if !ped.lying() {
+                    step_on_foot(ped, &around, on_foot, keeps_on, &mut rng);
+                }
                 if let Ok(mut pose) = poses.get_mut(ped.figure) {
                     let speed = ped.velocity.length();
-                    if speed < 0.1 || ped.stagger > 0 {
+                    if ped.lying() {
+                        pose.goal = SUNBATHING;
+                    } else if speed < 0.1 || ped.stagger > 0 {
                         pose.stand();
                     } else if speed > 1.5 {
                         pose.stride(&PED_RUN, speed / 16.0, -speed);
@@ -1364,7 +1555,8 @@ pub fn live(
                 }
             }
             State::Dying { steps } => {
-                if let Ok(mut pose) = poses.get_mut(ped.figure) {
+                // Who lay in the sun just stays there.
+                if let Some(mut pose) = poses.get_mut(ped.figure).ok().filter(|_| !ped.lying()) {
                     fall_dead(&mut pose, steps);
                 }
                 ped.state = State::Dying { steps: steps + 1 };
@@ -1457,7 +1649,8 @@ pub fn fall_dead(pose: &mut Pose, steps: u32) {
 }
 
 fn leave_remains(ped: &Ped, effects: &mut MessageWriter<Effect>) {
-    effects.write(Effect::Pool { at: ped.position });
+    let size = rand::thread_rng().gen_range(15.0..23.0);
+    effects.write(Effect::Pool { at: ped.position, size });
     effects.write(Effect::Money { at: ped.position });
     if matches!(ped.kind, PedKind::Gang(_)) || ped.grudge {
         effects.write(Effect::Weapon {
@@ -1499,6 +1692,11 @@ fn wander(ped: &mut Ped, player: &PlayerState, around: &Around, rng: &mut impl R
                 ped.mood = Mood::Walking;
                 ped.direction = rng.gen_range(0.0..360.0);
             }
+        }
+        // Back to where they stay, if they have gone too far.
+        if let Some(stay) = ped.stay.filter(|stay| stay.home.distance(ped.position) > stay.reach) {
+            ped.mood = Mood::Walking;
+            ped.direction = vector_direction(stay.home - ped.position);
         }
     }
     if ped.mood == Mood::Walking {
@@ -1729,6 +1927,10 @@ impl Ped {
     pub fn for_tests(kind: PedKind, position: Vec2) -> Self {
         Self { kind, ..tests::gangster(position, false) }
     }
+
+    pub fn with_figure(self, figure: Entity) -> Self {
+        Self { figure, ..self }
+    }
 }
 
 #[cfg(test)]
@@ -1778,7 +1980,7 @@ mod tests {
             .run_system_once(|mut library: Library| {
                 let hat = library.part(SANTA_HAT.0, [SCALE; 3], [0.1, 0.0, 1.2]);
                 let mut wears = |kind, snowing| {
-                    outfit(&mut library, kind, snowing).torso.iter().any(|(mesh, _)| *mesh == hat)
+                    outfit(&mut library, kind, snowing).hat.is_some_and(|(mesh, _)| mesh == hat)
                 };
                 for look in 0..3 {
                     for kind in [PedKind::Man, PedKind::TallMan, PedKind::Woman, PedKind::FatWoman] {
@@ -1823,6 +2025,7 @@ mod tests {
             posted,
             by_player: false,
             charred: false,
+            aflame: 0,
             quiet: 0,
             aimed_at: 0,
             searching: false,
@@ -1832,6 +2035,7 @@ mod tests {
             shove: Vec2::ZERO,
             brawl: 0,
             punch: 0,
+            stay: None,
             figure: Entity::PLACEHOLDER,
         }
     }
@@ -1860,6 +2064,7 @@ mod tests {
             .add_message::<Effect>()
             .add_message::<Shot>()
             .add_message::<Provoked>()
+            .add_message::<Slain>()
             .add_systems(Update, (suffer, live).chain());
         let people = people
             .into_iter()
@@ -1883,12 +2088,44 @@ mod tests {
             cause: Cause::Blow { damage },
             push,
             by_player: true,
+            hit: None,
         });
         app.update();
     }
 
     fn ped(app: &App, who: Entity) -> &Ped {
         app.world().get::<Ped>(who).unwrap()
+    }
+
+    #[test]
+    fn a_sunbather_lies_there_until_disturbed_and_stays_on_the_island() {
+        let home = crate::island::MIDDLE + Vec2::new(0.0, 480.0);
+        let sunbather = Ped {
+            stay: Some(Stay { home, reach: 60.0, lying: true }),
+            ..Ped::for_tests(PedKind::Man(0), home)
+        };
+        let (mut app, people) = fight([sunbather]);
+        app.world_mut().resource_mut::<PlayerState>().place(home + Vec2::new(0.0, -200.0), 0.0);
+        for _ in 0..200 {
+            app.update();
+        }
+        assert!(ped(&app, people[0]).lying());
+        assert_eq!(ped(&app, people[0]).position, home);
+        app.world_mut().get_mut::<Ped>(people[0]).unwrap().stop_and_face(home + Vec2::X, 20);
+        assert_eq!(ped(&app, people[0]).direction, 0.0, "talks lying down");
+
+        punch(&mut app, people[0], 1.0);
+        let mut farthest = 0.0f32;
+        for _ in 0..4000 {
+            app.update();
+            let ped = ped(&app, people[0]);
+            assert!(!ped.lying());
+            farthest = farthest.max(ped.position.distance(home));
+            let world = app.world().resource::<CollisionWorld>();
+            assert!(!world.in_sea(ped.position), "{}", ped.position);
+        }
+        assert!(farthest > 100.0, "ran {farthest}");
+        assert!(ped(&app, people[0]).position.distance(home) < 350.0, "and came back");
     }
 
     #[test]
@@ -1918,6 +2155,21 @@ mod tests {
             app.update();
         }
         assert_eq!(ped(&app, who[0]).state, State::Dead);
+    }
+
+    #[test]
+    fn a_blast_sets_people_on_fire_at_once() {
+        let (mut app, who) = fight([man(Vec2::new(60.0, 0.0), 90)]);
+        let harm = Harm { target: who[0], cause: Cause::Blast, push: Vec2::X * 7.0, by_player: true, hit: None };
+        app.world_mut().write_message(harm);
+        app.update();
+        let victim = ped(&app, who[0]);
+        assert!(victim.in_flames() && victim.charred && victim.thrown() && !victim.alive());
+        assert_eq!(app.world().resource::<Messages<Slain>>().len(), 1);
+        for _ in 0..BLAST_BURNS {
+            app.update();
+        }
+        assert!(!ped(&app, who[0]).in_flames() && ped(&app, who[0]).state == State::Dead);
     }
 
     #[test]
@@ -2065,12 +2317,39 @@ mod tests {
     }
 
     #[test]
+    fn whoever_drove_a_car_that_blows_up_is_thrown_out_or_burns() {
+        let mut rng = rand::thread_rng();
+        let mut car = crate::vehicles::tests::test_car(GROUND, Vec2::ZERO);
+        car.hit_by_player = true;
+        let mut seen = [0, 0];
+        for _ in 0..100 {
+            let spot = GROUND + Vec2::Y * 30.0;
+            let out = NewPed::blown_out_of(&car, spot, &mut rng);
+            let end = out.end.unwrap();
+            assert!(end.by_player && out.kind == car.rider && out.fleeing.is_none());
+            match end.cause {
+                // Away from the car, and off the ground.
+                Cause::Blast => {
+                    assert!(end.push.y > 2.0 && end.height > 0.0);
+                    seen[0] += 1;
+                }
+                Cause::Fire => {
+                    assert!(end.push == Vec2::ZERO && end.height == 0.0);
+                    seen[1] += 1;
+                }
+                _ => panic!("{:?}", end.cause),
+            }
+        }
+        assert!(seen[0] > 20 && seen[1] > 10, "{seen:?}");
+    }
+
+    #[test]
     fn a_town_in_mayhem_keeps_people_to_scare() {
         let mut rng = rand::thread_rng();
         for _ in 0..200 {
             let mut about = Vec::new();
             while about.len() < MOST_IN_MAYHEM {
-                about.push(in_mayhem(about.iter().copied(), true, &mut rng));
+                about.push(in_mayhem(about.iter().copied(), [MOST_LAW, MOST_GANG], true, &mut rng));
             }
             let count = |is: fn(&PedKind) -> bool| about.iter().filter(|kind| is(kind)).count();
             assert!(count(|kind| kind.crew().is_some()) <= MOST_LAW);

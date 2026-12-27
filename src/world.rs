@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::torina::TorinaPlan;
+use crate::island;
 use crate::layers::{separate, Triangle};
 use crate::modelfmt::{
     asset_root, build_mesh, cutout_material, gm_to_bevy, wall_mesh, ModelCache,
@@ -43,6 +44,8 @@ pub struct CollisionWorld {
     pub posts: Vec<Post>,
     /// What is solid in Torina City, once one is there.
     pub torina: Option<TorinaPlan>,
+    /// The vacation island, far out in Seaside's sea.
+    island: Option<island::Plan>,
     /// What lies where of the pieces above, made when first needed.
     index: OnceLock<PieceIndex>,
 }
@@ -353,10 +356,12 @@ impl CollisionWorld {
             return false;
         }
         match City::at(Vec2::new(x, y)) {
-            City::Seaside => self.square(x, y).is_some_and(|square| {
-                let mut shores = square.shores.iter().map(|number| &self.shores[*number as usize]);
-                shores.any(|shore| shore.at(x, y) == Some(true))
-            }),
+            City::Seaside => {
+                self.square(x, y).is_some_and(|square| {
+                    let mut shores = square.shores.iter().map(|number| &self.shores[*number as usize]);
+                    shores.any(|shore| shore.at(x, y) == Some(true))
+                }) || self.island.as_ref().is_some_and(|island| island.on_shoreline(Vec2::new(x, y)))
+            }
             City::Torina => self.torina.as_ref().is_some_and(|plan| plan.shore(Vec2::new(x, y))),
         }
     }
@@ -375,12 +380,17 @@ impl CollisionWorld {
                 square.buildings.iter().map(|number| &self.buildings[*number as usize]);
             chunks.any(|chunk| chunk.at(x, y) == Some(true))
                 || buildings.any(|building| building.blocks(x, y))
-        })
+        }) || self.island.as_ref().is_some_and(|island| island.solid(Vec2::new(x, y)))
+    }
+
+    /// On the vacation island or its dock.
+    pub fn on_island(&self, point: Vec2) -> bool {
+        self.island.as_ref().is_some_and(|island| island.is_land(point))
     }
 
     /// Water deep enough to swim in: in Seaside City where a coast piece shows
-    /// the sea, and all around the island beyond its tiles; in Torina City the
-    /// open sea around the town.
+    /// the sea, and all around the island beyond its tiles, but for the vacation
+    /// island and its dock; in Torina City the open sea around the town.
     pub fn in_sea(&self, point: Vec2) -> bool {
         if point.x > INDOORS {
             return false;
@@ -390,7 +400,7 @@ impl CollisionWorld {
             let inside = point.cmpge(low).all() && point.cmple(high).all();
             return inside && self.torina.as_ref().is_some_and(|plan| plan.sea(point));
         }
-        if self.tiles.is_empty() {
+        if self.tiles.is_empty() || self.island.as_ref().is_some_and(|island| island.is_land(point)) {
             return false;
         }
         let mut coast = self.seas.iter().filter_map(|sea| sea.at(point.x, point.y));
@@ -420,6 +430,7 @@ impl CollisionWorld {
         }
         HeightMap::index(point)
             .and_then(|index| self.heights.0.get(index).copied())
+            .or_else(|| self.island.as_ref().map(|island| island.height(point)))
             .unwrap_or(0.0)
     }
 
@@ -874,6 +885,7 @@ fn load_collision(room: &str) -> CollisionWorld {
         tiles,
         buildings: load_buildings(room),
         posts: posts(room),
+        island: Some(island::Plan::new()),
         ..default()
     }
 }
@@ -1016,14 +1028,15 @@ fn material_for(
 fn make_sea_mesh() -> Mesh {
     use bevy::asset::RenderAssetUsages;
     use bevy::mesh::{Indices, PrimitiveTopology};
-    let size = 20000.0f32;
-    let center = [6000.0f32, 5000.0f32];
+    // Out to where one no longer sees from the edge of `City::bounds`, past the
+    // vacation island in the west.
+    let (low, high) = ([-16000.0f32, -5000.0f32], [16000.0f32, 15000.0f32]);
     let z = -3.0f32;
     let corners = [
-        [center[0] - size / 2.0, center[1] - size / 2.0],
-        [center[0] + size / 2.0, center[1] - size / 2.0],
-        [center[0] + size / 2.0, center[1] + size / 2.0],
-        [center[0] - size / 2.0, center[1] + size / 2.0],
+        [low[0], low[1]],
+        [high[0], low[1]],
+        [high[0], high[1]],
+        [low[0], high[1]],
     ];
     let mut positions = Vec::new();
     for c in corners {
@@ -1037,8 +1050,7 @@ fn make_sea_mesh() -> Mesh {
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 4])
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, {
         // `obj_SkySea` repeats its picture 50 times over 12000.
-        let repeats = size / 240.0;
-        vec![[0.0, 0.0], [repeats, 0.0], [repeats, repeats], [0.0, repeats]]
+        corners.map(|c| [(c[0] - low[0]) / 240.0, (c[1] - low[1]) / 240.0]).to_vec()
     })
     .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3]))
 }

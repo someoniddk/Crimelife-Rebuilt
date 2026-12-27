@@ -15,7 +15,7 @@ use crate::crime::{Crime, FULL_HEALTH};
 use crate::torina::{Door, Drawing};
 use crate::dialog::{Dialogs, Question};
 use crate::hud::Notices;
-use crate::interiors::{change_clothes, corner, entrance, way_out, Place, GUN_SHOP, TORINA_ROOMS};
+use crate::interiors::{corner, entrance, way_out, Place, GUN_SHOP, TORINA_ROOMS};
 use crate::library::Library;
 use crate::menu::MainMenu;
 use crate::modelfmt::{asset, build_mesh, gm_to_bevy};
@@ -25,6 +25,7 @@ use crate::progress::{Progress, SaveGame};
 use crate::steps::Stepped;
 use crate::textures::Tiles;
 use crate::vehicles::DrivingState;
+use crate::wardrobe::Wardrobe;
 use crate::weapons::WeaponState;
 use crate::world::{CollisionWorld, RoomPlan, INDOORS};
 
@@ -301,7 +302,7 @@ pub fn visit(
     (mut menu, mut clock, mut crime): (ResMut<MainMenu>, ResMut<Clock>, ResMut<Crime>),
     (mut player, mut camera, mut weapons): (ResMut<PlayerState>, ResMut<CameraRig>, ResMut<WeaponState>),
     (mut progress, mut bowling): (ResMut<Progress>, ResMut<Bowling>),
-    mut saves: MessageWriter<SaveGame>,
+    (mut saves, mut wardrobe): (MessageWriter<SaveGame>, ResMut<Wardrobe>),
     mut figure: Query<&mut Stepped, With<Player>>,
 ) {
     place.fade = (place.fade - 0.08).max(0.0);
@@ -375,7 +376,7 @@ pub fn visit(
             saves.write(SaveGame { slot: Some(slot) });
         }
         if dialogs.answer(Question::Dress) == Some(true) {
-            change_clothes(&world, &progress, &mut player, &mut camera, &mut dialogs);
+            wardrobe.enter(&player, &camera, &mut dialogs);
         }
         if dialogs.answer(Question::Bowl) == Some(true) {
             if crime.money < BOWLING_PRICE {

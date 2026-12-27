@@ -13,6 +13,7 @@ use crate::crime::Crime;
 use crate::dialog::Dialogs;
 use crate::interiors::{in_town, Place};
 use crate::intro::Intro;
+use crate::island;
 use crate::pad::Pad;
 use crate::player::PlayerState;
 use crate::progress::{Progress, HOUSES};
@@ -26,6 +27,10 @@ const SCALE: f32 = 9.0;
 /// which puts everybody next to the road.
 const CORNER: Vec2 = Vec2::new(100.0, 105.0);
 const ICON: f32 = 13.0;
+/// How far west of the picture the map goes on, over the sea to the vacation
+/// island; and where a sign on the coast points to it.
+const OPEN_SEA: f32 = 950.0;
+const ISLAND_SIGN: Vec2 = Vec2::new(20.0, 805.0);
 const MOUSE_SPEED: f32 = 0.6;
 const KEY_SPEED: f32 = 320.0;
 
@@ -58,7 +63,7 @@ const GUN_SHOP: &str = "s_sprite6505_0";
 const LOCKED: &str = "s_sprite6510_0";
 const OWNED: &str = "s_sprite6511_0";
 const MISSION: &str = "s_sprite6539_0";
-const LEGEND: [(&str, &str); 12] = [
+const LEGEND: [(&str, &str); 13] = [
     ("s_sprite6502_0", "Player position"),
     (OWNED, "Safehouse"),
     (LOCKED, "Locked safehouse"),
@@ -71,6 +76,7 @@ const LEGEND: [(&str, &str); 12] = [
     ("s_sprite6572_0", "Car Shop"),
     ("s_sprite6590_0", "@NLINEspot"),
     ("s_sprite6601_0", "Car Theft Job"),
+    (island::MAP_PICTURE, "Island, far west"),
 ];
 
 const TORINA_LEGEND: [(&str, &str); 4] = [
@@ -150,11 +156,11 @@ pub fn use_map(
     );
     let stick = (pad.left + pad.right).clamp_length_max(1.0) * Vec2::new(1.0, -1.0);
     let moved = motion.delta * MOUSE_SPEED + (way + stick) * KEY_SPEED * time.delta_secs();
-    let picture = match City::at(player.position()) {
-        City::Seaside => PICTURE,
-        City::Torina => TORINA_PICTURE,
+    let (low, high) = match City::at(player.position()) {
+        City::Seaside => (Vec2::new(-OPEN_SEA, 0.0), PICTURE),
+        City::Torina => (Vec2::ZERO, TORINA_PICTURE),
     };
-    view.0 = (view.0 + moved).clamp(Vec2::ZERO, picture);
+    view.0 = (view.0 + moved).clamp(low, high);
 }
 
 pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
@@ -212,6 +218,18 @@ pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
                             spot(0.0, 0.0, PICTURE.x, PICTURE.y),
                         ))
                         .with_children(|map| {
+                            let [low, high] = island::ON_THE_MAP.map(|at| on_picture(island::MIDDLE + at));
+                            map.spawn((
+                                MapPart::Seaside,
+                                picture(island::MAP_PICTURE),
+                                spot(low.x, low.y, high.x - low.x, high.y - low.y),
+                            ));
+                            for (at, text) in [
+                                (Vec2::new(low.x + 45.0, high.y + 4.0), "Vacation island"),
+                                (ISLAND_SIGN, "<  Vacation island"),
+                            ] {
+                                map.spawn((MapPart::Seaside, words(text), spot(at.x, at.y, 120.0, 16.0)));
+                            }
                             for (name, x, y) in ICONS {
                                 map.spawn((MapPart::Seaside, picture(name), icon(Vec2::new(x, y))));
                             }

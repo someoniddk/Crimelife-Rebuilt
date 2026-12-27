@@ -469,7 +469,7 @@ fn home(city: City) -> (Vec2, f32) {
 mod tests {
     use super::*;
     use crate::controls::Action;
-    use crate::vehicles::{HELIPADS, JETSKI, MOORING, MUSTANG};
+    use crate::vehicles::{JETSKI, MOORING, MUSTANG};
 
     #[test]
     fn a_bound_key_does_not_open_the_trainer() {
@@ -489,8 +489,8 @@ mod tests {
         let world = crate::world::town_collision();
         let cache = crate::modelfmt::load_model_cache();
         let free = |_: Vec2| false;
-        // Beside the player at the helipad, and in front of a wall.
-        let (_, pad, facing) = HELIPADS[0];
+        // Beside the player on open ground near home, and in front of a wall.
+        let (pad, facing) = (Vec2::new(4200.0, 6500.0), 90.0);
         for spec in [&MUSTANG, &HELICOPTER, &crate::vehicles::BUS] {
             let half = half_size(&cache, spec);
             let at = spawn_spot(&world, spec, half, pad, facing, free).expect(spec.name);

@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 
+use crate::gore::{Flesh, Limb};
 use crate::modelfmt::gm_to_bevy;
 use crate::steps::Stepped;
 
@@ -180,6 +181,16 @@ impl JointKind {
     }
 }
 
+impl Joint {
+    pub fn belongs_to(&self, owner: Entity) -> bool {
+        self.owner == owner
+    }
+
+    pub fn place(&self, pose: &Pose) -> Transform {
+        self.kind.place(pose)
+    }
+}
+
 pub fn pose_joints(poses: Query<&Pose>, mut joints: Query<(&Joint, &mut Stepped)>) {
     for (joint, mut stepped) in &mut joints {
         if let Ok(pose) = poses.get(joint.owner) {
@@ -195,6 +206,9 @@ pub type Shape = (Handle<Mesh>, Handle<StandardMaterial>);
 pub struct Outfit {
     /// Torso, hidden while flinching or aiming.
     pub torso: Vec<Shape>,
+    /// If it is not a part of the torso.
+    pub head: Vec<Shape>,
+    pub hat: Option<Shape>,
     pub pelvis: Vec<Shape>,
     pub arms: [Option<Shape>; 2],
     pub forearms: [Option<Shape>; 2],
@@ -267,10 +281,20 @@ pub fn spawn_look(
     let body = joint(commands, owner, parent, JointKind::Body);
     for shape in &outfit.torso {
         let part = attach(commands, body, shape);
-        commands.entity(part).insert(soft(false));
+        commands.entity(part).insert((soft(false), Flesh::new(owner, Limb::Trunk)));
+    }
+    for shape in &outfit.head {
+        let part = attach(commands, body, shape);
+        commands.entity(part).insert((soft(false), Flesh::new(owner, Limb::Head)));
+    }
+    if let Some(shape) = &outfit.hat {
+        let part = attach(commands, body, shape);
+        let hat = Flesh { skin: false, ..Flesh::new(owner, Limb::Head) };
+        commands.entity(part).insert((soft(false), hat));
     }
     for shape in &outfit.pelvis {
-        attach(commands, body, shape);
+        let part = attach(commands, body, shape);
+        commands.entity(part).insert(Flesh::new(owner, Limb::Hips));
     }
 
     let (mut hand, mut left_hand) = (None, None);
@@ -278,11 +302,12 @@ pub fn spawn_look(
         .into_iter()
         .enumerate()
     {
+        let flesh = Flesh::new(owner, [Limb::RightArm, Limb::LeftArm][side]);
         if let Some(shape) = &outfit.arms[side] {
             let base = joint(commands, owner, parent, JointKind::ArmBase);
             let shoulder = joint(commands, owner, base, JointKind::Shoulder(arm));
             let part = attach(commands, shoulder, shape);
-            commands.entity(part).insert(soft(false));
+            commands.entity(part).insert((soft(false), flesh));
         }
         if let Some(shape) = &outfit.forearms[side] {
             let base = joint(commands, owner, parent, JointKind::ForearmBase);
@@ -291,10 +316,10 @@ pub fn spawn_look(
             let part = attach(commands, elbow, shape);
             if side == 0 {
                 hand = Some(elbow);
-                commands.entity(part).insert(soft(true));
+                commands.entity(part).insert((soft(true), flesh));
             } else {
                 left_hand = Some(elbow);
-                commands.entity(part).insert(soft(false));
+                commands.entity(part).insert((soft(false), flesh));
             }
         }
     }
@@ -304,18 +329,21 @@ pub fn spawn_look(
         .into_iter()
         .enumerate()
     {
+        let flesh = Flesh::new(owner, [Limb::RightLeg, Limb::LeftLeg][side]);
         if let Some(shape) = &outfit.thighs[side] {
             let spread = if side == 0 { 1 } else { -1 };
             let hip = joint(commands, owner, parent, JointKind::Hip(spread));
             let leg = joint(commands, owner, hip, JointKind::Thigh(thigh));
-            attach(commands, leg, shape);
+            let part = attach(commands, leg, shape);
+            commands.entity(part).insert(flesh);
         }
         if let Some(shape) = &outfit.shins[side] {
             // The shin is drawn from the hip again, without the spread.
             let hip = joint(commands, owner, parent, JointKind::Hip(0));
             let leg = joint(commands, owner, hip, JointKind::Thigh(thigh));
             let knee = joint(commands, owner, leg, JointKind::Knee(shin));
-            attach(commands, knee, shape);
+            let part = attach(commands, knee, shape);
+            commands.entity(part).insert(flesh);
             knees[side] = Some(knee);
         }
     }

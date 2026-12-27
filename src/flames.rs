@@ -78,7 +78,7 @@ pub fn sound_flames(
     let here = player.position();
     let nearest = peds
         .iter()
-        .filter(|ped| ped.burning())
+        .filter(|ped| ped.in_flames())
         .map(|ped| ped.position.distance(here))
         .min_by(f32::total_cmp);
     audio.fire(nearest.filter(|_| !still));
@@ -226,6 +226,7 @@ pub fn burn_on(
                     cause: Cause::Fire,
                     push: Vec2::ZERO,
                     by_player: true,
+                    hit: None,
                 });
             }
         }
@@ -233,7 +234,7 @@ pub fn burn_on(
         material.0 = library.glowing(&jet.picture());
     }
     for (entity, fire, mut material) in &mut fires {
-        if !peds.get(fire.owner).is_ok_and(|(_, ped)| ped.burning()) {
+        if !peds.get(fire.owner).is_ok_and(|(_, ped)| ped.in_flames()) {
             commands.entity(entity).despawn();
             continue;
         }

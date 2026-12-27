@@ -13,6 +13,7 @@ use crate::effects::Effect;
 use crate::cities::City;
 use crate::flight::{self, Flight, FlightKeys};
 use crate::heroes::{Hero, Look, LEGS, SHOES, TORSO};
+use crate::island;
 use crate::library::Library;
 use crate::modelfmt::{gm_to_bevy, ModelCache};
 use crate::npcs::{Crew, NewPed, PedKind};
@@ -31,7 +32,7 @@ use crate::water::Splash;
 use crate::world::{room_objects, CollisionWorld};
 
 /// How far from the side of a vehicle the player can still get in.
-const REACH: f32 = 34.0;
+pub(crate) const REACH: f32 = 34.0;
 /// The model of the headlights is a thin sheet this far ahead.
 const BEAM_REACH: f32 = 12.4;
 /// Slower bumps leave no dent.
@@ -488,9 +489,10 @@ pub const HELICOPTER: VehicleSpec = VehicleSpec {
     size: Some([46.0, 16.0]),
     ..car("Helicopter", "helif", "heli1", 2, 9.2, 20.0, None)
 };
-/// Where the helicopter of each town stands: open ground near home.
+/// Where the helicopter of each town stands: Seaside's on the vacation island,
+/// so that one has to cross the sea for it, Torina's on open ground near home.
 pub const HELIPADS: [(City, Vec2, f32); 2] = [
-    (City::Seaside, Vec2::new(4200.0, 6500.0), 90.0),
+    (City::Seaside, island::HELIPAD.0, island::HELIPAD.1),
     (City::Torina, Vec2::new(-32700.0, 3100.0), 90.0),
 ];
 pub const TANK: VehicleSpec = VehicleSpec {
@@ -739,6 +741,8 @@ pub struct Vehicle {
     /// Height of the roof.
     pub roof: f32,
     pub health: f32,
+    /// Which of its paint jobs it wears.
+    pub paint: usize,
     pub driver: Driver,
     /// Came with the traffic and may leave again.
     pub passing: bool,
@@ -890,6 +894,14 @@ impl Vehicle {
         None
     }
 
+    /// One step with somebody at the handlebars, and nothing else about.
+    #[cfg(test)]
+    pub fn ride(&mut self, world: &CollisionWorld, controls: Controls) {
+        let old = self.motion.heading;
+        self.motion.step(self.spec.handling, controls);
+        self.advance(world, old);
+    }
+
     /// Circles that fill the outline, for bumps between vehicles.
     fn circles(&self) -> impl Iterator<Item = Vec2> {
         let reach = (self.half.x - self.half.y).max(0.0);
@@ -923,7 +935,7 @@ impl Vehicle {
 
     /// One step of going down in the sea: `None` on land, else whether it is
     /// gone. The player's car lasts to -30, any other to -20.
-    fn go_down(&mut self, world: &CollisionWorld, with_player: bool) -> Option<bool> {
+    pub(crate) fn go_down(&mut self, world: &CollisionWorld, with_player: bool) -> Option<bool> {
         let afloat = self.spec.floats || self.altitude > 0.0;
         if afloat || !self.sinking() && !world.in_sea(self.position) {
             return None;
@@ -932,6 +944,24 @@ impl Vehicle {
         self.motion.rotation = 0.0;
         self.depth -= SINKING;
         Some(self.depth < if with_player { -30.0 } else { -20.0 })
+    }
+
+    /// Where its rear wheels touch the ground; twice the same for a bike.
+    pub fn rear_wheels(&self) -> [Vec2; 2] {
+        let mut back = 0.7 * self.half.x;
+        let mut side = 0.75 * self.half.y;
+        if let Some(wheels) = &self.spec.wheels {
+            let rear = wheels.offsets.iter().filter(|offset| offset[1] > 0.0);
+            back = rear.clone().map(|offset| offset[1]).fold(0.0, f32::max);
+            side = rear.map(|offset| offset[0].abs()).fold(0.0, f32::max);
+        }
+        if self.spec.can_wheelie() {
+            side = 0.0;
+        }
+        let ahead = direction_vector(self.motion.heading);
+        let across = direction_vector(self.motion.heading + 90.0);
+        let middle = self.position - ahead * back;
+        [middle + across * side, middle - across * side]
     }
 
     /// What stops it: a jet ski keeps to the sea, the rest to the land and the
@@ -1149,6 +1179,7 @@ pub fn spawn_vehicle(
         half: half_size(cache, spec),
         roof: roof_height(cache, spec),
         health: FULL_HEALTH,
+        paint,
         driver: Driver::Nobody,
         passing: false,
         hit_by_player: false,
@@ -1352,6 +1383,56 @@ pub fn spawn_vehicle(
         }
     }
     entity
+}
+
+/// Paint, chrome and rubber after the fire.
+const BURNT: [u8; 3] = [112, 100, 92];
+
+/// Everything a wreck is made of, around the ground under its middle: the same
+/// parts as `spawn_vehicle` puts together, without glass lights and riders.
+#[allow(clippy::type_complexity)]
+pub fn wreck_parts(
+    library: &mut Library,
+    spec: &VehicleSpec,
+    paint: usize,
+) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> {
+    let at = Transform::from_xyz(0.0, spec.body_height, 0.0);
+    let turn = Transform::from_rotation(Quat::from_rotation_y(spec.model_rotation.to_radians()));
+    let painted = library.coloured(&spec.paint(paint), BURNT);
+    let mut parts = vec![(library.part(spec.model, [spec.scale; 3], [0.0; 3]), painted.clone(), at * turn)];
+    if let Some(model) = spec.second_model {
+        // The blast has thrown the turret askew.
+        let askew = if spec.has_cannon() {
+            Quat::from_rotation_y(0.5) * Quat::from_rotation_x(0.12)
+        } else {
+            turn.rotation
+        };
+        let mesh = library.part(model, [spec.scale; 3], [0.0; 3]);
+        parts.push((mesh, painted, at * Transform::from_rotation(askew)));
+    }
+    if let Some((model, texture)) = spec.cargo {
+        let mesh = library.part(model, [spec.scale; 3], [0.0; 3]);
+        parts.push((mesh, library.coloured(texture, BURNT), at * turn));
+    }
+    if spec.flies {
+        let skid = library.standing_wall([6.0 * spec.scale, spec.scale]);
+        let struts = library.coloured("b_background1996", BURNT);
+        for side in [-1.0, 1.0] {
+            let place = Transform::from_xyz(0.0, -1.5 * spec.scale, side * spec.scale);
+            parts.push((skid.clone(), struts.clone(), at * place));
+        }
+        let bent = Transform::from_xyz(0.0, ROTOR_ABOVE_BODY, 0.0).with_rotation(Quat::from_rotation_x(0.1));
+        let blades = library.part("cpad", [1.5, 1.5, 0.8], [0.0, 0.0, 5.0]);
+        parts.push((blades, library.coloured("s_sprite6580_0", BURNT), at * bent));
+    }
+    if let Some(wheels) = &spec.wheels {
+        let mesh = library.part(wheels.model, [wheels.scale; 3], [0.0; 3]);
+        let rubber = library.coloured(wheels.texture, BURNT);
+        for offset in wheels.offsets {
+            parts.push((mesh.clone(), rubber.clone(), wheel_place(*offset, 0.0, 0.0)));
+        }
+    }
+    parts
 }
 
 pub(crate) fn half_size(cache: &ModelCache, spec: &VehicleSpec) -> Vec2 {
@@ -1861,9 +1942,28 @@ pub fn sink_vehicles(
 #[derive(Component)]
 pub struct Summoned(pub u64);
 
-/// The jet ski and the town's helicopter go back to where they belong when
+/// The homes of a town's jet skis and its helicopter, the jet ski of the room
+/// first. Seaside's helicopter and four more jet skis are on the vacation
+/// island.
+fn homes(city: City) -> Vec<(&'static VehicleSpec, Vec2, f32)> {
+    let moorings = MOORINGS.iter().filter(|mooring| mooring.0 == city);
+    let pads = HELIPADS.iter().filter(|pad| pad.0 == city);
+    let mut homes: Vec<_> = moorings.map(|(_, at, facing)| (&JETSKI, *at, *facing)).collect();
+    homes.extend(pads.map(|(_, at, facing)| (&HELICOPTER, *at, *facing)));
+    if city == City::Seaside {
+        homes.extend(island::BERTHS.map(|(at, facing)| (&JETSKI, at, facing)));
+    }
+    homes
+}
+
+/// Which of the `homes` of its town a vehicle belongs to. The jet ski of the
+/// room has none, and belongs to the first.
+#[derive(Component)]
+pub struct Berth(usize);
+
+/// The jet skis and the town's helicopter go back to where they belong when
 /// they have been left far away, and new ones stand there after they have
-/// burnt or sunk, once the player is far off. Both stand there from the start.
+/// burnt or sunk, once the player is far off. All are there from the start.
 #[allow(clippy::type_complexity)]
 pub fn moor_vehicles(
     mut commands: Commands,
@@ -1872,21 +1972,16 @@ pub fn moor_vehicles(
     player: Res<PlayerState>,
     progress: Res<Progress>,
     mut placed: Local<Option<City>>,
-    mut vehicles: Query<(&mut Vehicle, &mut Stepped), Without<Summoned>>,
+    mut vehicles: Query<(&mut Vehicle, &mut Stepped, Option<&Berth>), Without<Summoned>>,
 ) {
     let away = |at: Vec2| at.distance(player.position()) > ADRIFT;
-    let pad = HELIPADS.iter().find(|pad| pad.0 == progress.city).copied();
-    let mooring = MOORINGS.iter().find(|mooring| mooring.0 == progress.city).copied();
-    let homes = mooring
-        .map(|(_, at, facing)| (&JETSKI, at, facing))
-        .into_iter()
-        .chain(pad.map(|(_, at, facing)| (&HELICOPTER, at, facing)));
     let first = *placed != Some(progress.city);
     *placed = Some(progress.city);
-    for (spec, home, facing) in homes {
+    for (number, (spec, home, facing)) in homes(progress.city).into_iter().enumerate() {
         let mut there = false;
-        for (mut vehicle, mut stepped) in &mut vehicles {
-            if !vehicle.spec.is(spec) || City::at(vehicle.position) != City::at(home) {
+        for (mut vehicle, mut stepped, berth) in &mut vehicles {
+            let its_own = berth.map_or(0, |berth| berth.0) == number;
+            if !its_own || !vehicle.spec.is(spec) || City::at(vehicle.position) != City::at(home) {
                 continue;
             }
             there = true;
@@ -1906,7 +2001,8 @@ pub fn moor_vehicles(
         let wanted = first || away(home);
         if !there && wanted {
             let paint = rand::thread_rng().gen_range(0..spec.paints);
-            spawn_vehicle(&mut commands, &mut library, &cache, spec, home, facing, paint);
+            let new = spawn_vehicle(&mut commands, &mut library, &cache, spec, home, facing, paint);
+            commands.entity(new).insert(Berth(number));
         }
     }
 }
@@ -1962,6 +2058,7 @@ pub fn burn_and_explode(
     mut player: ResMut<PlayerState>,
     collision: Res<CollisionWorld>,
     mut effects: MessageWriter<Effect>,
+    mut drivers: MessageWriter<NewPed>,
     vehicles: Query<(Entity, &Vehicle)>,
     mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
 ) {
@@ -1976,7 +2073,7 @@ pub fn burn_and_explode(
             let nose = direction_vector(vehicle.motion.heading) * vehicle.half.x * 0.7;
             effects.write(Effect::Smoke {
                 at: vehicle.position + nose,
-                z: 16.0,
+                z: vehicle.altitude + 16.0,
                 size: 4.0 + rng.gen_range(0.0..12.0),
             });
         }
@@ -1994,14 +2091,34 @@ pub fn burn_and_explode(
             driving.active_name = None;
             crime.hurt(25.0);
         }
+        if matches!(vehicle.driver, Driver::Autopilot(_)) {
+            // On the side where the player can see it, if there is room.
+            let side = direction_vector(vehicle.motion.heading - 90.0) * (vehicle.half.y + 12.0);
+            let here = player.position();
+            let spot = [vehicle.position + side, vehicle.position - side]
+                .into_iter()
+                .filter(|spot| !solid_at(&collision, spot.x, spot.y, 7.0))
+                .min_by(|one, other| one.distance(here).total_cmp(&other.distance(here)))
+                .or_else(|| way_out(vehicle, &collision))
+                .unwrap_or(vehicle.position);
+            // Nobody burns in the sea.
+            if !collision.in_sea(spot) {
+                drivers.write(NewPed::blown_out_of(vehicle, spot, &mut rng));
+            }
+        }
         effects.write(Effect::Explosion {
             at: vehicle.position,
+            z: vehicle.altitude,
             by_player: vehicle.hit_by_player,
             power: 1.0,
         });
         effects.write(Effect::Wreck {
             at: vehicle.position,
+            z: vehicle.altitude,
             direction: vehicle.motion.heading,
+            half: vehicle.half,
+            spec: vehicle.spec,
+            paint: vehicle.paint,
             by_player: vehicle.hit_by_player,
         });
         commands.entity(entity).despawn();
@@ -2133,16 +2250,17 @@ fn body_tilt(vehicle: &Vehicle) -> Quat {
 /// A vehicle that stands somewhere.
 #[cfg(test)]
 pub fn parked(spec: &'static VehicleSpec, position: Vec2, heading: f32) -> Vehicle {
+    static CACHE: std::sync::OnceLock<ModelCache> = std::sync::OnceLock::new();
     Vehicle {
         spec,
-        half: half_size(&crate::modelfmt::load_model_cache(), spec),
+        half: half_size(CACHE.get_or_init(crate::modelfmt::load_model_cache), spec),
         motion: CarMotion { heading, ..default() },
         ..tests::test_car(position, Vec2::ZERO)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2173,7 +2291,7 @@ mod tests {
         }
     }
 
-    pub(super) fn test_car(position: Vec2, velocity: Vec2) -> Vehicle {
+    pub fn test_car(position: Vec2, velocity: Vec2) -> Vehicle {
         Vehicle {
             spec: &MUSTANG,
             position,
@@ -2184,6 +2302,7 @@ mod tests {
             half: Vec2::new(43.0, 17.0),
             roof: 25.0,
             health: FULL_HEALTH,
+            paint: 0,
             driver: Driver::Nobody,
             passing: false,
             hit_by_player: false,
@@ -2557,6 +2676,18 @@ mod tests {
         // On the street at home nothing sinks.
         let mut parked_car = parked(&MUSTANG, crate::arrival::home().0, 0.0);
         assert_eq!(parked_car.go_down(&world, false), None);
+    }
+
+    #[test]
+    fn the_helicopter_of_seaside_is_on_the_island_with_four_jet_skis() {
+        let seaside = homes(City::Seaside);
+        assert_eq!(seaside[0].1, MOORING, "the jet ski of the room comes first");
+        let far = |spec: &'static VehicleSpec| {
+            let its = seaside.iter().filter(|home| home.0.is(spec));
+            its.filter(|home| home.1.distance(crate::island::MIDDLE) < 1100.0).count()
+        };
+        assert_eq!((far(&HELICOPTER), far(&JETSKI), seaside.len()), (1, 4, 6));
+        assert_eq!(homes(City::Torina).len(), 2);
     }
 
     #[test]

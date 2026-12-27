@@ -73,7 +73,7 @@ impl Hero {
         }
     }
 
-    fn texture(self, piece: usize, number: usize) -> String {
+    pub fn texture(self, piece: usize, number: usize) -> String {
         let name = match (self, piece) {
             (Self::Eric, TORSO) => "s_tex_plbody",
             (Self::Eric, _) => "s_tex_pllegs",
@@ -110,6 +110,8 @@ impl Hero {
             };
             return Outfit {
                 torso: vec![part("body", &body)],
+                head: Vec::new(),
+                hat: None,
                 pelvis: Vec::new(),
                 arms: ["arm_r", "arm_l"].map(|model| Some(part(model, &body))),
                 forearms: ["forearm_r", "forearm_l"].map(|model| Some(part(model, &body))),
@@ -126,6 +128,8 @@ impl Hero {
             torso: ["body0", "body1", "body2"]
                 .map(|model| part(model, S, [0.1, 0.0, 0.0], &body))
                 .to_vec(),
+            head: Vec::new(),
+            hat: None,
             pelvis: vec![part("lowbody", S, [0.1, 0.0, -0.04], &legs)],
             arms: [
                 Some(part("ruparm", 6.6, [0.0, 0.7, 0.0], &body)),

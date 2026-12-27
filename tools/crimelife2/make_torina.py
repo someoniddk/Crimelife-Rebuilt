@@ -346,6 +346,8 @@ def main():
     # The cars and the motorbike that are parked here, and those that drive by.
     import make_vehicles
     make_vehicles.main(game)
+    import make_dust
+    make_dust.main(game)
     import make_pickups
     make_pickups.main(game)
     sea = game['objects'][2252]['sprite']

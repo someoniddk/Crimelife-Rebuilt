@@ -50,6 +50,33 @@ house, and the whole town of Crimelife 2 is there to explore.
 | --- | --- |
 | ![Torina City: the cinema](docs/torina_cinema.jpg) | ![Sheepway 3D](docs/torina_sheepway.jpg) |
 
+### New in the rebuilt version
+
+None of this was in the original games, or not like this.
+
+| The vacation island, far out at sea | Its helicopter |
+| --- | --- |
+| ![The dock of the vacation island with jet skis](docs/new_island.jpg) | ![The helicopter on the island's helipad](docs/new_helicopter.jpg) |
+
+| Cars blow up into their own wrecks, and the driver comes out | Drifting, with tyre smoke and skid marks |
+| --- | --- |
+| ![A taxi thrown up by an explosion](docs/new_wreck.jpg) | ![A yellow Mustang drifting in the snow](docs/new_drift.jpg) |
+
+| The wardrobe, where you can turn around | Gore and the number of people, in the settings |
+| --- | --- |
+| ![Eric in the wardrobe](docs/new_wardrobe.jpg) | ![The graphics settings](docs/new_settings.jpg) |
+
+| Six stars, with five times as many people |
+| --- |
+| ![Police, army and West Gang all after the player](docs/new_six_stars.jpg) |
+
+<details>
+<summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
+
+![A shotgun blast on the beach](docs/new_gore.jpg)
+
+</details>
+
 ## What's in the game
 
 - **The original town**, with traffic, pedestrians and buildings you can enter:
@@ -98,13 +125,44 @@ house, and the whole town of Crimelife 2 is there to explore.
 - **The sea of Torina City** works the same way: swim off the beach or the
   pier, and a jet ski waits beside the pier. People in town stay on dry land
 - **Crimelife 3's helicopter**, which the original has but never puts in the
-  game: one stands near home in each town. Press `E` and it lifts off by
+  game: in Torina City one stands near home, in Seaside City on the vacation
+  island. Press `E` and it lifts off by
   itself; `W`/`S` fly forward and back, `A`/`D` turn, `Space` climbs and
   `Left Ctrl` descends. You get out only once it has landed. Flown low, it hits
   walls; above a building, it flies over. Its rotor turns round and round,
   blurs into a disc at full speed and slows to a stop after landing. The skids
   stand under it the right way up, and the rotor stays on its mast when the
   helicopter tilts
+- **Wrecks of their own**: whatever blows up, car, tank, bike, boat or
+  helicopter, leaves its own burnt shell (the original always shows the same
+  car). As in Crimelife 3 the blast throws it up a little, off in a random
+  direction, and it burns where it lands. Bikes come to lie on their sides, a
+  helicopter falls from where it was hit, and what lands in the sea sinks.
+- **Dust and skid marks** of Crimelife 2: wheels raise clouds of sand, hard
+  turns and the handbrake leave marks that wear off. New are the smoke of
+  sliding tyres, earth from torn up grass, snow, and the dust under a
+  helicopter.
+- **More blood**: every hit throws drops, which leave spots where they come
+  down; the wounded leave a trail, and pools are bigger. So does the player.
+- **Gore**: bullets leave blood on the body right where they hit, and fists leave
+  purple bruises. The shotgun, the sniper rifle and the AK tear off heads, arms
+  and legs; an explosion makes one limb vanish and sets the rest on fire.
+  Too much? Under Settings, Graphics, `Gore and blood` can be set to `Classic`
+  (as in the original) or `No blood`.
+- **Drivers do not vanish**: whoever is at the wheel of a car that blows up is
+  thrown out in flames, or gets out burning and drops dead.
+- **A real wardrobe**: the screen fades out and in, and you stand in front of the
+  camera. Turn around with `Q` / `E`, the mouse or the right stick.
+- **More people**: Settings, Graphics, `People and cops on foot` goes from half
+  to five times the original's number. The default is the original's.
+- **Shouting police and West Gang**: officers yell while they chase you, and the
+  gang greets you, warns you and curses you, each in their own voice.
+- **The vacation island**, far out in the sea west of Seaside City (new, in
+  neither original). People on holiday lie on the beach, stroll about and stand
+  at the bar, and four jet skis float at the dock. Seaside's helicopter stands on
+  its helipad: take the jet ski from the west coast and ride straight west for
+  about half a minute. The map (`M`) shows it. Leave the helicopter far away and
+  it returns to the island. It never snows there
 - **Snow at Christmas**: from the 25th to the 29th of December it snows, as in
   Crimelife 3, with Santa hats on the townspeople and decorated trees. Here the
   snow also lies on the ground, in both towns

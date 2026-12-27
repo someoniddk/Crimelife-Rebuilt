@@ -11,6 +11,7 @@ use crate::cinema::Cinema;
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::interiors::{Place, Room};
+use crate::island;
 use crate::modelfmt::asset;
 use crate::player::PlayerState;
 use crate::roads::distance_to_street;
@@ -154,11 +155,11 @@ pub(crate) fn surround_player(
         at,
         room: place.room(),
         night: clock.is_night(),
-        snow: clock.snowing(),
+        snow: clock.snowing() && !island::is_warm(at),
         rain: clock.raining(),
         shore: match &collision.torina {
             Some(torina) if City::at(at) == City::Torina => torina.distance_to_sea(at),
-            _ => distance_to_shore(at),
+            _ => distance_to_shore(at).min(island::distance_to_shore(at)),
         },
         fire: fires
             .iter()

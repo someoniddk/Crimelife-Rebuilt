@@ -11,17 +11,16 @@ use crate::beacons::{Beacons, Glow};
 use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::{close, Choice, Dialogs, Menu, MenuKind, Question, Row};
-use crate::heroes::{Hero, HEADGEAR, LEGS, SHOES, TORSO};
 use crate::hud::Notices;
 use crate::library::Library;
 use crate::modelfmt::{asset, build_mesh, gm_to_bevy, ModelCache};
-use crate::physics::direction_vector;
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::menu::MainMenu;
 use crate::progress::{Progress, SaveGame, HOUSES};
 use crate::steps::{Presses, Stepped};
 use crate::textures::Tiles;
 use crate::vehicles::{self, spawn_vehicle, DrivingState, VehicleSpec};
+use crate::wardrobe::Wardrobe;
 use crate::weapons::{WeaponKind, WeaponState, FUEL};
 use crate::world::{CollisionWorld, RoomPlan, INDOORS};
 
@@ -510,8 +509,7 @@ pub fn use_doors(
 #[allow(clippy::too_many_arguments)]
 pub fn use_rooms(
     place: Res<Place>,
-    world: Res<CollisionWorld>,
-    mut player: ResMut<PlayerState>,
+    player: Res<PlayerState>,
     mut presses: ResMut<Presses>,
     mut beacons: ResMut<Beacons>,
     mut dialogs: ResMut<Dialogs>,
@@ -519,10 +517,10 @@ pub fn use_rooms(
     mut crime: ResMut<Crime>,
     mut weapons: ResMut<WeaponState>,
     mut clock: ResMut<Clock>,
-    mut camera: ResMut<CameraRig>,
-    (mut menu, mut saves): (ResMut<MainMenu>, MessageWriter<SaveGame>),
+    camera: Res<CameraRig>,
+    (mut menu, mut saves, mut wardrobe): (ResMut<MainMenu>, MessageWriter<SaveGame>, ResMut<Wardrobe>),
     mut achieved: MessageWriter<Achievement>,
-    (audio, progress): (Res<GameAudio>, Res<Progress>),
+    audio: Res<GameAudio>,
 ) {
     let Some(Inside { room, .. }) = place.inside else {
         return;
@@ -552,7 +550,7 @@ pub fn use_rooms(
             saves.write(SaveGame { slot: Some(slot) });
         }
         if dialogs.answer(Question::Dress) == Some(true) {
-            change_clothes(&world, &progress, &mut player, &mut camera, &mut dialogs);
+            wardrobe.enter(&player, &camera, &mut dialogs);
         }
     }
 
@@ -703,66 +701,10 @@ fn computer(clock: &Clock) -> Menu {
     }
 }
 
-fn clothes_rows(progress: &Progress) -> Vec<Row> {
-    let row = |title: &str, detail: String| Row {
-        picture: None,
-        title: title.into(),
-        detail,
-    };
-    let count = progress.hero.wardrobe();
-    let number = |piece: usize| format!("<  {} of {}  >", progress.clothes[piece] + 1, count[piece]);
-    vec![
-        row("Jacket", number(TORSO)),
-        row("Trousers", number(LEGS)),
-        match progress.hero {
-            Hero::Franky => row("Shoes", number(SHOES)),
-            Hero::Eric => {
-                let head = progress.clothes[2].min(HEADGEAR.len() - 1);
-                row("Headgear", format!("<  {}  >", HEADGEAR[head]))
-            }
-        },
-    ]
-}
-
-fn wardrobe(progress: &Progress) -> Menu {
-    Menu {
-        kind: MenuKind::Wardrobe,
-        title: "WARDROBE".into(),
-        rows: clothes_rows(progress),
-        cursor: 0,
-    }
-}
-
-/// Open the wardrobe, and look at the player from the side with the most room.
-pub fn change_clothes(
-    world: &CollisionWorld,
-    progress: &Progress,
-    player: &mut PlayerState,
-    camera: &mut CameraRig,
-    dialogs: &mut Dialogs,
-) {
-    let here = player.position();
-    let room_towards = |yaw: f32| {
-        let way = direction_vector(yaw);
-        (1..=10)
-            .map(|step| here - way * step as f32 * 7.0)
-            .take_while(|point| !world.hides(point.extend(30.0)))
-            .count()
-    };
-    let yaw = (0..16)
-        .map(|step| step as f32 * 22.5)
-        .max_by_key(|yaw| room_towards(*yaw))
-        .unwrap_or(0.0);
-    player.place(here, yaw + 180.0);
-    camera.yaw = yaw;
-    camera.pitch = -12.0;
-    dialogs.open(wardrobe(progress));
-}
-
 /// Runs also while a menu is open.
 pub fn use_menus(
     mut dialogs: ResMut<Dialogs>,
-    mut progress: ResMut<Progress>,
+    progress: Res<Progress>,
 ) {
     if let Some(choice) = dialogs.choice(MenuKind::Computer) {
         match choice {
@@ -785,29 +727,6 @@ pub fn use_menus(
     }
     // Nothing happens to somebody who reads the list of achievements.
     while dialogs.choice(MenuKind::Achievements).is_some() {}
-
-    while let Some(choice) = dialogs.choice(MenuKind::Wardrobe) {
-        let (piece, way) = match choice {
-            Choice::Turned(piece, way) => (piece, way),
-            Choice::Picked(piece) => (piece, 1),
-            Choice::Closed => continue,
-        };
-        let wardrobe = progress.hero.wardrobe();
-        if let Some(worn) = progress.clothes.get_mut(piece) {
-            let count = wardrobe[piece] as i32;
-            *worn = (*worn as i32 + way).rem_euclid(count) as usize;
-        }
-    }
-    if dialogs.showing(MenuKind::Wardrobe) {
-        let rows = clothes_rows(&progress);
-        if let Some(menu) = dialogs.bypass_change_detection().menu(MenuKind::Wardrobe) {
-            let stale = menu.rows.iter().zip(&rows).any(|(old, new)| old.detail != new.detail);
-            if stale {
-                menu.rows = rows;
-                dialogs.set_changed();
-            }
-        }
-    }
 }
 
 fn car_shop(cursor: usize) -> Menu {

@@ -1,17 +1,15 @@
-//! Tanks: what they crush, what is left of it, and the army at the gun.
+//! Tanks: what they crush, and the army at the gun.
 //!
-//! Whatever the player's tank touches has `damage = 0` in the original, and a
-//! wreck under its tracks is pressed flat, see `obj_destrcar`. The army of the
+//! Whatever the player's tank touches has `damage = 0` in the original; what
+//! happens to the wrecks under its tracks is in `wrecks.rs`. The army of the
 //! original only drives; that it shoots at five stars is new.
 
 use bevy::prelude::*;
 use rand::Rng;
 
-use crate::audio::{GameAudio, Sfx};
 use crate::crime::Crime;
 use crate::physics::{turn_between, vector_direction};
 use crate::player::PlayerState;
-use crate::steps::Stepped;
 use crate::traffic::chasing;
 use crate::vehicles::{Driver, Vehicle};
 use crate::weapons::Shot;
@@ -30,15 +28,6 @@ const ON_TARGET: f32 = 2.5;
 /// Steps from seeing the player to the first shell, and between two.
 const AIMING_STEPS: u32 = 40;
 const RELOAD_STEPS: u32 = 90;
-
-/// `alarm[0]` of the wreck: it has to land first.
-const LANDING_STEPS: u32 = 15;
-/// `sclz`: how high a wreck is, and what is left under the tracks. The drawing
-/// adds 0.3, and 3.6 is the scale of the model.
-const HIGH: f32 = 2.9;
-const FLAT: f32 = 0.2;
-const PRESS: f32 = 0.4;
-const WRECK_SCALE: f32 = 3.6;
 
 /// The gun of a tank that drives itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -149,64 +138,6 @@ pub fn fire_at_player(
     }
 }
 
-/// What is left of a car, until a tank comes.
-#[derive(Component, Default)]
-pub struct Wreck {
-    age: u32,
-    pressed: bool,
-    /// `sclz`
-    high: f32,
-}
-
-impl Wreck {
-    pub fn new() -> Self {
-        Self { high: HIGH, ..default() }
-    }
-
-    /// Height of the model, compared to its other sides.
-    pub fn scale(&self) -> f32 {
-        (self.high + 0.3) / WRECK_SCALE
-    }
-
-    /// One step; true in the one in which it is pressed.
-    fn step(&mut self, under_tank: bool) -> bool {
-        self.age += 1;
-        if self.pressed {
-            if self.high > FLAT {
-                self.high -= PRESS;
-            }
-            return false;
-        }
-        self.pressed = under_tank && self.age >= LANDING_STEPS;
-        self.pressed
-    }
-}
-
-/// Wrecks go flat under the tracks of a tank.
-pub fn press_wrecks(
-    audio: Res<GameAudio>,
-    player: Res<PlayerState>,
-    vehicles: Query<&Vehicle>,
-    mut wrecks: Query<(&mut Wreck, &mut Stepped)>,
-) {
-    for (mut wreck, mut stepped) in &mut wrecks {
-        let mut to = *stepped.target();
-        let spot = Vec2::new(to.translation.x, to.translation.z);
-        let under = !wreck.pressed
-            && vehicles.iter().any(|tank| {
-                tank.spec.has_cannon() && tank.driver != Driver::Nobody && tank.covers(spot, 20.0)
-            });
-        if wreck.step(under) {
-            audio.play_at(Sfx::Crush, spot.distance(player.position()));
-        }
-        if wreck.pressed {
-            // It lies on the ground now, `z = 0`.
-            (to.scale.y, to.translation.y) = (wreck.scale(), 1.0);
-            stepped.set(to);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,19 +162,5 @@ mod tests {
             assert!(!gun.follow(None, 90));
         }
         assert!(turn_between(gun.turned[1], 0.0).abs() < 0.01, "it looks ahead again");
-    }
-
-    #[test]
-    fn a_wreck_is_pressed_once_and_not_in_the_air() {
-        let mut wreck = Wreck::new();
-        for _ in 0..LANDING_STEPS - 1 {
-            assert!(!wreck.step(true));
-        }
-        assert!(wreck.step(true));
-        assert!((0..30).all(|_| !wreck.step(true)));
-        assert!((0.05..0.15).contains(&wreck.scale()), "{}", wreck.scale());
-        let mut other = Wreck::new();
-        assert!((0..100).all(|_| !other.step(false)));
-        assert_eq!(other.scale(), Wreck::new().scale());
     }
 }

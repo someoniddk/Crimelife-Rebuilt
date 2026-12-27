@@ -8,6 +8,7 @@ use crate::library::Library;
 use crate::modelfmt::{build_mesh, gm_to_bevy};
 use crate::player::PlayerState;
 use crate::vehicles::DrivingState;
+use crate::wardrobe::Wardrobe;
 
 const RADIUS: f32 = 16.0;
 const SIDES: u32 = 16;
@@ -184,7 +185,7 @@ fn cylinder() -> Mesh {
 pub fn draw_beacons(
     mut commands: Commands,
     mut library: Library,
-    beacons: Res<Beacons>,
+    (beacons, wardrobe): (Res<Beacons>, Res<Wardrobe>),
     mut mesh: Local<Option<Handle<Mesh>>>,
     mut pool: Query<
         (&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
@@ -196,7 +197,9 @@ pub fn draw_beacons(
         Transform::from_translation(gm_to_bevy([beacon.at.x, beacon.at.y, 0.5]))
             .with_scale(Vec3::new(beacon.radius, beacon.height, beacon.radius))
     };
-    let mut wanted = beacons.list.iter();
+    // The player stands in one of them to change clothes.
+    let list = if wardrobe.open() { &[][..] } else { &beacons.list[..] };
+    let mut wanted = list.iter();
     for (mut transform, mut visibility, mut material) in &mut pool {
         let Some(beacon) = wanted.next() else {
             visibility.set_if_neq(Visibility::Hidden);

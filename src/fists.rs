@@ -11,6 +11,7 @@ use crate::audio::{GameAudio, Sfx};
 use crate::crime::Crime;
 use crate::grapple::Grapple;
 use crate::interiors::Place;
+use crate::gore::Hit;
 use crate::npcs::{Cause, Harm, Ped};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{CameraRig, PlayerState};
@@ -251,14 +252,16 @@ pub fn fight(
             audio.play(blow.sound());
             if let Ok((_, mut actor)) = actors.get_mut(target) {
                 actor.bruise(blow.damage());
-            } else {
-                harm.write(Harm {
-                    target,
-                    cause: Cause::Blow { damage: blow.damage() },
-                    push: direction_vector(fists.facing) * blow.push(),
-                    by_player: true,
-                });
             }
+            let way = direction_vector(fists.facing);
+            let at = (here + way * 10.0).extend(if blow == Blow::Kick { 21.0 } else { 30.5 });
+            harm.write(Harm {
+                target,
+                cause: Cause::Blow { damage: blow.damage() },
+                push: way * blow.push(),
+                by_player: true,
+                hit: Some(Hit { at, way: way.extend(0.0), tears: false }),
+            });
         }
     }
     if begun.is_some() {
@@ -399,7 +402,8 @@ mod tests {
         app.world_mut().despawn(victim);
         let friend = app.world_mut().spawn(Actor::for_tests(at)).id();
         let well = |app: &App| app.world().get::<Actor>(friend).unwrap().unharmed();
-        assert!(harmed(&mut app).is_empty() && well(&app));
+        assert_eq!(harmed(&mut app), [friend], "for the bruise");
+        assert!(well(&app));
         for _ in 0..3 {
             app.world_mut().resource_mut::<Presses>().fire = true;
             harmed(&mut app);

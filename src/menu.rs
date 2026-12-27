@@ -22,7 +22,7 @@ use crate::modelfmt::asset;
 use crate::pad::{layout, Pad};
 use crate::progress::{bare_run, Begin, Beginning, Found, Place, Shelf, SLOTS};
 use crate::radio::{folder_name, Radio, Shelf as Music, Source};
-use crate::settings::{Settings, DISTANCES, MOUSE_RANGE, SIZES, SMOOTHING, STEP};
+use crate::settings::{Settings, CROWDS, DISTANCES, GORE, MOUSE_RANGE, SIZES, SMOOTHING, STEP};
 
 /// "Livin' the Crime Life"
 pub const THEME: &str = "audio/theme.ogg";
@@ -196,6 +196,8 @@ enum Choice {
     Size,
     Distance,
     Smoothing,
+    Gore,
+    Crowd,
     Vsync,
     Fps,
     UpsideDown,
@@ -553,6 +555,8 @@ impl MainMenu {
                     Choice::Size,
                     Choice::Distance,
                     Choice::Smoothing,
+                    Choice::Gore,
+                    Choice::Crowd,
                     Choice::Vsync,
                     Choice::Fps,
                 ];
@@ -672,6 +676,8 @@ fn turn(choice: Choice, way: i32, settings: &mut Settings) {
         Choice::Size => settings.size = round(settings.size, SIZES.len()),
         Choice::Distance => settings.distance = round(settings.distance, DISTANCES.len()),
         Choice::Smoothing => settings.smoothing = round(settings.smoothing, SMOOTHING.len()),
+        Choice::Gore => settings.gore = round(settings.gore, GORE.len()),
+        Choice::Crowd => settings.crowd = round(settings.crowd, CROWDS.len()),
         Choice::Vsync => settings.vsync ^= true,
         Choice::Fps => settings.show_fps ^= true,
         Choice::UpsideDown => settings.upside_down ^= true,
@@ -696,6 +702,8 @@ impl Choice {
             }
             Self::Distance => ("View distance", DISTANCES[settings.distance].0.into()),
             Self::Smoothing => ("Smooth edges", SMOOTHING[settings.smoothing].0.into()),
+            Self::Gore => ("Gore and blood", GORE[settings.gore].0.into()),
+            Self::Crowd => ("People and cops on foot", CROWDS[settings.crowd].0.into()),
             Self::Vsync => ("Vertical sync", on(settings.vsync)),
             Self::Fps => ("Show FPS", on(settings.show_fps)),
             Self::Radio => ("Car radio plays", settings.radio.label().into()),

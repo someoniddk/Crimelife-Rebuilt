@@ -268,6 +268,29 @@ impl Line {
     ];
 }
 
+/// What happens to a body, in the user's recordings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wet {
+    /// Limbs come off.
+    Burst,
+    /// Bones break.
+    Crack,
+    /// A bullet goes in.
+    Squish,
+    /// A man's last breaths.
+    Choke,
+}
+
+impl Wet {
+    /// In declaration order: files in `audio/gore`, and gain.
+    const FILES: [(&'static [&'static str], f32); 4] = [
+        (&["burst"], 0.8),
+        (&["crack_1", "crack_2", "crack_3"], 0.7),
+        (&["squish_1", "squish_2", "squish_3", "squish_4", "squish_5", "squish_6"], 0.6),
+        (&["choke_1", "choke_2", "choke_3"], 0.7),
+    ];
+}
+
 #[derive(Clone, Copy)]
 enum Engine {
     Car,
@@ -354,6 +377,8 @@ pub struct GameAudio {
     lines: Vec<(Vec<Arc<Clip>>, AtomicUsize)>,
     /// What passers-by say, in the order of `Remark`.
     remarks: Vec<Arc<Clip>>,
+    /// In the order of `Wet`.
+    wet: Vec<Vec<Arc<Clip>>>,
     /// The cries of men and of women, besides the original's.
     cries: [Vec<Arc<Clip>>; 2],
     /// The way along the dial of the radio, and how far it was turned already.
@@ -391,6 +416,12 @@ impl GameAudio {
                 .iter()
                 .map(|name| Arc::new(load_voice(&format!("peds/{name}"))))
                 .collect(),
+            wet: Wet::FILES
+                .iter()
+                .map(|(ways, _)| {
+                    ways.iter().map(|name| Arc::new(load_wet(name))).collect()
+                })
+                .collect(),
             cries: CRIES.map(|cries| {
                 cry_names(cries).map(|name| Arc::new(load_voice(&name))).collect()
             }),
@@ -416,6 +447,7 @@ impl GameAudio {
             burning: clip(),
             lines: Line::FILES.iter().map(|ways| (clips(ways.len()), AtomicUsize::new(0))).collect(),
             remarks: clips(Remark::FILES.len()),
+            wet: Wet::FILES.iter().map(|(ways, _)| clips(ways.len())).collect(),
             cries: CRIES.map(|(_, count)| clips(count)),
             dial: (clips(1), AtomicUsize::new(0)),
         }
@@ -461,6 +493,18 @@ impl GameAudio {
                 }
             }
             None => self.play_at(Sfx::scream(woman, &mut rng), distance),
+        }
+    }
+
+    /// Something happens to a body, this far away.
+    pub fn wet(&self, sound: Wet, distance: f32) {
+        let ways = &self.wet[sound as usize];
+        let clip = &ways[rand::thread_rng().gen_range(0..ways.len())];
+        let nearness = (1.0 - distance / HEARING).max(0.0);
+        if nearness > 0.0 {
+            let gain = Wet::FILES[sound as usize].1 * nearness * nearness;
+            let bus = if sound == Wet::Choke { Bus::Voices } else { Bus::Effects };
+            self.mixer.play(clip, gain, Kind::Effect, bus);
         }
     }
 
@@ -714,6 +758,14 @@ fn load_voice(name: &str) -> Clip {
     })
 }
 
+/// A sound of a body.
+fn load_wet(name: &str) -> Clip {
+    read_ogg(&asset(&format!("audio/gore/{name}.ogg"))).unwrap_or_else(|error| {
+        warn!("cannot load the sound {name}: {error}");
+        Clip::new(&[], 1, RATE)
+    })
+}
+
 fn remark_gain(distance: f32) -> f32 {
     let nearness = (1.0 - distance / HEARING).max(0.0);
     SPEECH_GAIN * nearness * nearness
@@ -841,7 +893,7 @@ mod tests {
             let clip = read_ogg(&voice_path(&name));
             assert!(clip.is_ok_and(|clip| (0.3..8.5).contains(&clip.seconds())), "{name}");
         }
-        assert_eq!(Remark::WomanRun as usize + 1, Remark::FILES.len());
+        assert_eq!(Remark::GangCrimeLife as usize + 1, Remark::FILES.len());
         assert_eq!(Line::WeaponsBroke as usize + 1, Line::FILES.len());
     }
 

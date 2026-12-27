@@ -119,17 +119,20 @@ convert "$fire/burning_wood_2.flac" \
 # most are too short for `loudnorm` to do so evenly; the limiter takes the
 # peaks. Silence before and after is cut off.
 mkdir -p "$audio/voices/peds"
-street() { # recording, target, loudness in LUFS, part to use (from:to)
+level() { # recording, target, loudness in LUFS, part to use (from:to)
     local trim="silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02"
     local cut="aresample=44100,aformat=sample_fmts=flt:channel_layouts=mono"
     [ -z "${4:-}" ] || cut="$cut,atrim=$4,asetpts=PTS-STARTPTS,afade=t=in:d=0.01"
     cut="$cut,$trim,areverse,$trim,afade=t=in:d=0.03,areverse"
     local loud
-    loud="$(ffmpeg -hide_banner -nostdin -i "$source_dir/Voices/Peds/$1" \
+    loud="$(ffmpeg -hide_banner -nostdin -i "$source_dir/$1" \
         -af "$cut,apad=pad_dur=0.5,ebur128" -f null - 2>&1 | awk '$1 == "I:" { last = $2 } END { print last }')"
-    convert "Voices/Peds/$1" \
+    convert "$1" \
         "$cut,volume=$(awk "BEGIN { print $3 - ($loud) }")dB,alimiter=limit=0.8:level=false:attack=1:release=30" \
-        "$ogg" "voices/peds/$2.ogg"
+        "$ogg" "$2.ogg"
+}
+street() {
+    level "Voices/Peds/$1" "voices/peds/$2" "${@:3}"
 }
 men="Male/Elevenlabs voices/voice_preview_"
 women="Female/ElevenLabs/voice_preview_"
@@ -187,3 +190,50 @@ for number in {1..22}; do
     street "Male/Filmcow SFX/scream $number.wav" "man_cry_$number" -13
 done
 street "${men}commander blake (1).mp3" man_cry_23 -13
+
+# The police and the West Gang.
+cop() { # number of the recording, target
+    level "Voices/Cops/voice_preview_ronny ratze - saxonian soldier$1.mp3" "voices/peds/cop_$2" -14
+}
+cop "" freeze
+cop "(1)" open_fire
+cop "(2)" the_law
+cop "(3)" dead
+cop "(4)" arrest
+cop "(5)" running
+cop "(6)" resisting_arrest
+cop "(7)" resisting
+gang() { # number of the recording, target, loudness in LUFS
+    level "Voices/West Gang/voice_preview_deion - deep, rhythmic, and smooth$1.mp3" "voices/peds/gang_$2" "$3"
+}
+gang "" whats_up_homie -16
+gang "(12)" whats_up_bro -16
+gang "(11)" sup -16
+gang "(10)" dont_mess -15
+gang "(1)" die -14
+gang "(2)" die_too -14
+gang "(3)" west_gang_now -14
+gang "(4)" break_bones -15
+gang "(5)" insult -14
+gang "(6)" shoot_him -14
+gang "(7)" for_money -15
+gang "(8)" curse -14
+gang "(9)" crime_life -15
+
+# Blood and death: torn off limbs, breaking bones, what a bullet does, and the
+# last breaths of a man. The long recordings hold several in a row.
+mkdir -p "$audio/gore"
+gore="Blood & death sound effect"
+level "$gore/blood-splatter-explode.mp3" gore/burst -14 0.05:1.45
+level "$gore/community-hugecrack.mp3" gore/crack_1 -16
+level "$gore/bones_crunch_human_bone.mp3" gore/crack_2 -16 5.0:6.2
+level "$gore/bones_crunch_human_bone.mp3" gore/crack_3 -16 18.4:19.3
+level "$gore/squishes.mp3" gore/squish_1 -17 0.36:0.9
+level "$gore/squishes.mp3" gore/squish_2 -17 1.84:2.7
+level "$gore/squishes.mp3" gore/squish_3 -17 3.7:4.5
+level "$gore/squishes.mp3" gore/squish_4 -17 5.96:6.9
+level "$gore/squishes.mp3" gore/squish_5 -17 8.0:8.7
+level "$gore/squelches.mp3" gore/squish_6 -19 2.98:3.95
+level "$gore/pfranzen__guy-choking.mp3" gore/choke_1 -17 1.37:3.7
+level "$gore/man-choking-on-blood.wav" gore/choke_2 -18 2.7:6.75
+level "$gore/man-choking-on-blood.wav" gore/choke_3 -18 9.9:14.4

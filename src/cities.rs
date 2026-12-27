@@ -44,10 +44,11 @@ impl City {
         if position.x < BORDER { Self::Torina } else { Self::Seaside }
     }
 
-    /// The edges of the rooms, less a step.
+    /// The edges of the rooms, less a step. Seaside City goes on to the west,
+    /// over the open sea to the vacation island and a little beyond.
     pub fn bounds(self) -> [Vec2; 2] {
         match self {
-            Self::Seaside => [Vec2::splat(80.0), Vec2::new(12220.0, 9920.0)],
+            Self::Seaside => [Vec2::new(-9500.0, 80.0), Vec2::new(12220.0, 9920.0)],
             Self::Torina => {
                 [TORINA_CORNER + Vec2::splat(80.0), TORINA_CORNER + Vec2::new(17620.0, 14320.0)]
             }

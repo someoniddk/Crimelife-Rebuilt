@@ -157,6 +157,7 @@ pub fn fly_thrown(
         if thing.speed < 1.0 {
             effects.write(Effect::Explosion {
                 at: flat,
+                z: 0.0,
                 by_player: true,
                 power: 1.0,
             });
@@ -222,6 +223,7 @@ pub fn burn(
                     cause: Cause::Fire,
                     push: Vec2::ZERO,
                     by_player: !fire.lasting,
+                    hit: None,
                 });
             }
         }

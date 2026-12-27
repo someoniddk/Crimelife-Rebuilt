@@ -436,7 +436,7 @@ pub fn look_around(
     pad: Res<Pad>,
     mut rig: ResMut<CameraRig>,
 ) {
-    if dialogs.map || dialogs.menu_open() {
+    if dialogs.map || dialogs.menu_open() || dialogs.scene {
         return;
     }
     let locked = windows

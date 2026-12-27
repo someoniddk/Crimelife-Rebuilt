@@ -6,6 +6,7 @@ use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
+use crate::gore::Limb;
 use crate::modelfmt::{
     build_mesh, build_parts_mesh, cutout_material, floor_mesh, gm_to_bevy, ModelCache, Part,
 };
@@ -64,6 +65,27 @@ impl Library<'_> {
             rot_y: 0.0,
         };
         let mesh = build_parts_mesh(&self.cache, &[part])
+            .map(|mesh| self.meshes.add(mesh))
+            .unwrap_or_default();
+        self.store.parts.insert(key, mesh.clone());
+        mesh
+    }
+
+    /// `part`, but of a whole body only the triangles of one limb.
+    pub fn limb(&mut self, model: &str, limb: Limb, scale: [f32; 3], offset: [f32; 3]) -> Handle<Mesh> {
+        let [a, b, c] = scale.map(f32::to_bits);
+        let [d, e, f] = offset.map(f32::to_bits);
+        let key = (format!("{model}/{limb:?}"), [a, b, c, d, e, f]);
+        if let Some(mesh) = self.store.parts.get(&key) {
+            return mesh.clone();
+        }
+        let mut cache = ModelCache::default();
+        if let Some(whole) = self.cache.models.get(model) {
+            cache.models.insert(model.into(), limb.cut_from(model, whole));
+        }
+        let translation = [0, 1, 2].map(|axis| offset[axis] * scale[axis]);
+        let part = Part { model, scale, translation, rot_y: 0.0 };
+        let mesh = build_parts_mesh(&cache, &[part])
             .map(|mesh| self.meshes.add(mesh))
             .unwrap_or_default();
         self.store.parts.insert(key, mesh.clone());
@@ -142,6 +164,11 @@ impl Library<'_> {
             .standing_picture
             .get_or_insert_with(|| self.meshes.add(standing_square()))
             .clone()
+    }
+
+    #[cfg(test)]
+    pub fn images_for_tests(&self, image: Image) -> Handle<Image> {
+        self.server.add(image)
     }
 
     pub fn image(&self, texture: &str) -> Handle<Image> {

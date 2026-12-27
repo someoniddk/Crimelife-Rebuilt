@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::audio::{GameAudio, Sfx};
 use crate::interiors::Place;
+use crate::island;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::player::{FollowCamera, PlayerState};
@@ -400,7 +401,8 @@ pub fn show_sky(
     audio.rain(if outdoors { strength } else { strength * 0.25 });
 
     for (flake, mut transform, mut visibility) in &mut snow {
-        visibility.set_if_neq(show(outdoors));
+        // Nobody goes on holiday to where it snows.
+        visibility.set_if_neq(show(outdoors && !island::is_warm(flake.at.truncate())));
         let at = gm_to_bevy(flake.at.to_array());
         *transform = Transform::from_translation(at).with_rotation(towards_eye(at));
     }

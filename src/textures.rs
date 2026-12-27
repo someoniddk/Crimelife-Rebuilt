@@ -58,7 +58,7 @@ pub fn add_mipmaps(
     }
 }
 
-fn build_mipmaps(image: &mut Image) {
+pub fn build_mipmaps(image: &mut Image) {
     let descriptor = &image.texture_descriptor;
     let (width, height) = (descriptor.size.width, descriptor.size.height);
     let supported = matches!(
@@ -77,7 +77,7 @@ fn build_mipmaps(image: &mut Image) {
     if cutout {
         fill_transparent_colour(data, width as usize, height as usize);
     }
-    let target = coverage(data, 1.0);
+    let target = if cutout { coverage(data, 1.0) } else { 0.0 };
 
     let mut level = data.clone();
     let mut size = (width as usize, height as usize);
@@ -106,28 +106,19 @@ fn build_mipmaps(image: &mut Image) {
 /// Average 2x2 blocks, weighting colour by alpha so cut-out edges stay clean.
 fn halve(pixels: &[u8], (width, height): (usize, usize)) -> Vec<u8> {
     let mut half = Vec::with_capacity(pixels.len() / 4);
-    for y in 0..height / 2 {
-        for x in 0..width / 2 {
-            let mut colour = [0u32; 3];
-            let mut plain = [0u32; 3];
-            let mut alpha = 0u32;
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let start = ((y * 2 + dy) * width + x * 2 + dx) * 4;
-                let weight = pixels[start + 3] as u32;
-                alpha += weight;
-                for channel in 0..3 {
-                    let value = pixels[start + channel] as u32;
-                    colour[channel] += value * weight;
-                    plain[channel] += value;
-                }
-            }
-            for channel in 0..3 {
-                half.push(match alpha {
-                    0 => plain[channel] / 4,
-                    _ => colour[channel] / alpha,
-                } as u8);
-            }
-            half.push((alpha / 4) as u8);
+    let row = width * 4;
+    for rows in pixels.chunks_exact(row * 2).take(height / 2) {
+        let (upper, lower) = rows.split_at(row);
+        for (upper, lower) in upper.chunks_exact(8).zip(lower.chunks_exact(8)) {
+            let block = [&upper[..4], &upper[4..], &lower[..4], &lower[4..]];
+            let [a, b, c, d] = block.map(|pixel| [pixel[0] as u32, pixel[1] as u32, pixel[2] as u32, pixel[3] as u32]);
+            let alpha = a[3] + b[3] + c[3] + d[3];
+            // Most pictures are solid, and then there is nothing to weigh.
+            let average = |n: usize| match alpha {
+                0 | 1020 => (a[n] + b[n] + c[n] + d[n]) / 4,
+                _ => (a[n] * a[3] + b[n] * b[3] + c[n] * c[3] + d[n] * d[3]) / alpha,
+            };
+            half.extend_from_slice(&[average(0) as u8, average(1) as u8, average(2) as u8, (alpha / 4) as u8]);
         }
     }
     half

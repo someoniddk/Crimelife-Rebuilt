@@ -71,6 +71,8 @@ Put a file in `assets/` at the same path it has in the game's own
 | `torina/`        | the Torina City town file and its parts; `torina/sheepway/` has the levels and shapes of the cinema's arcade game |
 
 What passers-by say is in `audio/voices/peds/`, one `.ogg` file for each line.
+The police's lines there begin with `cop_` and the West Gang's with `gang_`.
+Sounds of blood and breaking bones are in `audio/gore/`.
 
 While it snows (25 to 29 December), the ground comes from `textures/snow/`,
 under the same names. A mod that changes the ground can bring its own snowy

@@ -12,6 +12,7 @@ use crate::crime::{Crime, PaintShop, FULL_HEALTH};
 use crate::dialog::Dialogs;
 use crate::interiors::Place;
 use crate::intro::Intro;
+use crate::island;
 use crate::npcs::Ped;
 use crate::physics::{turn_between, vector_direction};
 use crate::player::{CameraRig, PlayerState};
@@ -335,7 +336,12 @@ fn setup_minimap(commands: &mut Commands, picture: &dyn Fn(String) -> Handle<Ima
                 HudPart::Map,
                 sprite("s_sprMinimap_0"),
                 spot(0.0, 0.0, MAP_PICTURE.x, MAP_PICTURE.y),
-            ));
+            ))
+            .with_children(|map| {
+                // Far off to the left, where the town's picture has long ended.
+                let [low, high] = island::ON_THE_MAP.map(|at| on_picture(island::MIDDLE + at));
+                map.spawn((sprite(island::MAP_PICTURE), spot(low.x, low.y, high.x - low.x, high.y - low.y)));
+            });
             for index in 0..BEACON_DOTS {
                 panel.spawn((
                     HudPart::MapBeacon(index),
@@ -562,7 +568,12 @@ pub(crate) fn update_hud(
     (notices, beacons): (Res<Notices>, Res<Beacons>),
     (clock, place, camera): (Res<Clock>, Res<Place>, Res<CameraRig>),
     (assets, mut in_torina): (Res<AssetServer>, Local<bool>),
-    (driving, arcade, triumph): (Res<DrivingState>, Res<crate::arcade::Arcade>, Res<Triumph>),
+    (driving, arcade, triumph, wardrobe): (
+        Res<DrivingState>,
+        Res<crate::arcade::Arcade>,
+        Res<Triumph>,
+        Res<crate::wardrobe::Wardrobe>,
+    ),
     player: Res<PlayerState>,
     weapons: Res<WeaponState>,
     pictures: Res<HudPictures>,
@@ -764,8 +775,9 @@ pub(crate) fn update_hud(
             }
         }
         // While the player is dead, the screen belongs to `wasted.rs`, and
-        // while they play at the arcade machine to `arcade.rs`.
-        visible &= (crime.alive() && intro.is_over() && !arcade.open()) || matches!(part, HudPart::Curtain);
+        // while they play at the arcade machine to `arcade.rs`; so it does to
+        // `wardrobe.rs` in front of the mirror.
+        visible &= (crime.alive() && intro.is_over() && !arcade.open() && !wardrobe.open()) || matches!(part, HudPart::Curtain);
         visibility.set_if_neq(if visible {
             Visibility::Inherited
         } else {

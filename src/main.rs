@@ -8,6 +8,7 @@ mod arrival;
 mod audio;
 mod balls;
 mod beacons;
+mod blood;
 mod arcade;
 mod bowling;
 mod buildings;
@@ -25,10 +26,12 @@ mod film;
 mod fists;
 mod flames;
 mod grapple;
+mod ground;
 mod heroes;
 mod hud;
 mod interiors;
 mod intro;
+mod island;
 mod jobs;
 mod layers;
 mod library;
@@ -55,14 +58,18 @@ mod textures;
 mod thrown;
 mod townmap;
 mod traffic;
+mod tyres;
 mod vehicles;
 mod flight;
+mod gore;
 mod mods;
 mod scripting;
 mod trainer;
 mod triumph;
+mod wardrobe;
 mod wasted;
 mod water;
+mod wrecks;
 mod weapons;
 mod winter;
 mod world;
@@ -135,6 +142,7 @@ fn main() {
         .init_resource::<escape::Escape>()
         .add_message::<effects::Effect>()
         .add_message::<npcs::Harm>()
+        .add_message::<gore::Slain>()
         .add_message::<npcs::NewPed>()
         .add_message::<chatter::Provoked>()
         .init_resource::<chatter::Chatter>()
@@ -174,6 +182,7 @@ fn main() {
         .init_resource::<radio::Radio>()
         .init_resource::<textures::Tiles>()
         .init_resource::<townmap::MapView>()
+        .init_resource::<wardrobe::Wardrobe>()
         .init_resource::<wasted::Film>()
         .init_resource::<triumph::Triumph>()
         .add_systems(
@@ -181,12 +190,13 @@ fn main() {
             (
                 (
                     world::setup_world,
+                    island::setup_island,
                     player::setup_player,
                     vehicles::setup_vehicles,
                     npcs::setup_people,
                     weapons::setup_weapons,
                     pickups::setup_seaside,
-                    effects::setup_effects,
+                    (effects::setup_effects, tyres::setup_tyres, gore::setup_gore),
                     flames::setup_flames,
                     balls::setup_balls,
                     street::setup_street,
@@ -201,7 +211,7 @@ fn main() {
                     radio::setup_label,
                     dialog::setup_dialogs,
                     townmap::setup_map,
-                    wasted::setup_film,
+                    (wardrobe::setup_wardrobe, wasted::setup_film).chain(),
                     triumph::setup_triumph,
                     intro::setup_intro,
                     menu::setup_menu,
@@ -272,7 +282,14 @@ fn main() {
                 (
                     traffic::renew_traffic,
                     traffic::steer_traffic,
-                    (mods::tune_vehicles, vehicles::move_vehicles, vehicles::sink_vehicles).chain(),
+                    (
+                        mods::tune_vehicles,
+                        vehicles::move_vehicles,
+                        vehicles::sink_vehicles,
+                        tyres::kick_up,
+                        tyres::wear_off,
+                    )
+                        .chain(),
                     street::tumble,
                     tanks::fire_at_player,
                     balls::roll_balls,
@@ -292,21 +309,21 @@ fn main() {
                     .chain()
                     .run_if(interiors::in_town),
                 (
-                    npcs::populate,
+                    (npcs::populate, island::welcome_guests).chain(),
                     npcs::spawn_arrivals,
                     npcs::hear_shots,
                     npcs::run_over,
                     vehicles::spill_rider,
                     achievements::keep_count,
-                    npcs::suffer,
+                    (gore::wound, npcs::suffer, gore::dismember).chain(),
                     npcs::fear_guns,
                     npcs::see_lights_break,
                     npcs::run_riot,
                     chatter::speak,
                     npcs::live,
-                    npcs::char_figures,
+                    (npcs::char_figures, gore::keep_wounds, gore::move_pieces, gore::tidy).chain(),
                     actors::run_actors_over,
-                    vehicles::burn_and_explode,
+                    (blood::bleed, vehicles::burn_and_explode).chain(),
                     effects::show_effects,
                     effects::move_effects,
                     (
@@ -317,7 +334,7 @@ fn main() {
                         water::roll_waves,
                     )
                         .chain(),
-                    tanks::press_wrecks,
+                    wrecks::move_wrecks,
                     effects::collect_money,
                 )
                     .chain()
@@ -353,7 +370,12 @@ fn main() {
                     menu::play_theme,
                     (wasted::play, triumph::play).chain(),
                     intro::accompany,
-                    steps::show_steps,
+                    (
+                        wardrobe::dress_up,
+                        weapons::hold_weapon.run_if(wardrobe::is_open),
+                        steps::show_steps,
+                    )
+                        .chain(),
                     weapons::choose_weapon
                         .run_if(interiors::in_town)
                         .run_if(dialog::playing)
@@ -380,7 +402,7 @@ fn main() {
                     ambience::surround_player.run_if(menu::not_at_title),
                     (player::look_around, vehicles::aim_turrets, bowling::show).chain(),
                     player::camera_follow,
-                    wasted::film_view,
+                    (wasted::film_view, wardrobe::wardrobe_view).chain(),
                     intro::watch,
                     arrival::show_bag,
                     grapple::show_grapple,
@@ -404,7 +426,7 @@ fn main() {
                     (hud::update_hud, radio::show_label).chain(),
                     dialog::show_dialogs,
                     townmap::show_map,
-                    (wasted::show_film, triumph::show).chain(),
+                    (wasted::show_film, triumph::show, wardrobe::show_wardrobe).chain(),
                     intro::show_intro,
                     hud::show_fps,
                     pad::fill_hints,

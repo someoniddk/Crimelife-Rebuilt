@@ -38,6 +38,28 @@ pub const DISTANCES: [(&str, [f32; 2]); 3] = [
     ("Normal", [1125.0, 2250.0]),
     ("High", [1500.0, 3000.0]),
 ];
+/// How much violence is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gore {
+    /// Limbs come off, wounds and bruises are seen on the skin, and blood
+    /// stays on the ground.
+    Full,
+    /// As much blood as in the original.
+    Classic,
+    Off,
+}
+
+pub const GORE: [(&str, Gore); 3] =
+    [("Full", Gore::Full), ("Classic", Gore::Classic), ("No blood", Gore::Off)];
+/// How many people are about, in percent of the original's number.
+pub const CROWDS: [(&str, usize); 5] = [
+    ("Few", 50),
+    ("Original", 100),
+    ("Double", 200),
+    ("Busy (3x)", 300),
+    ("Packed (5x)", 500),
+];
+const FIRST_CROWD: usize = 1;
 /// Volumes and the speed of the mouse go in steps of this many percent.
 pub const STEP: i32 = 5;
 pub const MOUSE_RANGE: [i32; 2] = [20, 300];
@@ -61,6 +83,10 @@ pub struct Settings {
     pub distance: usize,
     /// Number in `SMOOTHING`.
     pub smoothing: usize,
+    /// Number in `GORE`.
+    pub gore: usize,
+    /// Number in `CROWDS`.
+    pub crowd: usize,
     pub vsync: bool,
     /// `global.showfps`
     pub show_fps: bool,
@@ -87,6 +113,8 @@ impl Default for Settings {
             size: FIRST_SIZE,
             distance: DISTANCES.len() - 1,
             smoothing: SMOOTHING.len() - 1,
+            gore: 0,
+            crowd: FIRST_CROWD,
             vsync: true,
             show_fps: false,
             master: 100,
@@ -100,6 +128,15 @@ impl Default for Settings {
 impl Settings {
     pub fn keys(&self, action: Action) -> Pair {
         self.keys.get(&action).copied().unwrap_or([None, None])
+    }
+
+    pub fn gore(&self) -> Gore {
+        GORE[self.gore].1
+    }
+
+    /// So many people instead of `count` of the original.
+    pub fn crowd(&self, count: usize) -> usize {
+        (count * CROWDS[self.crowd].1).div_ceil(100)
     }
 
     /// What to press for an action, as it is written on the screen.
@@ -184,6 +221,7 @@ impl Settings {
                 .replace("{leave}", no)
                 .replace("{back}", no)
                 .replace("{look}", "LEFT STICK")
+                .replace("{turn}", "RIGHT STICK")
                 .replace("{paste}", pad::PadButton::West.label(brand));
         }
         let phone = match self.keys(Action::Phone)[0] {
@@ -209,6 +247,7 @@ impl Settings {
             .replace("{leave}", "F")
             .replace("{back}", "ESC")
             .replace("{look}", "MOVE MOUSE")
+            .replace("{turn}", "Q / E or MOUSE")
             .replace("{paste}", "CTRL+V")
     }
 
@@ -223,6 +262,8 @@ impl Settings {
         row("window", format!("{} {}", SIZES[self.size][0], SIZES[self.size][1]));
         row("distance", self.distance.to_string());
         row("smoothing", self.smoothing.to_string());
+        row("gore", self.gore.to_string());
+        row("crowd", self.crowd.to_string());
         row("vsync", (self.vsync as u8).to_string());
         row("show_fps", (self.show_fps as u8).to_string());
         row("master", self.master.to_string());
@@ -275,6 +316,8 @@ impl Settings {
         for (name, to, count) in [
             ("distance", &mut settings.distance, DISTANCES.len()),
             ("smoothing", &mut settings.smoothing, SMOOTHING.len()),
+            ("gore", &mut settings.gore, GORE.len()),
+            ("crowd", &mut settings.crowd, CROWDS.len()),
         ] {
             if let Some(value) = number(name).filter(|value| (0..count as i32).contains(value)) {
                 *to = value as usize;
@@ -435,6 +478,8 @@ mod tests {
             size: 4,
             distance: 0,
             smoothing: 1,
+            gore: 2,
+            crowd: 4,
             vsync: false,
             show_fps: true,
             master: 35,
@@ -455,8 +500,18 @@ mod tests {
     #[test]
     fn nonsense_in_the_file_does_no_harm() {
         assert_eq!(Settings::read(""), Settings::default());
-        let text = "mouse x\nmaster 900\ndistance 7\nwindow 3 4 5\nkey.Horn Banana\nkey.Jump\n";
+        let text = "mouse x\nmaster 900\ndistance 7\ngore 3\ncrowd -1\nwindow 3 4 5\nkey.Horn Banana\nkey.Jump\n";
         assert_eq!(Settings::read(text), Settings::default());
+    }
+
+    #[test]
+    fn the_town_is_as_full_as_the_original_unless_told_otherwise() {
+        let mut settings = Settings::default();
+        assert_eq!((settings.gore(), settings.crowd(8)), (Gore::Full, 8));
+        settings.crowd = 0;
+        assert_eq!((settings.crowd(8), settings.crowd(3)), (4, 2));
+        settings.crowd = CROWDS.len() - 1;
+        assert_eq!(settings.crowd(8), 40);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::grapple::Grapple;
 use crate::heroes::{Hero, TORSO};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
+use crate::gore::Hit;
 use crate::npcs::{Cause, Crew, Harm, NewPed, Ped};
 use crate::pad::Pad;
 use crate::physics::direction_vector;
@@ -423,6 +424,8 @@ pub struct Shot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Load {
     Bullet,
+    /// Of the AK: tears limbs off.
+    Rifle,
     Shell,
     Rocket,
     /// From a tank.
@@ -461,6 +464,22 @@ impl Shot {
             range: SHELL_RANGE,
             load: Load::Cannonball,
             shooter: Some(tank),
+        }
+    }
+
+    /// What it does to whom it hits at a place.
+    fn harms(&self, target: Entity, at: Vec3) -> Harm {
+        let (cause, push) = match self.load {
+            Load::Shell => (Cause::Shotgun, 4.0),
+            _ => (Cause::Bullet, 0.0),
+        };
+        let tears = matches!(self.load, Load::Shell | Load::Rifle);
+        Harm {
+            target,
+            cause,
+            push: self.way.truncate().normalize_or_zero() * push,
+            by_player: self.by_player(),
+            hit: Some(Hit { at, way: self.way, tears }),
         }
     }
 
@@ -786,6 +805,7 @@ pub(crate) fn use_weapon(
         WeaponKind::Sniper => (Load::Shell, 90.0, 2600.0),
         WeaponKind::Shotgun => (Load::Shell, 54.0, 450.0),
         WeaponKind::Rpg => (Load::Rocket, 28.0, 1400.0),
+        WeaponKind::Ak47 => (Load::Rifle, 54.0, 999.0),
         _ => (Load::Bullet, 54.0, 999.0),
     };
     // The AK fires two at a time.
@@ -900,7 +920,7 @@ pub(crate) fn fly_bullets(
     mut leavers: MessageWriter<NewPed>,
     mut bullets: Query<(Entity, &mut Bullet, &mut Stepped)>,
     peds: Query<(Entity, &Ped)>,
-    mut actors: Query<&mut Actor>,
+    mut actors: Query<(Entity, &mut Actor)>,
     mut vehicles: Query<(Entity, &mut Vehicle)>,
 ) {
     for (entity, mut bullet, mut stepped) in &mut bullets {
@@ -915,25 +935,19 @@ pub(crate) fn fly_bullets(
             bullet.at += shot.way * shot.speed / pieces;
             let (flat, z) = (bullet.at.truncate(), bullet.at.z);
 
-            if let Some(mut actor) = actors.iter_mut().find(|actor| actor.covers(flat, z)) {
+            if let Some((who, mut actor)) = actors.iter_mut().find(|(_, actor)| actor.covers(flat, z)) {
                 spent = true;
                 actor.harm();
-                effects.write(Effect::Blood { at: flat, z });
+                if !rocket {
+                    harm.write(shot.harms(who, bullet.at));
+                }
+                effects.write(Effect::Blood { at: flat, z, drops: 9 });
             }
             if by_player && !spent {
                 if let Some((target, _)) = peds.iter().find(|(_, ped)| ped.covers(flat, z)) {
                     spent = true;
                     if !rocket {
-                        let (cause, push) = match shot.load {
-                            Load::Shell => (Cause::Shotgun, 4.0),
-                            _ => (Cause::Bullet, 0.0),
-                        };
-                        harm.write(Harm {
-                            target,
-                            cause,
-                            push: shot.way.truncate().normalize_or_zero() * push,
-                            by_player,
-                        });
+                        harm.write(shot.harms(target, bullet.at));
                     }
                 }
             } else if driving.active.is_none()
@@ -943,7 +957,7 @@ pub(crate) fn fly_bullets(
                 spent = true;
                 if let Load::Law(damage) = shot.load {
                     crime.hurt(damage);
-                    effects.write(Effect::Blood { at: flat, z });
+                    effects.write(Effect::Blood { at: flat, z, drops: 9 });
                 }
             }
 
@@ -998,6 +1012,7 @@ pub(crate) fn fly_bullets(
         if spent && rocket && !wrecked {
             effects.write(Effect::Explosion {
                 at: bullet.at.truncate(),
+                z: bullet.at.z,
                 by_player,
                 power: if by_player { 1.0 } else { ARMY_POWER },
             });

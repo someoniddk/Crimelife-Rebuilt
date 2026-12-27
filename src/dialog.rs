@@ -99,6 +99,8 @@ pub struct Dialogs {
     pub map: bool,
     /// The main menu covers everything; see `menu.rs`.
     main_menu: bool,
+    /// The town stands still for a scene; see `wardrobe.rs`.
+    pub scene: bool,
     /// What has been typed into a `MenuKind::Link` or `Name` box.
     pub entry: String,
 }
@@ -150,7 +152,7 @@ impl Dialogs {
     }
 
     pub fn busy(&self) -> bool {
-        !self.pages.is_empty() || self.menu.is_some() || self.map || self.main_menu
+        !self.pages.is_empty() || self.menu.is_some() || self.map || self.main_menu || self.scene
     }
 
     /// Whether the main menu is on, or was until this frame.
@@ -274,7 +276,9 @@ pub fn read_keys(
     }
     let pressed = |choices: &[KeyCode]| choices.iter().any(|key| keys.just_pressed(*key));
     let yes = pressed(&[KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::KeyY]);
-    let on = yes || pressed(&[KeyCode::KeyE, KeyCode::Space]);
+    // In front of the wardrobe E turns the player around.
+    let turns = dialogs.pages.is_empty() && dialogs.showing(MenuKind::Wardrobe);
+    let on = yes || pressed(&[KeyCode::Space]) || !turns && pressed(&[KeyCode::KeyE]);
     let no = pressed(&[KeyCode::KeyN, KeyCode::Backspace]);
     let leave = no || pressed(&[KeyCode::KeyF]);
     let up = pressed(&[KeyCode::KeyW, KeyCode::ArrowUp]);
@@ -547,17 +551,12 @@ pub fn show_dialogs(
                 _ => settings.fill("{ok}  Continue"),
             }),
             DialogPart::MenuBox => {
-                // The wardrobe leaves the mirror free.
-                let narrow = menu.is_some_and(|menu| menu.kind == MenuKind::Wardrobe);
-                let width = Val::Px(if narrow { 210.0 } else { 390.0 });
-                if node.width != width {
-                    node.width = width;
-                }
-                visibility.set_if_neq(show(menu.is_some()));
+                // `wardrobe.rs` has a list of its own.
+                let drawn = menu.is_some_and(|menu| menu.kind != MenuKind::Wardrobe);
+                visibility.set_if_neq(show(drawn));
             }
             DialogPart::MenuTitle => say(menu.map_or(String::new(), |menu| menu.title.clone())),
             DialogPart::MenuKeys => say(settings.fill(match menu.map(|menu| menu.kind) {
-                Some(MenuKind::Wardrobe) => "UP / DOWN  Choose\nLEFT / RIGHT  Change\n{leave}  Done",
                 Some(MenuKind::Achievements) => "UP / DOWN  Scroll    {leave}  Close",
                 Some(MenuKind::Link) => "{paste}  Paste    {ok}  Play    {back}  Back",
                 Some(MenuKind::Name) => "{ok}  Done",
