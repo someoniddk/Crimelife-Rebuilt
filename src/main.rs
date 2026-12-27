@@ -274,7 +274,7 @@ fn main() {
                 (
                     grapple::swing,
                     vehicles::enter_and_leave,
-                    player::walk,
+                    (player::walk, player::feel_landing).chain(),
                     fists::fight,
                 )
                     .chain()

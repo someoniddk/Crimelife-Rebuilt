@@ -66,9 +66,9 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![Eric in the wardrobe](docs/new_wardrobe.jpg) | ![The graphics settings](docs/new_settings.jpg) |
 
-| Six stars, with five times as many people |
-| --- |
-| ![Police, army and West Gang all after the player](docs/new_six_stars.jpg) |
+| Six stars, with five times as many people | A helicopter flown into a house |
+| --- | --- |
+| ![Police, army and West Gang all after the player](docs/new_six_stars.jpg) | ![The helicopter blows up and the player falls](docs/new_crash.jpg) |
 
 <details>
 <summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
@@ -149,6 +149,11 @@ None of this was in the original games, or not like this.
   and legs; an explosion makes one limb vanish and sets the rest on fire.
   Too much? Under Settings, Graphics, `Gore and blood` can be set to `Classic`
   (as in the original) or `No blood`.
+- **Combat music**: at six stars the radio goes dead, and its third track plays
+  until you have shaken them off.
+- **Helicopter crashes**: flown fast into a building, the helicopter blows up at
+  once and you fall to the ground. From full health you live, unless you were
+  very high up. Slower, it only takes a dent.
 - **Drivers do not vanish**: whoever is at the wheel of a car that blows up is
   thrown out in flames, or gets out burning and drops dead.
 - **A real wardrobe**: the screen fades out and in, and you stand in front of the

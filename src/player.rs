@@ -7,11 +7,13 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use std::f32::consts::PI;
 
 use crate::actors::Actor;
+use crate::audio::{GameAudio, Sfx};
 use crate::cities::City;
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
 use crate::fists::Fists;
+use crate::flight::roof;
 use crate::grapple::Grapple;
 use crate::heroes::{Hero, Look};
 use crate::library::Library;
@@ -27,6 +29,7 @@ use crate::rig::{
 use crate::settings::Settings;
 use crate::steps::{Presses, Stepped};
 use crate::vehicles::{DrivingState, Vehicle};
+use crate::water::Splash;
 use crate::weapons::WeaponState;
 use crate::world::{CollisionWorld, INDOORS};
 
@@ -54,6 +57,16 @@ const LYING_STEPS: u32 = 30;
 const RISING_STEPS: u32 = 8;
 /// Highest point of the flight above the ground.
 const FLIGHT_HEIGHT: f32 = 20.0;
+
+/// Falling out of the sky hurts this much for every unit of height: from full
+/// health one lives through the crash and a fall from less than 400.
+const FALL_HARM: f32 = 0.1;
+/// Water is softer.
+const SPLASH_HARM: f32 = 0.04;
+/// How far from the crash one comes down, at least and at most: not under the
+/// wreck, if there is room.
+const FALL_NEAR: f32 = 80.0;
+const FALL_FAR: f32 = 900.0;
 
 /// `objplswiming`: as fast as walking, or 5.5 while running.
 const SWIM_SPEED: f32 = 3.0;
@@ -92,14 +105,80 @@ pub struct PlayerState {
     /// Back on their feet, though the player cannot move them yet.
     waking: bool,
     driving: bool,
-    /// Thrown off a bike, from where to where, and for how many steps now.
-    tumble: Option<(Vec2, Vec2, u32)>,
+    /// Thrown off a bike or out of a helicopter.
+    tumble: Option<Tumble>,
+    /// Came down in this step from so high, on land or not.
+    landed: Option<(f32, bool)>,
     /// Kept where the game wants them, out of sight, as while bowling.
     held: bool,
     /// In the sea.
     swim: Option<Swim>,
     /// The trainer lets the player fly about, outdoors.
     pub flying: bool,
+}
+
+/// A fall, from where to where.
+#[derive(Clone, Copy, Debug)]
+struct Tumble {
+    from: Vec2,
+    to: Vec2,
+    /// How high it began.
+    height: f32,
+    /// How far it goes up on the way.
+    arc: f32,
+    /// Steps in the air.
+    air: u32,
+    /// Ends in the water.
+    sea: bool,
+    /// For how many steps now.
+    steps: u32,
+}
+
+impl Tumble {
+    /// Place and height after so many steps.
+    fn at(&self, steps: u32) -> (Vec2, f32) {
+        let flown = (steps as f32 / self.air as f32).min(1.0);
+        let drop = self.height * (1.0 - flown * flown);
+        (self.from.lerp(self.to, flown), drop + self.arc * 4.0 * flown * (1.0 - flown))
+    }
+
+    /// Nothing is in the way.
+    fn is_clear(&self, world: &CollisionWorld) -> bool {
+        (1..self.air).all(|step| {
+            let (at, z) = self.at(step);
+            z >= roof(world, at)
+        })
+    }
+
+    /// Out of the sky to the nearest free ground or water that can be reached,
+    /// `back` first.
+    fn out_of_the_sky(
+        world: &CollisionWorld,
+        from: Vec2,
+        height: f32,
+        back: f32,
+        taken: impl Fn(Vec2) -> bool,
+    ) -> Self {
+        let air = ((2.0 * height / GRAVITY).sqrt() as u32).max(FLIGHT_STEPS);
+        let rings = ((FALL_FAR - FALL_NEAR) / 18.0) as u32;
+        let spots: Vec<Vec2> = (0..=rings)
+            .flat_map(|ring| (0..16).map(move |turn| (ring, turn)))
+            .map(|(ring, turn)| {
+                // To the left and the right in turn, away from behind.
+                let aside = (turn + 1) / 2 * if turn % 2 == 0 { 1 } else { -1 };
+                let way = direction_vector(back + aside as f32 * 22.5);
+                from + way * (FALL_NEAR + ring as f32 * 18.0)
+            })
+            .filter(|spot| !solid_at(world, spot.x, spot.y, 7.0) && !taken(*spot))
+            .collect();
+        let fall = |to: Vec2, arc: f32| Self { from, to, height, arc, air, sea: world.in_sea(to), steps: 0 };
+        [0.0, 40.0, 120.0]
+            .into_iter()
+            .flat_map(|arc| spots.iter().map(move |to| (*to, arc)))
+            .map(|(to, arc)| fall(to, arc))
+            .find(|fall| fall.is_clear(world))
+            .unwrap_or_else(|| fall(spots.first().copied().unwrap_or(from), 0.0))
+    }
 }
 
 /// How the swimmer floats and strokes.
@@ -142,6 +221,7 @@ impl Default for PlayerState {
             waking: false,
             driving: false,
             tumble: None,
+            landed: None,
             held: false,
             swim: None,
             flying: false,
@@ -189,7 +269,29 @@ impl PlayerState {
     /// Fly off a bike from `from` and come down at `to`.
     pub fn throw(&mut self, from: Vec2, to: Vec2, direction: f32) {
         self.place(from, direction);
-        self.tumble = Some((from, to, 0));
+        self.tumble = Some(Tumble {
+            from,
+            to,
+            height: 0.0,
+            arc: FLIGHT_HEIGHT,
+            air: FLIGHT_STEPS,
+            sea: false,
+            steps: 0,
+        });
+    }
+
+    /// Fall out of the sky, away from what is ahead.
+    pub fn fall(
+        &mut self,
+        world: &CollisionWorld,
+        from: Vec2,
+        height: f32,
+        direction: f32,
+        taken: impl Fn(Vec2) -> bool,
+    ) {
+        self.place(from, direction);
+        self.z = height;
+        self.tumble = Some(Tumble::out_of_the_sky(world, from, height, direction + 180.0, taken));
     }
 
     /// Stand still somewhere for the length of a step, not moved by the keys.
@@ -533,8 +635,8 @@ pub fn walk(
     let Ok((mut stepped, mut pose)) = body.single_mut() else {
         return;
     };
-    if let Some((from, to, steps)) = state.tumble {
-        tumble(&mut state, &mut pose, from, to, steps + 1, crime.alive());
+    if let Some(fall) = state.tumble {
+        tumble(&mut state, &mut pose, Tumble { steps: fall.steps + 1, ..fall }, crime.alive());
         stepped.set(state.root());
         return;
     }
@@ -736,13 +838,50 @@ fn swim_limbs(state: &mut PlayerState, pose: &mut Pose, running: bool) {
     pose.leg_spread = 0.0;
 }
 
-/// One step of a fall off a bike.
-fn tumble(state: &mut PlayerState, pose: &mut Pose, from: Vec2, to: Vec2, steps: u32, alive: bool) {
-    let flown = (steps as f32 / FLIGHT_STEPS as f32).min(1.0);
-    (state.x, state.y) = from.lerp(to, flown).into();
-    state.z = FLIGHT_HEIGHT * 4.0 * flown * (1.0 - flown);
+/// Coming down from high up hurts, and is heard.
+pub fn feel_landing(
+    mut state: ResMut<PlayerState>,
+    mut crime: ResMut<Crime>,
+    audio: Res<GameAudio>,
+    mut splashes: MessageWriter<Splash>,
+) {
+    if state.landed.is_none() {
+        return;
+    }
+    let Some((height, sea)) = state.landed.take().filter(|(height, _)| *height > 0.0) else {
+        return;
+    };
+    if sea {
+        audio.play(Sfx::HitWater);
+        for turn in 0..12 {
+            splashes.write(Splash(state.position() + direction_vector(turn as f32 * 30.0) * 9.0));
+        }
+        crime.hurt(height * SPLASH_HARM);
+    } else {
+        audio.play(Sfx::PedestrianRunOver);
+        crime.hurt(height * FALL_HARM);
+    }
+}
+
+/// One step of a fall off a bike or out of the sky.
+fn tumble(state: &mut PlayerState, pose: &mut Pose, fall: Tumble, alive: bool) {
+    let steps = fall.steps;
+    let (at, z) = fall.at(steps);
+    (state.x, state.y) = at.into();
+    state.z = z;
     state.vel = Vec2::ZERO;
-    let up = FLIGHT_STEPS + LYING_STEPS;
+    if steps == fall.air {
+        state.landed = Some((fall.height, fall.sea));
+        if fall.sea {
+            // One comes up swimming.
+            let landed = state.landed;
+            state.dive(at, state.dir);
+            state.landed = landed;
+            pose.stand();
+            return;
+        }
+    }
+    let up = fall.air + LYING_STEPS;
     if steps == 1 {
         // Flat on the ground, as `obj_plfallendown` lies.
         pose.goal = [0.0; 9];
@@ -757,14 +896,14 @@ fn tumble(state: &mut PlayerState, pose: &mut Pose, from: Vec2, to: Vec2, steps:
         pose.max_change = 12.0;
     }
     pose.step();
-    state.tumble = if !alive && flown >= 1.0 {
+    state.tumble = if !alive && steps >= fall.air {
         // Whoever does not get up again stays where they are.
         state.dying_steps = 31;
         None
     } else if steps >= up + RISING_STEPS {
         None
     } else {
-        Some((from, to, steps))
+        Some(fall)
     };
 }
 
@@ -955,7 +1094,8 @@ mod tests {
         let mut highest: f32 = 0.0;
         for steps in 1..=FLIGHT_STEPS + LYING_STEPS + RISING_STEPS {
             assert!(state.down(), "still down at {steps}");
-            tumble(&mut state, &mut pose, from, to, steps, true);
+            let fall = Tumble { steps, ..state.tumble.unwrap() };
+            tumble(&mut state, &mut pose, fall, true);
             highest = highest.max(state.z);
             if steps == FLIGHT_STEPS + LYING_STEPS - 1 {
                 assert!(pose.rot[LEAN] < -80.0, "lies flat");
@@ -969,9 +1109,45 @@ mod tests {
         let mut state = PlayerState::default();
         state.throw(from, to, 0.0);
         for steps in 1..=FLIGHT_STEPS {
-            tumble(&mut state, &mut pose, from, to, steps, false);
+            let fall = Tumble { steps, ..state.tumble.unwrap() };
+            tumble(&mut state, &mut pose, fall, false);
         }
         assert!(!state.down() && state.dying_steps > 30 && state.position() == to);
+    }
+
+    #[test]
+    fn out_of_the_sky_one_falls_past_the_houses_to_the_ground() {
+        // Beside and above all kinds of houses, and over the sea.
+        let towns = [
+            (crate::world::town_collision(), Vec2::new(3000.0, 3000.0)),
+            (crate::torina::collision(), City::Torina.bounds()[0] + 2000.0),
+        ];
+        let mut falls = 0;
+        for (world, corner) in &towns {
+            for number in 0..300 {
+                let from = corner + Vec2::new((number % 20) as f32 * 311.0, (number / 20) as f32 * 443.0);
+                let height = roof(world, from) + 60.0;
+                let mut state = PlayerState::default();
+                state.fall(world, from, height, 90.0, |_| false);
+                assert_eq!((state.position(), state.z), (from, height));
+                let fall = state.tumble.unwrap();
+                assert!(!solid_at(world, fall.to.x, fall.to.y, 7.0), "{from} into {}", fall.to);
+                assert!(fall.is_clear(world), "{from} to {}", fall.to);
+                let mut pose = Pose::default();
+                let mut steps = 0;
+                while state.down() {
+                    steps += 1;
+                    assert!(steps < 200);
+                    tumble(&mut state, &mut pose, Tumble { steps, ..fall }, true);
+                }
+                assert_eq!(state.landed, Some((height, fall.sea)));
+                assert_eq!(state.position(), fall.to);
+                assert_eq!(state.swimming(), fall.sea);
+                assert!(fall.sea || state.z == 0.0);
+                falls += 1;
+            }
+        }
+        assert_eq!(falls, 600);
     }
 
     #[test]

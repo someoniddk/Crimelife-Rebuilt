@@ -32,6 +32,9 @@ const LIFT: f32 = 3.0;
 const LOWEST_ROOF: f32 = 40.0;
 /// A hit faster than this dents it.
 pub const DENTING: f32 = 5.0;
+/// Flown into a building faster than this, it blows up at once (the user's
+/// wish; the original only stops it).
+pub const CRASHING: f32 = 8.0;
 /// One gets out once it is lower than this.
 pub const LANDED: f32 = 2.0;
 /// With nobody at the stick, the rotor loses this much of its turn a step:
@@ -98,8 +101,23 @@ fn strikes(world: &CollisionWorld, vehicle: &Vehicle, position: Vec2) -> bool {
     vehicle.altitude < floor(world, vehicle, position)
 }
 
-/// One step of flying with the player at the stick. Returns the speed of a hit.
-pub fn fly(vehicle: &mut Vehicle, keys: FlightKeys, world: &CollisionWorld) -> Option<f32> {
+/// What it flew into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub speed: f32,
+    /// Something that can be seen and is as high as this, not the edge of the
+    /// town or the air over a low fence.
+    wall: bool,
+}
+
+impl Hit {
+    pub fn crashes(&self) -> bool {
+        self.wall && self.speed > CRASHING
+    }
+}
+
+/// One step of flying with the player at the stick.
+pub fn fly(vehicle: &mut Vehicle, keys: FlightKeys, world: &CollisionWorld) -> Option<Hit> {
     let mut rng = rand::thread_rng();
     let flight = &mut vehicle.flight;
     flight.spin = 24.0 + rng.gen_range(0.0..12.0);
@@ -193,7 +211,10 @@ pub fn fly(vehicle: &mut Vehicle, keys: FlightKeys, world: &CollisionWorld) -> O
         if strikes(world, vehicle, next) && !already {
             vehicle.flight.speed = 0.0;
             vehicle.motion.velocity = Vec2::ZERO;
-            return Some(speed.abs());
+            let wall = vehicle.outline(next, vehicle.motion.heading).into_iter().any(|point| {
+                world.solid(point.x, point.y) && world.height_at(point) > vehicle.altitude
+            });
+            return Some(Hit { speed: speed.abs(), wall });
         }
         vehicle.position = next;
     }
@@ -346,6 +367,32 @@ mod tests {
             assert_eq!(hit.is_some(), stopped, "at {altitude}");
             assert_eq!(heli.position.x < wall.x, stopped, "at {altitude}");
         }
+    }
+
+    #[test]
+    fn flown_fast_into_a_house_it_crashes() {
+        // The map of Seaside City that tests have knows no heights.
+        let world = crate::torina::collision();
+        let house = |at: Vec2| world.height_at(at) > 100.0;
+        let open = |at: Vec2| (0..13).all(|piece| !world.solid(at.x + piece as f32 * 25.0 - 100.0, at.y));
+        let [low, _] = crate::cities::City::Torina.bounds();
+        let start = (0..200_000)
+            .map(|number| low + Vec2::new((number % 500) as f32, (number / 500) as f32) * 32.0)
+            .find(|at| open(*at) && house(*at + Vec2::X * 300.0))
+            .expect("a house to the east");
+        let forward = FlightKeys { forward: true, ..default() };
+        // From where it stands it is as fast as it gets, or slow.
+        for (speed, crashes) in [(TOP_SPEED, true), (CRASHING - 1.0, false)] {
+            let mut heli = parked(&HELICOPTER, start, 0.0);
+            heli.altitude = 60.0;
+            let hit = (0..800).find_map(|_| {
+                heli.flight.speed = speed;
+                fly(&mut heli, forward, &world)
+            });
+            assert_eq!(hit.unwrap().crashes(), crashes, "{hit:?}");
+        }
+        // The air above a low fence, or the edge of the town, is no wall.
+        assert!(!Hit { speed: TOP_SPEED, wall: false }.crashes());
     }
 
     #[test]

@@ -1742,8 +1742,13 @@ pub fn move_vehicles(
         if vehicle.spec.flies {
             if vehicle.driven_by_player() {
                 let hit = flight::fly(vehicle, flight_keys(&doing, &pad), &collision);
-                if let Some(impact) = hit.filter(|impact| *impact > flight::DENTING) {
-                    crash(vehicle, impact, Sfx::WallHit, player.position());
+                match hit {
+                    // It blows up in this very step.
+                    Some(hit) if hit.crashes() => vehicle.health = 0.0,
+                    Some(hit) if hit.speed > flight::DENTING => {
+                        crash(vehicle, hit.speed, Sfx::WallHit, player.position());
+                    }
+                    _ => {}
                 }
             } else {
                 flight::settle(vehicle, &collision);
@@ -2081,15 +2086,22 @@ pub fn burn_and_explode(
             continue;
         }
         if driving.active == Some(entity) {
-            let spot = way_out(vehicle, &collision).unwrap_or(vehicle.position);
-            player.place(spot, vehicle.motion.heading);
+            // Out of the sky one falls, and is hurt again on the ground.
+            let aloft = vehicle.altitude >= flight::LANDED;
+            if aloft {
+                let taken = |at: Vec2| vehicles.iter().any(|(_, other)| other.covers(at, 7.0));
+                player.fall(&collision, vehicle.position, vehicle.altitude, vehicle.motion.heading, taken);
+            } else {
+                let spot = way_out(vehicle, &collision).unwrap_or(vehicle.position);
+                player.place(spot, vehicle.motion.heading);
+            }
             if let Ok((mut stepped, mut visibility)) = body.single_mut() {
                 stepped.jump(player.root());
                 *visibility = Visibility::Inherited;
             }
             driving.active = None;
             driving.active_name = None;
-            crime.hurt(25.0);
+            crime.hurt(if aloft { 10.0 } else { 25.0 });
         }
         if matches!(vehicle.driver, Driver::Autopilot(_)) {
             // On the side where the player can see it, if there is room.
@@ -2629,6 +2641,23 @@ pub(crate) mod tests {
         assert_eq!(press_enter(&mut app), Some(heli), "not up there");
         app.world_mut().get_mut::<Vehicle>(heli).unwrap().altitude = 1.0;
         assert_eq!(press_enter(&mut app), None, "landed, one gets out");
+    }
+
+    #[test]
+    fn whoever_crashes_a_helicopter_falls_out_of_the_sky() {
+        let (mut app, heli) = helipad();
+        app.add_message::<Effect>().add_systems(Update, burn_and_explode.after(enter_and_leave));
+        assert_eq!(press_enter(&mut app), Some(heli));
+        {
+            let mut vehicle = app.world_mut().get_mut::<Vehicle>(heli).unwrap();
+            (vehicle.altitude, vehicle.health) = (150.0, 0.0);
+        }
+        app.update();
+        assert!(app.world().get_entity(heli).is_err(), "it is gone at once");
+        let player = app.world().resource::<PlayerState>();
+        assert!(player.down() && player.z == 150.0);
+        assert_eq!(app.world().resource::<DrivingState>().active, None);
+        assert!(app.world().resource::<Crime>().alive());
     }
 
     #[test]

@@ -723,7 +723,7 @@ impl Arcade {
         !matches!(self.stage, Stage::Off)
     }
 
-    fn game(&self) -> Option<&Game> {
+    pub(crate) fn game(&self) -> Option<&Game> {
         match &self.stage {
             Stage::Playing(game) | Stage::Naming(game) => Some(game),
             Stage::Table { game, .. } => game.as_ref(),

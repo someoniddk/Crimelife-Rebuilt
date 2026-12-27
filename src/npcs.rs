@@ -48,6 +48,8 @@ const FOUND: f32 = 40.0;
 const VANISH_DISTANCE: f32 = 1100.0;
 /// Those on the vacation island are seen from far out at sea.
 const HOLIDAY_OVER: f32 = 5500.0;
+/// So far down the back of whoever lies in the sun touches the towel.
+const LYING_LOWER: f32 = -1.3;
 /// On the back, legs stretched out.
 const SUNBATHING: [f32; 9] = [90.0, 0.0, 90.0, 0.0, 14.0, 0.0, -14.0, 0.0, 90.0];
 /// Within this distance people run from gunfire, and police take notice.
@@ -1615,6 +1617,8 @@ pub fn live(
         // The limp body turns about its middle.
         let height = if matches!(ped.state, State::Flying { .. }) {
             ped.z + 12.0
+        } else if ped.lying() {
+            LYING_LOWER
         } else {
             ped.z
         };

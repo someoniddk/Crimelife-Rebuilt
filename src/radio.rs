@@ -25,11 +25,13 @@ use symphonia::core::formats::{SeekMode, SeekTo, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::units::{Time as Moment, Timestamp};
 
+use crate::arcade::Arcade;
 use crate::audio::GameAudio;
+use crate::cinema::Cinema;
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::intro::Intro;
-use crate::menu::MainMenu;
+use crate::menu::{not_at_title, MainMenu};
 use crate::mixer::{Resampler, Song};
 use crate::modelfmt::asset;
 use crate::progress::bare_run;
@@ -47,6 +49,10 @@ const MOST_SONGS: usize = 20_000;
 const CLASSIC_GAIN: f32 = 0.5;
 /// Music of today is made much louder than that of the original.
 const OWN_GAIN: f32 = 0.3;
+/// What plays while the whole town is after the player, louder than a radio
+/// (the user's wish).
+const COMBAT: usize = 3;
+const COMBAT_GAIN: f32 = 0.6;
 /// The sound of tuning is heard this long before the new station.
 pub const TUNING_SECONDS: f32 = 0.9;
 /// How long the name of a song can be read, and how long it fades.
@@ -413,6 +419,8 @@ pub struct Radio {
     /// The player has just got in: songs do not start at their beginning.
     midway: bool,
     on_air: Option<OnAir>,
+    /// The music of six stars, instead of any station.
+    combat: Option<OnAir>,
     /// Seconds until the new station can be heard.
     tuning: f32,
     /// What is written on the screen, and for how long.
@@ -506,6 +514,17 @@ impl Radio {
         }
     }
 
+    /// The combat music starts, or begins again once it is over.
+    fn fight(&mut self) {
+        let again = match &self.combat {
+            None => true,
+            Some(on) => on.song.is_over() && !on.broken.load(Ordering::Relaxed),
+        };
+        if again {
+            self.combat = Some(OnAir::new(Station::Classic(COMBAT), false));
+        }
+    }
+
     fn anywhere(&self) -> usize {
         rand::thread_rng().gen_range(0..self.order.len().max(1))
     }
@@ -516,12 +535,15 @@ fn step(place: usize, way: isize, count: usize) -> usize {
 }
 
 /// Everything that happens to the radio. Runs in every frame.
+#[allow(clippy::too_many_arguments)]
 pub fn play_radio(
     time: Res<Time<Real>>,
     doing: Res<Doing>,
     driving: Res<DrivingState>,
     settings: Res<Settings>,
     audio: Res<GameAudio>,
+    (crime, menu): (Res<Crime>, Res<MainMenu>),
+    (cinema, arcade): (Res<Cinema>, Res<Arcade>),
     mut radio: ResMut<Radio>,
 ) {
     let radio = &mut *radio;
@@ -533,6 +555,28 @@ pub fn play_radio(
     let was_on = radio.on_air.is_some();
     if let Some(place) = radio.rearrange(settings.radio) {
         radio.place = place;
+    }
+    if crime.rampage() && not_at_title(menu) {
+        // All stations are off the air until it is over.
+        radio.vehicle = driving.active;
+        if radio.on_air.take().is_some() || radio.combat.is_none() {
+            (radio.tuning, radio.label_left) = (0.0, 0.0);
+            audio.end_tuning();
+        }
+        let pressed = [Action::NextSong, Action::LastSong, Action::RadioSwitch];
+        if radio.vehicle.is_some() && pressed.into_iter().any(|action| doing.just_pressed(action)) {
+            radio.say("NO RADIO AT SIX STARS");
+        }
+        radio.fight();
+        // A film and the arcade have music of their own.
+        let heard = radio.combat.as_ref().filter(|_| !cinema.playing() && arcade.game().is_none());
+        audio.radio(heard.map(|on| &on.song), COMBAT_GAIN);
+        return;
+    }
+    if radio.combat.take().is_some() {
+        // The radio comes back on by itself, if it was on.
+        radio.midway = true;
+        radio.label_left = 0.0;
     }
     // The station went away with the choice that was made.
     let lost = was_on && radio.on_air.is_none();
@@ -706,7 +750,11 @@ pub(crate) fn show_label(
         let (words, shade) = match line {
             Label::Song => (radio.label.clone(), Color::srgb(1.0, 0.96, 0.80)),
             Label::Keys => (
-                settings.fill("{next_song} next     {last_song} back     {radio} radio on / off"),
+                if radio.combat.is_some() {
+                    String::new()
+                } else {
+                    settings.fill("{next_song} next     {last_song} back     {radio} radio on / off")
+                },
                 Color::srgb(0.8, 0.8, 0.8),
             ),
         };
@@ -785,6 +833,31 @@ mod tests {
             }
         }
         assert!(arrange(Source::Mixed, &[], &mut rng).iter().all(classic));
+    }
+
+    #[test]
+    fn the_combat_music_is_the_third_track_and_begins_again() {
+        let mut radio = Radio::default();
+        radio.fight();
+        let on = radio.combat.as_ref().unwrap();
+        assert_eq!(on.station, Station::Classic(3));
+        let song = on.song.clone();
+        radio.fight();
+        assert!(Arc::ptr_eq(&song, &radio.combat.as_ref().unwrap().song), "it goes on");
+
+        // One that is over.
+        let (handle, mut mixer) = mixer();
+        let (sender, parts) = sync_channel(1);
+        drop(sender);
+        let over = Arc::new(Song::new(parts));
+        radio.combat.as_mut().unwrap().song = over.clone();
+        handle.radio(Some(&over), 1.0);
+        for _ in 0..200 {
+            mixer.by_ref().take(RATE as usize / 50).for_each(drop);
+        }
+        assert!(over.is_over());
+        radio.fight();
+        assert!(!radio.combat.as_ref().unwrap().song.is_over());
     }
 
     #[test]

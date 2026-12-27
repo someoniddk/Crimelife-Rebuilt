@@ -27,6 +27,21 @@ const HIP_HEIGHT: f32 = 1.0;
 const ARM_HEIGHT: f32 = 1.2;
 const FOREARM_HEIGHT: f32 = 2.0;
 
+/// Leaning further than this many degrees, the limbs begin to go along with the
+/// torso, and by the second they hang on it wholly.
+const JOINING: [f32; 2] = [15.0, 45.0];
+
+/// Where a limb begins that is at `height` when standing. The original turns
+/// torso, arms and legs each about a point of its own; walking, nobody sees
+/// that, but whoever lies down would come apart.
+fn joined(pose: &Pose, height: f32) -> Vec3 {
+    let lean = pose.rot[LEAN];
+    let share = ((lean.abs() - JOINING[0]) / (JOINING[1] - JOINING[0])).clamp(0.0, 1.0);
+    let offset = Vec3::Y * (height - BODY_HEIGHT);
+    let turned = Quat::from_rotation_z(lean.to_radians()) * offset;
+    Vec3::Y * (BODY_HEIGHT + pose.waist) + offset.lerp(turned, share)
+}
+
 /// Joint angles over one walk cycle: `sin(phase) * swing + rest`.
 pub struct Stride {
     swing: [f32; 8],
@@ -147,15 +162,13 @@ impl JointKind {
         let roll = |degrees: f32| Quat::from_rotation_x(degrees.to_radians());
         let side = |joint: usize| if joint < LEFT_ARM { 1.0 } else { -1.0 };
         let lean = swing(pose.rot[LEAN]);
-        let (height, rotation) = match self {
-            Self::Body => (BODY_HEIGHT + pose.waist, lean),
-            Self::ArmBase => (ARM_HEIGHT + pose.waist, lean),
+        let up = |height: f32| Vec3::Y * height;
+        let (at, rotation) = match self {
+            Self::Body => (up(BODY_HEIGHT + pose.waist), lean),
+            Self::ArmBase => (joined(pose, ARM_HEIGHT), lean),
             // Leaning lifts the forearms a little.
-            Self::ForearmBase => (
-                FOREARM_HEIGHT + pose.waist + pose.forearm_roll / 6.0,
-                lean,
-            ),
-            Self::Shoulder(joint) => (SHOULDER_HEIGHT, swing(pose.rot[joint])),
+            Self::ForearmBase => (joined(pose, FOREARM_HEIGHT + pose.forearm_roll / 6.0), lean),
+            Self::Shoulder(joint) => (up(SHOULDER_HEIGHT), swing(pose.rot[joint])),
             Self::Elbow(joint, elbow) => {
                 let bend = swing(pose.rot[joint]);
                 let rotation = bend * roll(side(joint) * pose.forearm_roll);
@@ -170,14 +183,11 @@ impl JointKind {
                 }
                 return Transform::from_translation(at).with_rotation(rotation);
             }
-            Self::Hip(side) => (
-                HIP_HEIGHT + pose.waist,
-                roll(side as f32 * pose.leg_spread),
-            ),
-            Self::Thigh(joint) => (0.0, swing(pose.rot[joint])),
-            Self::Knee(joint) => (-LIMB_LENGTH, swing(pose.rot[joint])),
+            Self::Hip(side) => (joined(pose, HIP_HEIGHT), roll(side as f32 * pose.leg_spread)),
+            Self::Thigh(joint) => (Vec3::ZERO, swing(pose.rot[joint])),
+            Self::Knee(joint) => (up(-LIMB_LENGTH), swing(pose.rot[joint])),
         };
-        Transform::from_xyz(0.0, height, 0.0).with_rotation(rotation)
+        Transform::from_translation(at).with_rotation(rotation)
     }
 }
 
@@ -435,6 +445,30 @@ mod tests {
         // Hanging down nothing changes.
         let (with, without) = (ends(0.0, 0.0, Some(elbow)).1, ends(0.0, 0.0, None).1);
         assert!(with.translation.distance(without.translation) < 0.001);
+    }
+
+    #[test]
+    fn whoever_lies_down_stays_in_one_piece() {
+        // Where the limbs begin, seen from the torso.
+        let seen = |pose: &Pose| {
+            let body = JointKind::Body.place(pose).to_matrix().inverse();
+            [JointKind::ArmBase, JointKind::ForearmBase, JointKind::Hip(0)]
+                .map(|kind| body.transform_point3(kind.place(pose).translation))
+        };
+        let standing = seen(&Pose::default());
+        for lean in [-90.0, -60.0, 60.0, 90.0] {
+            let mut pose = Pose { waist: 0.0, ..default() };
+            pose.rot[LEAN] = lean;
+            for (lying, standing) in seen(&pose).into_iter().zip(standing) {
+                assert!(lying.distance(standing) < 0.001, "{lean}: {lying} {standing}");
+            }
+        }
+        // Walking looks as in the original.
+        let mut pose = Pose::default();
+        pose.rot[LEAN] = -10.0;
+        assert_eq!(JointKind::Hip(0).place(&pose).translation.x, 0.0);
+        let arms = JointKind::ArmBase.place(&pose).translation;
+        assert!(arms.distance(Vec3::Y * (ARM_HEIGHT + STANDING_WAIST)) < 0.001);
     }
 
     #[test]

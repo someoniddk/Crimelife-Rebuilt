@@ -10,6 +10,7 @@ use crate::audio::{GameAudio, Track};
 use crate::cinema::Cinema;
 use crate::cities::City;
 use crate::clock::Clock;
+use crate::crime::Crime;
 use crate::interiors::{Place, Room};
 use crate::island;
 use crate::modelfmt::asset;
@@ -146,7 +147,7 @@ pub(crate) fn surround_player(
     (player, collision): (Res<PlayerState>, Res<CollisionWorld>),
     driving: Res<DrivingState>,
     audio: Res<GameAudio>,
-    cinema: Res<Cinema>,
+    (cinema, crime): (Res<Cinema>, Res<Crime>),
     fires: Query<&Blaze>,
     mut playing: Local<[Playing; TRACKS]>,
 ) {
@@ -172,7 +173,9 @@ pub(crate) fn surround_player(
     let wanted = loudness(&around);
     let step = FADE * time.delta_secs();
     for (number, (now, wanted)) in playing.iter_mut().zip(wanted).enumerate() {
-        let goal = wanted * VOLUME * cabin;
+        // Shops keep quiet while the combat music plays, see `radio.rs`.
+        let quiet = number == SHOP_MUSIC && crime.rampage();
+        let goal = if quiet { 0.0 } else { wanted * VOLUME * cabin };
         if goal > 0.0 && now.track.is_off() {
             let file = format!("audio/{}.ogg", FILES[number]);
             let start = if FILES[number].starts_with("ambience") { FADED_IN } else { 0.0 };
