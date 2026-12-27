@@ -16,7 +16,11 @@ use crate::torina::{Door, Drawing};
 use crate::dialog::{Dialogs, Question};
 use crate::holdup::Holdup;
 use crate::hud::Notices;
-use crate::interiors::{corner, entrance, way_out, Place, GUN_SHOP, TORINA_ROOMS};
+use crate::companions::Companions;
+use crate::interiors::{
+    asks_for_friends, corner, entrance, way_out, Place, AT_THE_DOOR, BRING_FRIENDS, GUN_SHOP,
+    GUN_SHOP_SIGN, TORINA_ROOMS,
+};
 use crate::library::Library;
 use crate::menu::MainMenu;
 use crate::modelfmt::{asset, build_mesh, gm_to_bevy};
@@ -304,6 +308,7 @@ pub fn visit(
     (mut player, mut camera, mut weapons): (ResMut<PlayerState>, ResMut<CameraRig>, ResMut<WeaponState>),
     (mut progress, mut bowling, holdup): (ResMut<Progress>, ResMut<Bowling>, Res<Holdup>),
     (mut saves, mut wardrobe): (MessageWriter<SaveGame>, ResMut<Wardrobe>),
+    mut companions: ResMut<Companions>,
     mut figure: Query<&mut Stepped, With<Player>>,
 ) {
     place.fade = (place.fade - 0.08).max(0.0);
@@ -329,9 +334,10 @@ pub fn visit(
         // What there is to do in the shop, `interiors::use_rooms` sees to.
         if room == GUN_SHOP {
             if beacons.entered(way_out(GUN_SHOP), Glow::Indoors) {
+                let peace = !crime.rampage() && !place.feud();
                 if let Some((back, facing)) = place.leave() {
                     go(&mut player, back, facing);
-                    if !crime.rampage() {
+                    if peace {
                         audio.say(Line::WeaponsGoodbye);
                     }
                 }
@@ -350,7 +356,7 @@ pub fn visit(
             if here.distance(bed) < NEAR {
                 notices.offer = "SAVE THE GAME".into();
             }
-            if beacons.entered(bed, Glow::Indoors) {
+            if beacons.entered(bed, Glow::Save) {
                 dialogs.ask(Question::Save, "Save your progress?\nSix hours will pass.");
             }
         }
@@ -433,7 +439,7 @@ pub fn visit(
                 "museum" => "MUSEUM".into(),
                 "bowling" => "BOWLING".into(),
                 "cinema" => "CINEMA".into(),
-                SHOP => "WEAPON-NATION".into(),
+                SHOP => GUN_SHOP_SIGN.into(),
                 _ => String::new(),
             };
         }
@@ -445,19 +451,33 @@ pub fn visit(
             );
             continue;
         }
+        let shop = *room == GUN_SHOP;
+        if entered && shop && asks_for_friends(&crime, &companions) {
+            dialogs.ask(Question::BringFriends, BRING_FRIENDS);
+            continue;
+        }
+        let answers = shop && player.position().distance(door.at) < AT_THE_DOOR;
+        let feud = answers.then(|| dialogs.answer(Question::BringFriends)).flatten();
+        if feud == Some(false) {
+            companions.wait_outside();
+        }
         // Into the house that has just been bought, as in Seaside City.
         let bought = bought && door.room == "house2";
-        if !(entered || bought) {
+        if !(entered || bought || feud.is_some()) {
             continue;
         }
         let back = outside(&world, door);
-        if *room == GUN_SHOP {
-            if !crime.rampage() {
+        if shop {
+            place.enter(GUN_SHOP, back, vector_direction(door.out));
+            if feud == Some(true) {
+                place.start_feud(companions.company());
+            }
+            let peace = !crime.rampage() && !place.feud();
+            if peace {
                 weapons.put_away();
             }
-            place.enter(GUN_SHOP, back, vector_direction(door.out));
             go(&mut player, entrance(GUN_SHOP), 270.0);
-            if !crime.rampage() {
+            if peace {
                 audio.say(Line::WeaponsWelcome);
             }
             break;

@@ -64,7 +64,7 @@ pub enum WeaponKind {
 
 /// Weapon numbers of the original, 0 being the empty hand, and Crimelife 2's
 /// flamethrower after them.
-const KINDS: usize = 12;
+pub const KINDS: usize = 12;
 
 impl WeaponKind {
     pub(crate) const ALL: [Self; 11] = [
@@ -91,6 +91,31 @@ impl WeaponKind {
             Self::Flamethrower => "hud_flamethrower".into(),
             _ => format!("s_HUD_Weapons_{}", self.id()),
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pistol => "PISTOL",
+            Self::Mk23 => "MK23",
+            Self::Shotgun => "SHOTGUN",
+            Self::Uzi => "UZI",
+            Self::Grenade => "GRENADES",
+            Self::Grappler => "GRAPPLING HOOK",
+            Self::Molotov => "MOLOTOVS",
+            Self::Ak47 => "AK-47",
+            Self::Rpg => "RPG-7",
+            Self::Sniper => "SNIPER RIFLE",
+            Self::Flamethrower => "FLAMETHROWER",
+        }
+    }
+
+    /// What friends of the player can use beside them: nothing that explodes or
+    /// burns everybody around.
+    pub fn for_friends(self) -> bool {
+        matches!(
+            self,
+            Self::Pistol | Self::Mk23 | Self::Shotgun | Self::Uzi | Self::Ak47 | Self::Sniper
+        )
     }
 
     fn action(self) -> Action {
@@ -142,7 +167,7 @@ impl WeaponKind {
     }
 
     /// Upper body with both arms on the gun.
-    fn aiming_body(self) -> &'static [&'static str] {
+    pub fn aiming_body(self) -> &'static [&'static str] {
         match self {
             Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => &[
                 "pltargeting0",
@@ -179,7 +204,7 @@ impl WeaponKind {
     }
 
     /// The same for Franky, in one piece.
-    fn franky_s_body(self) -> &'static str {
+    pub fn franky_s_body(self) -> &'static str {
         match self {
             Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => "fk_aim_pistol",
             Self::Grenade | Self::Molotov => "fk_aim_throw",
@@ -189,7 +214,7 @@ impl WeaponKind {
     }
 
     /// Needs both hands all the time.
-    fn two_handed(self) -> bool {
+    pub fn two_handed(self) -> bool {
         matches!(
             self,
             Self::Shotgun | Self::Ak47 | Self::Rpg | Self::Sniper | Self::Flamethrower
@@ -197,7 +222,7 @@ impl WeaponKind {
     }
 
     /// Sideways place of the gun in the hand, in model units.
-    fn grip(self) -> f32 {
+    pub fn grip(self) -> f32 {
         match self {
             Self::Mk23 => 0.68,
             Self::Uzi => 0.77,
@@ -236,7 +261,7 @@ impl WeaponKind {
         }
     }
 
-    fn ammo_per_pickup(self) -> u16 {
+    pub fn ammo_per_pickup(self) -> u16 {
         match self {
             Self::Pistol => 45,
             Self::Mk23 => 48,
@@ -308,6 +333,8 @@ pub struct WeaponState {
     kick: f32,
     /// Steps until the tank can fire again.
     cannon: u32,
+    /// What the player has fired in this step, for `companions.rs`.
+    pub fired: Option<WeaponKind>,
 }
 
 impl Default for WeaponState {
@@ -323,6 +350,7 @@ impl Default for WeaponState {
             targeting: false,
             kick: 0.0,
             cannon: 0,
+            fired: None,
         }
     }
 }
@@ -343,6 +371,17 @@ impl WeaponState {
     pub fn buy(&mut self, kind: WeaponKind, ammo: u16) {
         let mine = &mut self.ammo[kind.id()];
         *mine = mine.saturating_add(ammo);
+    }
+
+    /// Half of the ammunition for a friend, but as much as lies on the ground
+    /// with a gun if there is that much.
+    pub fn hand_over(&mut self, kind: WeaponKind, ammo: u16) -> u16 {
+        let given = (ammo / 2).max(kind.ammo_per_pickup()).min(ammo);
+        self.ammo[kind.id()] = ammo - given;
+        if given == ammo {
+            self.put_away();
+        }
+        given
     }
 
     pub fn put_away(&mut self) {
@@ -528,12 +567,17 @@ impl Shot {
     /// What the friends of the player fire, see `companions.rs`.
     pub fn by_friend(shooter: Entity, gun: WeaponKind, muzzle: Vec2, target: Vec3) -> Self {
         let from = muzzle.extend(23.0);
+        let load = match gun {
+            WeaponKind::Ak47 => Load::Rifle,
+            WeaponKind::Shotgun | WeaponKind::Sniper => Load::Shell,
+            _ => Load::Bullet,
+        };
         Self {
             from,
             way: (target - from).normalize_or(Vec3::X),
-            speed: 28.0,
+            speed: if gun == WeaponKind::Sniper { 60.0 } else { 28.0 },
             range: 450.0,
-            load: if gun == WeaponKind::Ak47 { Load::Rifle } else { Load::Bullet },
+            load,
             shooter: Some(shooter),
             gun: Some(gun),
         }
@@ -541,7 +585,7 @@ impl Shot {
 
     /// Meant for whoever is after the player, and hits nobody else.
     fn friendly(&self) -> bool {
-        !self.by_player() && matches!(self.load, Load::Bullet | Load::Rifle)
+        !self.by_player() && matches!(self.load, Load::Bullet | Load::Rifle | Load::Shell)
     }
 
     /// Whether the shot goes at somebody who stands there, hit or miss.
@@ -799,6 +843,7 @@ pub(crate) fn use_weapon(
         return;
     }
 
+    state.fired = Some(kind);
     state.reload = kind.reload_steps();
     state.shooting = SHOOTING_STEPS;
     state.kick = 1.0;

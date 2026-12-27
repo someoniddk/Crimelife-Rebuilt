@@ -78,6 +78,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![The police end the bowling game](docs/new_bowling.jpg) | ![Three ambulances at the hospital of Seaside City](docs/new_ambulances.jpg) |
 
+| In Gang Mayhem a blue box moves through town: stay in it | Friends help you up before you are wasted |
+| --- | --- |
+| ![Eric walks with the blue box to the next wave](docs/new_box.jpg) | ![Binnibon kneels beside Eric, who is down](docs/new_revive.jpg) |
+
+| Bring your friends to Weapon-Nation, and its dealer shoots | The race flag and the spinning floppy are back |
+| --- | --- |
+| ![The dealer fires at the player and three friends](docs/new_feud.jpg) | ![The flag over a race and the floppy where you save](docs/new_icons.jpg) |
+
 | The Horizon phone is back | Friends you can call: Binnibon and Gomez |
 | --- | --- |
 | ![The Horizon phone with its nine icons](docs/new_phone.jpg) | ![Eric with both friends, and the phone's list of friends](docs/new_friends.jpg) |
@@ -189,8 +197,12 @@ None of this was in the original games, or not like this.
   snow also lies on the ground, in both towns
 - **The Horizon phone** from Crimelife 3: map, trophies, camera, cheats, web, help
   and quit, plus wallpapers and friends (see [The Horizon phone](#the-horizon-phone))
-- **Friends to call**: Dominic Binnibon and Jango Gomez of Miami Traffic 3 follow
-  you, ride in your car and shoot at whoever is after you
+- **Friends to call**: Dominic Binnibon and Jango Gomez of Miami Traffic 3, and
+  Eric or Franky, whichever you do not play. They follow you, ride in your car,
+  come into buildings and shoot at whoever is after you. Give them your gun, or
+  use one gun a lot and they get the same. If you go down they help you up
+- **Weapon-Nation's dealer hates your friends**: take them into his shop and he
+  tells you what he thinks of them, then shoots. Or let them wait outside
 - **Cars that hit you**: a fast one throws you through the air, and you get up
   again. From two stars on the police run you down on purpose
 - **A trainer**: CHEATS on the phone, `` ` `` (the key under Esc) or numpad `*`.
@@ -240,7 +252,10 @@ None of this was in the original games, or not like this.
   Both sides begin with fists; each wave unlocks a better gun for you, and the
   gang's guns get better too. Every five waves bring health and armor. Survive
   10, then 30, 50 and 100 waves for $2000, $8000, $15,000 and $40,000; after
-  that you can play without end. Your own weapons are put aside meanwhile
+  that you can play without end. Your own weapons are put aside meanwhile.
+  You have to stay inside a box of blue light, which moves on to another place
+  every few waves; outside of it you have ten seconds to come back. The police
+  keep out of it
 - **Hunted by squads**: police and FBI, the army and the West Gang each move as a
   group, wait for each other and come by different streets. If you block the
   street, their cars ram their way through or go around, and other traffic drives
@@ -425,10 +440,19 @@ back; you can walk on meanwhile. On a controller use the D-pad.
 | CHEATS | The trainer, once it is unlocked |
 | THEMES | Seven wallpapers: the original five, Miami Traffic, and your last photo |
 | WEB | Opens a website in your browser, after asking |
-| FRIENDS | Call Binnibon or Gomez; choose them again to send them home |
+| FRIENDS | Call Binnibon, Gomez, or the hero you do not play; choose them again to send them home |
 
-If a friend goes down, walk up and press `E` to help them. If nobody does for 40
-seconds they go to hospital, and can be called again a minute later.
+If a friend goes down, another one helps them once the fight is over, or you do:
+walk up and press `E`. If nobody does for 40 seconds they go to hospital, and can
+be called again a minute later.
+
+If you go down and a friend is near, you lie there for 12 seconds. They come and
+help you up; only if the time runs out you are wasted.
+
+To give a friend the gun you hold, stand close, look at them and press `F` (pay).
+They use it until it is empty, or until they are knocked down and drop it. They
+take pistols, the Uzi, the shotgun, the AK-47 and the sniper rifle, but nothing
+that explodes or burns.
 
 ## The trainer
 

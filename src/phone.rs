@@ -21,6 +21,7 @@ use crate::companions::{Companions, Friend, Status};
 use crate::controls::{Action, Doing, Input};
 use crate::crime::Crime;
 use crate::dialog::{Dialogs, Question};
+use crate::heroes::Hero;
 use crate::hud::Notices;
 use crate::interiors::Place;
 use crate::intro::Intro;
@@ -192,7 +193,7 @@ fn develop_last(phone: &mut Phone) {
     phone.developing = Some(Mutex::new(receiver));
 }
 
-fn help(settings: &Settings) -> [String; 3] {
+fn help(settings: &Settings) -> [String; 4] {
     [
         "HORIZON PHONE\nThe arrow keys choose, ENTER or SPACE opens, F goes back.\n\
          You can walk on while you hold it, but not drive."
@@ -201,8 +202,13 @@ fn help(settings: &Settings) -> [String; 3] {
             "Get in and out with {enter}, pay with {pay}, start a side job with {job} \
              and look at the map with {map}. {phone} opens this phone, and answers it.",
         ),
-        "FRIENDS come when you call them: they follow you, ride with you and shoot at \
-         whoever is after you. If one of them goes down, walk up and help them.\n\
+        settings.fill(
+            "FRIENDS come when you call them: they follow you, ride with you, go into \
+             buildings with you and shoot at whoever is after you. Look at one and press \
+             {pay} to give them the gun you hold.\n\
+             If one of you goes down, the others help. Friends must come soon, or you die.",
+        ),
+        "THEMES change the wallpaper.\n\
          CHEATS open in Torina City, and in Seaside City once all missions are done."
             .to_string(),
     ]
@@ -345,8 +351,9 @@ pub fn use_phone(
         }
         Screen::Friends => {
             let way = if wish.way.y != 0 { wish.way.y } else { wish.way.x };
-            phone.contact = turned(phone.contact, way, Friend::ALL.len());
-            let friend = Friend::ALL[phone.contact];
+            let contacts = Friend::contacts(progress.hero);
+            phone.contact = turned(phone.contact, way, contacts.len());
+            let friend = contacts[phone.contact];
             if wish.back {
                 heard = Some(Sfx::MenuLeave);
                 phone.screen = Screen::Home;
@@ -459,9 +466,9 @@ pub(crate) enum PhonePart {
     Lock,
     Title,
     Foot,
-    Contact(usize),
-    ContactState(usize),
-    Caller(usize),
+    Contact(Friend),
+    ContactState(Friend),
+    Caller(Friend),
     CallerName,
     CallState,
 }
@@ -524,29 +531,30 @@ pub fn setup_phone(mut commands: Commands, assets: Res<AssetServer>) {
                 ));
                 screen.spawn((PhonePart::Home, picture("phone_home"), whole.clone()));
                 screen.spawn((PhonePart::Lock, picture("phone_locked"), spot(LOCK_AT, Vec2::splat(25.0))));
-                for (number, friend) in Friend::ALL.into_iter().enumerate() {
-                    let row = Vec2::new(5.0, 25.0 + number as f32 * 44.0);
+                for friend in Friend::ALL {
+                    // Whichever of the two heroes is not played has the last row.
+                    let row = Vec2::new(5.0, 25.0 + (friend as usize).min(2) as f32 * 31.5);
                     screen
                         .spawn((
-                            PhonePart::Contact(number),
-                            spot(row, Vec2::new(97.0, 40.0)),
+                            PhonePart::Contact(friend),
+                            spot(row, Vec2::new(97.0, 30.0)),
                             BackgroundColor(Color::BLACK),
                         ))
                         .with_children(|card| {
                             card.spawn((
                                 picture(&friend.photo()),
-                                spot(Vec2::splat(3.0), Vec2::splat(34.0)),
+                                spot(Vec2::splat(2.0), Vec2::splat(26.0)),
                             ));
-                            let name = friend.name().to_uppercase().replace(' ', "\n");
-                            card.spawn((words(name, 7.5), spot(Vec2::new(40.0, 4.0), Vec2::new(56.0, 20.0))));
+                            let name = friend.short();
+                            card.spawn((words(name.into(), 8.0), spot(Vec2::new(33.0, 4.0), Vec2::new(63.0, 11.0))));
                             card.spawn((
-                                PhonePart::ContactState(number),
+                                PhonePart::ContactState(friend),
                                 words(String::new(), 6.5),
-                                spot(Vec2::new(40.0, 27.0), Vec2::new(56.0, 9.0)),
+                                spot(Vec2::new(33.0, 17.0), Vec2::new(63.0, 9.0)),
                             ));
                         });
                     screen.spawn((
-                        PhonePart::Caller(number),
+                        PhonePart::Caller(friend),
                         picture(&friend.photo()),
                         spot(Vec2::new(23.5, 26.0), Vec2::splat(60.0)),
                     ));
@@ -569,14 +577,14 @@ fn state_line(status: Status) -> &'static str {
     }
 }
 
-fn foot(phone: &Phone, wallpaper: usize, companions: &Companions) -> String {
+fn foot(phone: &Phone, wallpaper: usize, companions: &Companions, hero: Hero) -> String {
     match phone.screen {
         Screen::Home => phone.note.clone(),
         Screen::Themes if wallpaper == OWN_PHOTO && phone.photo.is_none() => {
             "TAKE A PHOTO FIRST".into()
         }
         Screen::Themes => format!("<  {}  >", WALLPAPERS[wallpaper]),
-        Screen::Friends => match companions.status(Friend::ALL[phone.contact]) {
+        Screen::Friends => match companions.status(Friend::contacts(hero)[phone.contact]) {
             Status::Here | Status::Comes(_) => "SEND HOME".into(),
             _ => "CALL".into(),
         },
@@ -651,10 +659,11 @@ pub fn show_phone(
                     Screen::Call { .. } => "CALL".into(),
                 })
             }
-            PhonePart::Foot => say = Some(foot(&phone, settings.wallpaper, &companions)),
-            PhonePart::Contact(number) => {
-                visible = phone.screen == Screen::Friends;
-                let colour = if number == phone.contact {
+            PhonePart::Foot => say = Some(foot(&phone, settings.wallpaper, &companions, progress.hero)),
+            PhonePart::Contact(friend) => {
+                let contacts = Friend::contacts(progress.hero);
+                visible = phone.screen == Screen::Friends && contacts.contains(&friend);
+                let colour = if friend == contacts[phone.contact] {
                     Color::srgba(0.1, 0.45, 0.8, 0.85)
                 } else {
                     Color::srgba(0.0, 0.0, 0.0, 0.55)
@@ -663,11 +672,11 @@ pub fn show_phone(
                     background.set_if_neq(BackgroundColor(colour));
                 }
             }
-            PhonePart::ContactState(number) => {
-                say = Some(state_line(companions.status(Friend::ALL[number])).into());
+            PhonePart::ContactState(friend) => {
+                say = Some(state_line(companions.status(friend)).into());
             }
-            PhonePart::Caller(number) => {
-                visible = caller.is_some_and(|(friend, ..)| friend == Friend::ALL[number]);
+            PhonePart::Caller(friend) => {
+                visible = caller.is_some_and(|(calls, ..)| calls == friend);
             }
             PhonePart::CallerName => {
                 visible = caller.is_some();

@@ -24,6 +24,15 @@ const PLATE_TURN: f32 = 120.0;
 const SIGN: f32 = 32.0;
 const SIGN_HEIGHT: f32 = 31.0;
 const SIGN_TEXTURE: &str = "b_forsale";
+/// `Save_icon`: a floppy disk 16 wide at four fifths of its size, from 8 to
+/// 20.8 up, its top row at the bottom. And the chequered flag in the marker of
+/// a race, 28 wide and from 20 to 40 up.
+const FLOPPY: (&str, Vec2, f32, bool) = ("b_background1468", Vec2::splat(12.8), 14.4, true);
+const FLAG: (&str, Vec2, f32, bool) = ("b_background1983", Vec2::new(28.0, 20.0), 30.0, false);
+/// Not in the original: Gang Mayhem has a skull, and the garage the car that
+/// stands for it on the map.
+const SKULL: (&str, Vec2, f32, bool) = ("mayhem_skull", Vec2::splat(20.0), 30.0, false);
+const CAR: (&str, Vec2, f32, bool) = ("s_sprite6601_0", Vec2::splat(18.0), 26.0, false);
 /// The glow of every beacon, light below and dark above.
 const GLOW_TEXTURE: &str = "b_background1436";
 
@@ -51,9 +60,13 @@ pub enum Glow {
     Yellow,
     /// The same inside buildings, low enough to look over.
     Indoors,
+    /// The same, where the game can be saved.
+    Save,
     /// Missions, with the initial of who gives them.
     Purple(Letter),
-    /// Races.
+    /// Where a race begins.
+    Race,
+    /// What a race leads past.
     Aqua,
     /// The garage that pays for stolen cars.
     Red,
@@ -66,9 +79,9 @@ pub enum Glow {
 impl Glow {
     pub fn colour(self) -> [u8; 3] {
         match self {
-            Self::Yellow | Self::Indoors => [255, 255, 0],
+            Self::Yellow | Self::Indoors | Self::Save => [255, 255, 0],
             Self::Purple(_) => [190, 30, 190],
-            Self::Aqua => [0, 255, 255],
+            Self::Aqua | Self::Race => [0, 255, 255],
             Self::Red => [255, 30, 30],
             Self::Orange => [255, 120, 0],
             Self::ForSale => [255, 255, 255],
@@ -77,10 +90,26 @@ impl Glow {
 
     /// What turns in the middle: a picture, its size, how high up, and
     /// whether it is kept upside down as Game Maker's walls want it.
-    fn plate(self) -> Option<(&'static str, f32, f32, bool)> {
+    fn plate(self) -> Option<(&'static str, Vec2, f32, bool)> {
         match self {
-            Self::Purple(letter) => Some((letter.texture(), PLATE, PLATE_HEIGHT, false)),
-            Self::ForSale => Some((SIGN_TEXTURE, SIGN, SIGN_HEIGHT, true)),
+            Self::Purple(letter) => {
+                Some((letter.texture(), Vec2::splat(PLATE), PLATE_HEIGHT, false))
+            }
+            Self::ForSale => Some((SIGN_TEXTURE, Vec2::splat(SIGN), SIGN_HEIGHT, true)),
+            Self::Save => Some(FLOPPY),
+            Self::Race => Some(FLAG),
+            Self::Orange => Some(SKULL),
+            Self::Red => Some(CAR),
+            _ => None,
+        }
+    }
+
+    /// The sign of a side mission on the maps.
+    pub fn sign(self) -> Option<&'static str> {
+        match self {
+            Self::Race => Some("s_sprite6551_0"),
+            Self::Red => Some("s_sprite6601_0"),
+            Self::Orange => Some("mayhem_sign"),
             _ => None,
         }
     }
@@ -120,7 +149,7 @@ impl Beacons {
 
     pub fn show(&mut self, at: Vec2, glow: Glow) {
         let (radius, height) = match glow {
-            Glow::Indoors => (RADIUS, 9.0),
+            Glow::Indoors | Glow::Save => (RADIUS, 9.0),
             Glow::Red => (RADIUS, 20.0),
             Glow::Aqua => (RADIUS * 2.0, 70.0),
             Glow::ForSale => (RADIUS, 50.0),
@@ -228,8 +257,8 @@ pub fn draw_beacons(
 #[derive(Component)]
 pub(crate) struct Plate;
 
-/// Letters that turn above the missions and signs in houses for sale, as the
-/// original draws them.
+/// Letters that turn above the missions, signs in houses for sale and what else
+/// `Glow::plate` has, as the original draws them.
 pub fn draw_letters(
     mut commands: Commands,
     mut library: Library,
@@ -241,11 +270,11 @@ pub fn draw_letters(
     >,
 ) {
     let turn = Quat::from_rotation_y((time.elapsed_secs() * PLATE_TURN).to_radians());
-    let place = |at: Vec2, (_, size, height, flipped): (&str, f32, f32, bool)| {
-        let tall = if flipped { -size } else { size };
+    let place = |at: Vec2, (_, size, height, flipped): (&str, Vec2, f32, bool)| {
+        let tall = if flipped { -size.y } else { size.y };
         Transform::from_translation(gm_to_bevy([at.x, at.y, height]))
             .with_rotation(turn)
-            .with_scale(Vec3::new(size, tall, size))
+            .with_scale(Vec3::new(size.x, tall, 1.0))
     };
     let mut wanted = beacons
         .list
@@ -282,6 +311,21 @@ mod tests {
     fn step(beacons: &mut Beacons, here: Vec2) -> bool {
         beacons.begin(here, false);
         beacons.entered(SPOT, Glow::Purple(Letter::Friend(Hero::Franky)))
+    }
+
+    #[test]
+    fn every_sign_has_its_picture() {
+        use Glow::*;
+        let textures = crate::modelfmt::asset_root().join("textures");
+        for glow in [Save, Race, Red, Orange, ForSale, Purple(Letter::Bruno)] {
+            let (name, size, height, _) = glow.plate().unwrap();
+            assert!(image::open(textures.join(format!("{name}.png"))).is_ok(), "{name}");
+            assert!(height - size.y / 2.0 > 5.0, "{glow:?} stands in the ground");
+        }
+        for name in [Race, Red, Orange].map(|glow| glow.sign().unwrap()) {
+            assert!(image::open(textures.join(format!("{name}.png"))).is_ok(), "{name}");
+        }
+        assert!(Aqua.plate().is_none() && Aqua.sign().is_none(), "only where it begins");
     }
 
     #[test]

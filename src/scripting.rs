@@ -537,7 +537,8 @@ pub fn run_scripts(
         }
         state.driving = driving;
     }
-    let alive = game.crime.alive();
+    // Not while a friend can still help.
+    let alive = game.crime.alive() || game.crime.is_down();
     if state.alive && !alive {
         call(&mut scripts, &mut game, "on_wasted", vec![]);
     }

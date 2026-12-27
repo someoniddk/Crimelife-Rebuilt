@@ -264,11 +264,18 @@ pub enum Line {
     OnlineMercy,
     /// Asked for more.
     OnlineBroke,
+    /// The dealer about the friends the player brings along: a cheetah, the
+    /// other hero, and how many they are.
+    WeaponsCatboy,
+    WeaponsEric,
+    WeaponsFranky,
+    WeaponsThree,
+    WeaponsFour,
 }
 
 impl Line {
     /// In declaration order: every way to say it, as files in `audio/voices`.
-    const FILES: [&'static [&'static str]; 25] = [
+    const FILES: [&'static [&'static str]; 30] = [
         &["burgers_welcome"],
         &["burgers_order_1", "burgers_order_2"],
         &["burgers_sold_1", "burgers_sold_2", "burgers_sold_3", "burgers_sold_4"],
@@ -294,6 +301,11 @@ impl Line {
         &["online_gives_in"],
         &["online_mercy"],
         &["online_broke"],
+        &["weapons_catboy"],
+        &["weapons_eric"],
+        &["weapons_franky"],
+        &["weapons_three"],
+        &["weapons_four"],
     ];
 }
 
@@ -938,7 +950,7 @@ mod tests {
             assert!(clip.is_ok_and(|clip| (0.3..8.5).contains(&clip.seconds())), "{name}");
         }
         assert_eq!(Remark::GangCrimeLife as usize + 1, Remark::FILES.len());
-        assert_eq!(Line::OnlineBroke as usize + 1, Line::FILES.len());
+        assert_eq!(Line::WeaponsFour as usize + 1, Line::FILES.len());
     }
 
     #[test]

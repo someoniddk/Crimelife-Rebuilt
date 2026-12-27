@@ -251,7 +251,7 @@ pub fn play_story(
         story.play = Some(play);
         return;
     }
-    let outcome = if scene.crime.alive() {
+    let outcome = if scene.crime.alive() || scene.crime.is_down() {
         step(&mut play, &mut scene, &props, &mut story.ringing)
     } else {
         Outcome::Failed

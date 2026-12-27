@@ -212,7 +212,7 @@ fn main() {
                     balls::setup_balls,
                     street::setup_street,
                     grapple::setup_grapple,
-                    interiors::setup_interiors,
+                    (interiors::setup_interiors, mayhem::setup_walls).chain(),
                     missions::setup_missions,
                 )
                     .chain(),
@@ -287,7 +287,7 @@ fn main() {
                     .run_if(intro::is_over),
                 (
                     grapple::swing,
-                    (companions::help_up, vehicles::enter_and_leave).chain(),
+                    (companions::help_up, companions::give_gun, vehicles::enter_and_leave).chain(),
                     (player::walk, player::feel_landing).chain(),
                     fists::fight,
                 )
@@ -364,6 +364,7 @@ fn main() {
                     flames::roar,
                     // Indoors they still answer the phone.
                     companions::accompany,
+                    mayhem::show_walls,
                     actors::act,
                     escape::watch,
                     crime::keep_score,

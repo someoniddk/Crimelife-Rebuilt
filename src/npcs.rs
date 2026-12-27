@@ -42,7 +42,9 @@ const MOST_GANG: usize = 3;
 /// Everybody after the player runs then, in pixels per step.
 const HUNT_SPEED: f32 = 2.0;
 const MAYHEM_SPEED: f32 = 3.2;
-const DEALERS_HEALTH: f32 = 80.0;
+pub const DEALERS_HEALTH: f32 = 80.0;
+/// To whoever survives one.
+const SHELL_DAMAGE: f32 = 32.0;
 /// The one townsman who fights back is hard to bring down.
 const FIGHTER_HEALTH: f32 = 60.0;
 /// This close to where the player was seen last they begin to look about.
@@ -568,6 +570,11 @@ impl NewPed {
         }
     }
 
+    /// Bears so much instead of the usual.
+    pub fn bearing(self, health: f32) -> Self {
+        Self { armed: Some((self.kind.gun(), health)), ..self }
+    }
+
     pub fn standing_for(self, actor: Entity) -> Self {
         Self { stands_for: Some(actor), ..self }
     }
@@ -802,7 +809,11 @@ pub fn populate(
         let most = [MOST_LAW, MOST_GANG].map(|most| settings.crowd(most));
         in_mayhem(about, most, rampage.wants_fighter(), &mut rng)
     } else {
-        PedKind::passer_by(crime.wanted, &mut rng)
+        match PedKind::passer_by(crime.wanted, &mut rng) {
+            // They keep out of Gang Mayhem.
+            PedKind::Law(_) if crime.truce() => PedKind::civilian(&mut rng),
+            kind => kind,
+        }
     };
     let size = squads::size(kind, crime.wanted);
     // More of a squad come where it is, and a new one from where no other is.
@@ -1326,6 +1337,8 @@ pub fn suffer(
         let law = ped.kind.crew().is_some();
         let survives = match harm.cause {
             Cause::Bullet => ped.health > 4.0,
+            // Only somebody who bears more than anybody else, `NewPed::bearing`.
+            Cause::Shotgun => ped.kind == PedKind::Clerk(Clerk::GunDealer) && ped.health > DEALERS_HEALTH,
             Cause::Blow { damage } => ped.health > damage,
             _ => false,
         };
@@ -1382,7 +1395,7 @@ pub fn suffer(
             continue;
         }
         if survives {
-            ped.health -= 4.0;
+            ped.health -= if harm.cause == Cause::Shotgun { SHELL_DAMAGE } else { 4.0 };
             ped.flinch = 3;
             provoked.write(Provoked { who: harm.target, occasion: Occasion::Hurt });
             continue;

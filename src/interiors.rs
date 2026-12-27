@@ -9,6 +9,7 @@ use crate::actors::{roam, spawn_actor, Role};
 use crate::audio::{GameAudio, Line, Sfx};
 use crate::beacons::{Beacons, Glow};
 use crate::clock::Clock;
+use crate::companions::{Companions, Friend};
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::{close, Choice, Dialogs, Menu, MenuKind, Question, Row};
 use crate::holdup::Holdup;
@@ -42,6 +43,8 @@ const fn room(number: u32, start: [f32; 2], exit: [f32; 2]) -> Plan {
 
 /// Weapon-Nation; Torina City has a door into it too.
 pub(crate) const GUN_SHOP: usize = 3;
+/// What the player reads in front of it.
+pub const GUN_SHOP_SIGN: &str = "WEAPON-NATION";
 pub(crate) const BURGERS: usize = 4;
 pub(crate) const ONLINE: usize = 5;
 /// Rooms of Crimelife 2, in `buildings.rs`, are numbered from here on.
@@ -229,6 +232,8 @@ struct Inside {
     room: usize,
     back: Vec2,
     facing: f32,
+    /// The friends brought along to somebody who cannot stand them.
+    feud: [bool; 4],
 }
 
 impl Place {
@@ -243,8 +248,25 @@ impl Place {
 
     /// Walk through a door into a room; out again later at `back`.
     pub fn enter(&mut self, room: usize, back: Vec2, facing: f32) {
-        self.inside = Some(Inside { room, back, facing });
+        self.inside = Some(Inside { room, back, facing, feud: [false; 4] });
         self.fade = 1.0;
+    }
+
+    /// Bring friends to the dealer of Weapon-Nation. There will be a fight.
+    pub fn start_feud(&mut self, guests: &[Friend]) {
+        if let Some(inside) = &mut self.inside {
+            inside.feud = Friend::ALL.map(|friend| guests.contains(&friend));
+        }
+    }
+
+    pub fn feud(&self) -> bool {
+        self.inside.is_some_and(|inside| inside.feud.contains(&true))
+    }
+
+    /// With whom the player came to that.
+    pub fn guests(&self) -> Vec<Friend> {
+        let feud = self.inside.map_or([false; 4], |inside| inside.feud);
+        Friend::ALL.into_iter().filter(|friend| feud[*friend as usize]).collect()
     }
 
     /// Leave the room: where to, and facing which way.
@@ -405,6 +427,7 @@ pub fn use_doors(
     mut camera: ResMut<CameraRig>,
     mut player: ResMut<PlayerState>,
     driving: Res<DrivingState>,
+    mut companions: ResMut<Companions>,
     audio: Res<GameAudio>,
     mut figure: Query<&mut Stepped, With<Player>>,
 ) {
@@ -430,7 +453,7 @@ pub fn use_doors(
             go(&mut player, inside.back, inside.facing);
             // With six stars they have other things to say: `holdup.rs`.
             match inside.room {
-                _ if crime.rampage() => {}
+                _ if crime.rampage() || place.feud() => {}
                 GUN_SHOP => audio.say(Line::WeaponsGoodbye),
                 BURGERS => audio.say(Line::BurgersGoodbye),
                 ONLINE => audio.say(Line::OnlineGoodbye),
@@ -460,6 +483,17 @@ pub fn use_doors(
         }
     }
     let on_foot = driving.active.is_none() && crime.alive();
+    let mut feud = false;
+    if let Some(door) = DOORS.iter().find(|door| {
+        door.room == GUN_SHOP && player.position().distance(door.at) < AT_THE_DOOR
+    }) {
+        if let Some(yes) = dialogs.answer(Question::BringFriends) {
+            (enter, feud) = (Some(door), yes);
+            if !yes {
+                companions.wait_outside();
+            }
+        }
+    }
     for door in &DOORS {
         // Houses for sale have the white glow and the sign of `BUYhouse1`.
         let for_sale = progress.houses.get(door.room).is_some_and(|owned| !owned);
@@ -470,7 +504,7 @@ pub fn use_doors(
         }
         if player.position().distance(door.at) < 70.0 {
             notices.offer = match door.room {
-                GUN_SHOP => "WEAPON-NATION".into(),
+                GUN_SHOP => GUN_SHOP_SIGN.into(),
                 BURGERS => "BURGERS WORLD".into(),
                 ONLINE => "@NLINESPOT".into(),
                 house if progress.houses[house] => "YOUR HOUSE".into(),
@@ -486,29 +520,40 @@ pub fn use_doors(
                 Question::BuyHouse(door.room),
                 format!("Purchase this house for {price}$?"),
             );
+        } else if door.room == GUN_SHOP && asks_for_friends(&crime, &companions) {
+            dialogs.ask(Question::BringFriends, BRING_FRIENDS);
         } else {
             enter = Some(door);
         }
     }
     if let Some(door) = enter {
-        if !crime.rampage() {
+        place.enter(door.room, door.at + door.out, door.facing);
+        if feud {
+            place.start_feud(companions.company());
+        }
+        let peace = !crime.rampage() && !place.feud();
+        if peace {
             weapons.put_away();
         }
-        place.inside = Some(Inside {
-            room: door.room,
-            back: door.at + door.out,
-            facing: door.facing,
-        });
-        place.fade = 1.0;
         go(&mut player, entrance(door.room), 270.0);
         match door.room {
-            _ if crime.rampage() => {}
+            _ if !peace => {}
             GUN_SHOP => audio.say(Line::WeaponsWelcome),
             BURGERS => audio.say(Line::BurgersWelcome),
             ONLINE => audio.say(Line::OnlineWelcome),
             _ => {}
         }
     }
+}
+
+/// This close to a door the player still stands in front of it.
+pub const AT_THE_DOOR: f32 = 90.0;
+pub const BRING_FRIENDS: &str =
+    "Take your friends in? The dealer hates them.\nThey wait outside if you say no.";
+
+/// With six stars he shoots anyway.
+pub fn asks_for_friends(crime: &Crime, companions: &Companions) -> bool {
+    !crime.rampage() && !companions.company().is_empty()
 }
 
 /// What there is to do in the rooms.
@@ -541,7 +586,7 @@ pub fn use_rooms(
         } else if near(house.wardrobe) {
             notices.offer = "WARDROBE".into();
         }
-        if beacons.entered(spot(room, house.save), Glow::Indoors) {
+        if beacons.entered(spot(room, house.save), Glow::Save) {
             dialogs.ask(Question::Save, "Save your progress?\nSix hours will pass.");
         }
         if beacons.entered(spot(room, house.wardrobe), Glow::Indoors) {
@@ -560,8 +605,8 @@ pub fn use_rooms(
         }
     }
 
-    // Nobody trades with somebody who has six stars.
-    let trades = !crime.rampage();
+    // Nobody trades with somebody who has six stars, or brings enemies along.
+    let trades = !crime.rampage() && !place.feud();
     if room == BURGERS && trades {
         if beacons.entered(spot(room, COUNTER), Glow::Indoors) {
             audio.say(Line::BurgersOrder);

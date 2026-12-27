@@ -277,6 +277,64 @@ friend "$gomez(5)" gomez_franky
 friend "$gomez(6)" gomez_eric
 friend "$gomez(7)" gomez_fight
 
+# Recorded later: about guns, about being helped, and small talk.
+friend "Binnibon/NEW/voice_preview_sheldon - quirky, clever, enthusiastic" binnibon_lost_gun
+friend "Binnibon/NEW/voice_preview_sheldon - quirky, clever, enthusiastic(1)" binnibon_no_ammo
+friend "Binnibon/NEW/voice_preview_sheldon - quirky, clever, enthusiastic(2)" binnibon_thanks
+friend "Binnibon/NEW/voice_preview_sheldon - quirky, clever, enthusiastic(3)" binnibon_gun_place
+friend "Binnibon/NEW/voice_preview_sheldon - quirky, clever, enthusiastic(4)" binnibon_dont_hurt_him
+friend "Binnibon/NEW/fefsf" binnibon_asks_gomez
+friend "Binnibon/NEW/hytjgvvcbc" binnibon_sheepway
+friend "Gomez/NEW/voice_preview_samar - deep & romantic lover boy" gomez_burgers
+friend "Gomez/NEW/voice_preview_samar - deep & romantic lover boy(1)" gomez_boogers
+friend "Gomez/NEW/voice_preview_samar - deep & romantic lover boy(2)" gomez_laughs
+friend "Gomez/NEW/voice_preview_samar - deep & romantic lover boy(3)" gomez_laughs_long
+friend "Gomez/NEW/hthtrhr" gomez_got_you
+
+# Eric and Franky, each of them a friend of the other.
+hero() { # folder and recording, target
+    level "Phone vocals/$1.mp3" "voices/friends/$2" -16
+}
+eric="Eric/voice_preview_vic - casual, young and natural"
+hero "$eric" eric_franky
+hero "$eric(1)" eric_great_to_see_you
+hero "$eric(2)" eric_been_a_while
+hero "$eric(3)" eric_no_ammo
+hero "$eric(4)" eric_lost_gun
+hero "$eric(5)" eric_blow_them_up
+hero "$eric(6)" eric_no_fear
+hero "$eric(7)" eric_gomez
+hero "$eric(8)" eric_binnibon
+hero "Eric/er" eric_oof
+hero "Eric/errrr" eric_ooh
+hero "Eric/grdgedww" eric_to_the_dealer
+franky="Franky/voice_preview_kel - calm, authentic & deep"
+hero "$franky" franky_eric
+hero "$franky(1)" franky_binnibon
+hero "$franky(2)" franky_gomez
+hero "$franky(3)" franky_no_ammo
+hero "$franky(4)" franky_curses
+hero "$franky(5)" franky_move_it
+hero "$franky(6)" franky_old_friend
+hero "$franky(7)" franky_is_franky
+hero "$franky(8)" franky_rule_this_city
+hero "$franky(9)" franky_what_games
+hero "$franky(1)frrrrr" franky_no_gamer
+hero "$franky(2) frr" franky_last_time
+hero "Franky/grdg" franky_to_the_dealer
+hero "Franky/ElevenLabs_2026-12-27T09_49_35_Kel - Calm, Authentic & Deep_pvc_s50_sim75_v4" franky_got_you
+
+# The dealer of Weapon-Nation about whom the player brings along.
+owner() { # number of the recording, target
+    level "Phone vocals/Weapon nation guy reaction to people entering/voice_preview_pablo marshal - easygoing and lispy$1.mp3" \
+        "voices/$2" -15
+}
+owner "" weapons_catboy
+owner "(1)" weapons_three
+owner "(2)" weapons_four
+owner "(3)" weapons_eric
+owner "(4)" weapons_franky
+
 # The phone: what one hears until the other side answers, two seconds of
 # 440 and 480 Hz, and its end.
 mkdir -p "$audio/phone"

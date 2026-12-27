@@ -24,6 +24,8 @@ pub enum Question {
     BuyHouse(usize),
     /// Torina City's second house.
     BuySecondHouse,
+    /// Into Weapon-Nation with the friends?
+    BringFriends,
     BuyWeapon(usize),
     /// A ware picked from the dealer's list.
     OrderWeapon(usize),

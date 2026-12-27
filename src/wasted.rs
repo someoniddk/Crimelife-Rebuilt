@@ -110,8 +110,9 @@ pub fn play(
     mut vehicles: Query<&mut Vehicle>,
     mut body: Query<(&mut Stepped, &mut Pose, &mut Visibility), With<Player>>,
 ) {
-    if crime.alive() {
-        audio.muffle(0.0);
+    if crime.alive() || crime.is_down() {
+        // Somebody may still help, see `companions.rs`; all sounds far away.
+        audio.muffle(if crime.is_down() { 0.45 } else { 0.0 });
         return;
     }
     let scene = film.0.get_or_insert_with(|| Scene {

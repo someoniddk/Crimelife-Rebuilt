@@ -324,6 +324,11 @@ impl Jobs {
     }
 }
 
+/// Where the races and the car thefts of Torina City begin, for its map.
+pub fn torina_s_markers() -> [Vec2; 2] {
+    [TORINA.race_marker, TORINA.garage_marker]
+}
+
 fn another_address(work: &Work, last: usize) -> usize {
     let mut rng = rand::thread_rng();
     let count = work.addresses.len();
@@ -429,7 +434,7 @@ fn find_work(scene: &mut Scene, work: &Work, asks: bool) -> Option<Job> {
         if offer && scene.driving.active.is_some() {
             return Some(start_race(scene, work, number));
         }
-        if scene.beacons.entered(work.race_marker, Glow::Aqua) && scene.crime.alive() {
+        if scene.beacons.entered(work.race_marker, Glow::Race) && scene.crime.alive() {
             if scene.driving.active.is_some() {
                 scene.dialogs.ask(
                     Question::StartRace,

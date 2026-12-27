@@ -29,6 +29,11 @@ const MOST_NERVES: f32 = 500.0;
 const START_MONEY: u32 = 300;
 const CALMING: f32 = 0.002;
 const PAINT_PRICE: u32 = 1000;
+/// Whoever has friends lies on the ground for so long until they are dead, and
+/// gets up again with so much health. Nothing hurts them right after that.
+pub const DOWN_STEPS: u32 = 360;
+const HELPED_UP: f32 = 45.0;
+const GRACE_STEPS: u32 = 75;
 
 #[derive(Resource)]
 pub struct Crime {
@@ -42,6 +47,14 @@ pub struct Crime {
     pub pain: f32,
     /// The trainer's god mode: nothing hurts.
     pub god: bool,
+    /// The police stay out of it, whatever the player does: Gang Mayhem.
+    truce: bool,
+    /// A friend is near who can help the player up; `companions.rs` sees to it.
+    pub has_help: bool,
+    /// Steps the player still lies on the ground before they are dead.
+    down: u32,
+    /// Steps after that in which nothing hurts.
+    grace: u32,
 }
 
 impl Default for Crime {
@@ -54,6 +67,10 @@ impl Default for Crime {
             nerves: 0.0,
             pain: 0.0,
             god: false,
+            truce: false,
+            has_help: false,
+            down: 0,
+            grace: 0,
         }
     }
 }
@@ -63,6 +80,40 @@ impl Crime {
         self.health > 0.0
     }
 
+    /// On the ground without any health, but not dead yet: a friend can still
+    /// help. Everything else in the game takes them for dead.
+    pub fn is_down(&self) -> bool {
+        !self.alive() && self.down > 0
+    }
+
+    pub fn steps_left(&self) -> u32 {
+        self.down
+    }
+
+    /// There is nobody left who could come.
+    pub fn give_up(&mut self) {
+        self.down = 0;
+    }
+
+    pub fn get_up(&mut self) {
+        if self.is_down() {
+            (self.down, self.grace) = (0, GRACE_STEPS);
+            (self.health, self.pain) = (HELPED_UP, 0.0);
+        }
+    }
+
+    /// While it lasts nobody is wanted, and no cop minds what happens.
+    pub fn set_truce(&mut self, truce: bool) {
+        self.truce = truce;
+        if truce {
+            self.forget();
+        }
+    }
+
+    pub fn truce(&self) -> bool {
+        self.truce
+    }
+
     /// Six stars: the law and the West Gang never let go, and nothing but the
     /// player's death or a dark night (`escape.rs`) ends it.
     pub fn rampage(&self) -> bool {
@@ -70,11 +121,14 @@ impl Crime {
     }
 
     pub fn hurt(&mut self, damage: f32) {
-        if self.alive() && !self.god {
+        if self.alive() && !self.god && self.grace == 0 {
             let caught = damage.min(self.armor);
             self.armor -= caught;
             self.health = (self.health - (damage - caught)).max(0.0);
             self.pain = 1.0;
+            if !self.alive() && self.has_help {
+                self.down = DOWN_STEPS;
+            }
         }
     }
 
@@ -84,12 +138,15 @@ impl Crime {
     }
 
     pub fn upset(&mut self, nerves: f32) {
+        if self.truce {
+            return;
+        }
         self.nerves = (self.nerves + nerves).min(MOST_NERVES);
     }
 
     /// Become wanted at once if the player was not yet.
     fn provoke(&mut self, nerves: f32) {
-        if self.wanted == 0 {
+        if self.wanted == 0 && !self.truce {
             self.wanted = 1;
             self.nerves = self.nerves.max(nerves);
         }
@@ -114,7 +171,7 @@ impl Crime {
     }
 
     pub fn police_killed(&mut self) {
-        if self.wanted > 1 {
+        if self.wanted > 1 || self.truce {
             self.upset(20.0);
         } else {
             self.wanted = 2;
@@ -130,6 +187,9 @@ impl Crime {
     /// The trainer sets the stars, with the police as upset as the middle of
     /// that many, so that they stay.
     pub fn set_wanted(&mut self, stars: u8) {
+        if self.truce {
+            return;
+        }
         let stars = (stars as usize).min(STARS.len());
         self.wanted = stars as u8;
         self.nerves = match stars {
@@ -170,7 +230,7 @@ impl Crime {
     /// make no more than `most` stars, and never the sixth.
     /// `false` if there are as many already.
     pub fn add_star(&mut self, most: u8) -> bool {
-        if self.wanted >= most.min(MAYHEM - 1) || !self.alive() {
+        if self.wanted >= most.min(MAYHEM - 1) || !self.alive() || self.truce {
             return false;
         }
         self.set_wanted(self.wanted + 1);
@@ -192,6 +252,8 @@ impl Crime {
     fn step(&mut self) {
         self.nerves = (self.nerves - CALMING).max(0.0);
         self.pain = (self.pain - 0.03).max(0.0);
+        self.grace = self.grace.saturating_sub(1);
+        self.down = if self.alive() { 0 } else { self.down.saturating_sub(1) };
         let stars = self.wanted as usize;
         if stars < STARS.len() && self.nerves > STARS[stars].0 {
             self.wanted += 1;
@@ -417,6 +479,66 @@ mod tests {
         assert_eq!((crime.armor, crime.health), (10.0, 100.0));
         crime.hurt(25.0);
         assert_eq!((crime.armor, crime.health), (0.0, 85.0));
+    }
+
+    #[test]
+    fn whoever_has_a_friend_is_not_dead_at_once() {
+        let mut crime = Crime { has_help: true, ..default() };
+        crime.set_wanted(3);
+        crime.hurt(500.0);
+        assert!(!crime.alive() && crime.is_down());
+        crime.hurt(500.0);
+        for _ in 0..DOWN_STEPS - 1 {
+            crime.step();
+        }
+        assert!(crime.is_down());
+        crime.get_up();
+        assert!(crime.alive() && !crime.is_down() && crime.wanted > 0);
+        assert_eq!(crime.health, HELPED_UP);
+        crime.hurt(500.0);
+        assert!(crime.alive(), "not again at once");
+        for _ in 0..GRACE_STEPS {
+            crime.step();
+        }
+        crime.hurt(500.0);
+        for _ in 0..DOWN_STEPS {
+            assert!(crime.is_down());
+            crime.step();
+        }
+        assert!(!crime.alive() && !crime.is_down(), "nobody came");
+        crime.get_up();
+        assert!(!crime.alive());
+        // Alone it is over at once.
+        let mut crime = Crime::default();
+        crime.hurt(500.0);
+        assert!(!crime.is_down());
+    }
+
+    /// Everything a cop could mind, for as long as Gang Mayhem goes on.
+    #[test]
+    fn the_police_keep_out_of_a_truce() {
+        let mut crime = Crime::default();
+        crime.set_wanted(2);
+        crime.set_truce(true);
+        for _ in 0..200 {
+            crime.shots_near_police();
+            crime.brawl_near_police();
+            crime.police_shot();
+            crime.police_killed();
+            crime.police_run_over();
+            crime.police_blown_up();
+            crime.upset(50.0);
+            crime.set_wanted(4);
+            assert!(!crime.add_star(5));
+            assert_eq!(crime.wanted, 0);
+            crime.step();
+            assert_eq!(crime.wanted, 0);
+        }
+        crime.set_truce(false);
+        crime.step();
+        assert_eq!(crime.wanted, 0, "nothing comes back later");
+        crime.police_shot();
+        assert_eq!(crime.wanted, 1);
     }
 
     #[test]

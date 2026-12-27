@@ -14,6 +14,7 @@ use crate::dialog::Dialogs;
 use crate::interiors::{in_town, Place};
 use crate::intro::Intro;
 use crate::island;
+use crate::jobs;
 use crate::pad::Pad;
 use crate::player::PlayerState;
 use crate::progress::{Progress, HOUSES};
@@ -35,7 +36,7 @@ const MOUSE_SPEED: f32 = 0.6;
 const KEY_SPEED: f32 = 320.0;
 
 /// Sprite and place on the picture, as in the original's room.
-const ICONS: [(&str, f32, f32); 11] = [
+const ICONS: [(&str, f32, f32); 14] = [
     ("s_sprite6505_0", 752.0, 448.0),
     ("s_sprite6505_0", 744.0, 832.0),
     ("s_sprite6509_0", 1008.0, 624.0),
@@ -47,6 +48,10 @@ const ICONS: [(&str, f32, f32); 11] = [
     ("s_sprite6572_0", 384.0, 364.0),
     ("s_sprite6590_0", 496.0, 272.0),
     ("s_sprite6601_0", 880.0, 872.0),
+    // Not in the original: Gang Mayhem, `mayhem.rs`.
+    (MAYHEM, 255.6, 249.4),
+    (MAYHEM, 738.9, 527.2),
+    (MAYHEM, 626.2, 640.1),
 ];
 /// In the order of `Progress::houses`.
 const HOUSE_ICONS: [Vec2; HOUSES] = [
@@ -63,7 +68,10 @@ const GUN_SHOP: &str = "s_sprite6505_0";
 const LOCKED: &str = "s_sprite6510_0";
 const OWNED: &str = "s_sprite6511_0";
 const MISSION: &str = "s_sprite6539_0";
-const LEGEND: [(&str, &str); 13] = [
+const RACE: &str = "s_sprite6551_0";
+const THEFT: &str = "s_sprite6601_0";
+const MAYHEM: &str = "mayhem_sign";
+const LEGEND: [(&str, &str); 14] = [
     ("s_sprite6502_0", "Player position"),
     (OWNED, "Safehouse"),
     (LOCKED, "Locked safehouse"),
@@ -72,18 +80,21 @@ const LEGEND: [(&str, &str); 13] = [
     ("s_sprite6519_0", "PaintJobs"),
     ("s_sprite6509_0", "Hospital"),
     (MISSION, "Mission"),
-    ("s_sprite6551_0", "Race"),
+    (RACE, "Race"),
     ("s_sprite6572_0", "Car Shop"),
     ("s_sprite6590_0", "@NLINEspot"),
-    ("s_sprite6601_0", "Car Theft Job"),
+    (THEFT, "Car Theft Job"),
+    (MAYHEM, "Gang Mayhem"),
     (island::MAP_PICTURE, "Island, far west"),
 ];
 
-const TORINA_LEGEND: [(&str, &str); 4] = [
+const TORINA_LEGEND: [(&str, &str); 6] = [
     ("s_sprite6502_0", "Player position"),
     (OWNED, "Safehouse"),
     (LOCKED, "Locked safehouse"),
     (GUN_SHOP, "Weapon-Nation"),
+    (RACE, "Race"),
+    (THEFT, "Car Theft Job"),
 ];
 
 /// The picture of Torina City shows its whole room and nothing else.
@@ -245,6 +256,10 @@ pub fn setup_map(mut commands: Commands, assets: Res<AssetServer>) {
                             let torina = |at: Vec2| icon(at / TORINA_SCALE);
                             map.spawn((MapPart::Torina, picture(OWNED), torina(TORINA_HOME)));
                             map.spawn((MapPart::Torina, picture(GUN_SHOP), torina(TORINA_SHOP)));
+                            let [race, garage] = jobs::torina_s_markers();
+                            for (name, at) in [(RACE, race), (THEFT, garage)] {
+                                map.spawn((MapPart::Torina, picture(name), torina(at - TORINA_CORNER)));
+                            }
                             map.spawn((
                                 MapPart::SecondHouse,
                                 picture(LOCKED),
@@ -428,6 +443,20 @@ mod tests {
         let file = crate::modelfmt::asset_root().join("textures/torina_map.png");
         let size = image::image_dimensions(file).unwrap();
         assert_eq!(TORINA_PICTURE, Vec2::new(size.0 as f32, size.1 as f32));
+    }
+
+    #[test]
+    fn gang_mayhem_is_where_its_markers_are() {
+        let signs = ICONS.iter().filter(|(name, ..)| *name == MAYHEM);
+        let mut count = 0;
+        for ((_, x, y), at) in signs.zip(crate::mayhem::markers()) {
+            assert!(Vec2::new(*x, *y).distance(on_picture(at)) < 1.0, "{}", on_picture(at));
+            count += 1;
+        }
+        assert_eq!(count, 3);
+        for name in [RACE, THEFT, MAYHEM] {
+            assert!(crate::modelfmt::asset_root().join(format!("textures/{name}.png")).is_file());
+        }
     }
 
     #[test]

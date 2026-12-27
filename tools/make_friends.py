@@ -158,6 +158,27 @@ def make_legs(jeans, tint):
     return legs
 
 
+def make_hero_photos():
+    """Eric and Franky, from the pictures one chooses them by."""
+    # In front of the sky, like the others.
+    sky = Image.new('RGB', (96, 96))
+    paint = ImageDraw.Draw(sky)
+    for row in range(96):
+        paint.line((0, row, 95, row), (88 + row, 122 + row * 3 // 4, 176 + row // 3))
+    for name, wide in (('eric', 0.23), ('franky', 0.27)):
+        hero = Image.open(TEXTURES / f'hero_{name}.png').convert('RGBA')
+        _, head, _, bottom = hero.getchannel('A').getbbox()
+        tall = bottom - head
+        # The middle of the head: the rows right below its top.
+        rows = hero.crop((0, head, hero.width, head + tall // 10)).getchannel('A').getbbox()
+        centre, half = (rows[0] + rows[2]) / 2, tall * wide / 2
+        box = [round(edge) for edge in (centre - half, head - half * 0.25, centre + half, head + half * 1.75)]
+        face = hero.crop(box).resize((96, 96), Image.LANCZOS)
+        photo = sky.copy()
+        photo.paste(face, (0, 0), face)
+        photo.save(TEXTURES / f'friend_{name}_photo.png', optimize=True)
+
+
 def main():
     folder = Path(sys.argv[1])
     picture = lambda name: Image.open(next(folder.glob(f'bg_{name}_[0-9]*.png'))).convert('RGB')
@@ -188,6 +209,7 @@ def main():
         around = hire.crop((left - 60, top - 60, right + 60, bottom + 60)).rotate(turn, Image.BICUBIC)
         face = around.crop((60, 60, 60 + right - left, 60 + bottom - top))
         face.resize((96, 96), Image.LANCZOS).save(TEXTURES / f'friend_{name}_photo.png', optimize=True)
+    make_hero_photos()
     title = picture('background822').crop((326, 0, 689, 482))
     title.resize((214, 284), Image.LANCZOS).save(TEXTURES / 'phone_miami.png', optimize=True)
 

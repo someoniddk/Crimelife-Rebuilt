@@ -350,6 +350,11 @@ impl Ways {
         self.map.closed_in
     }
 
+    /// The ways to there are all known.
+    pub fn knows(&self, goal: Vec2) -> bool {
+        self.search.is_none() && !self.map.lengths.is_empty() && self.map.goal == goal
+    }
+
     /// Some places on the way from there to the goal.
     pub fn route(&self, from: Vec2) -> Vec<Vec2> {
         let start = cell_of(from);

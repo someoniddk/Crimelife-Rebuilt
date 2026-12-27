@@ -5,6 +5,9 @@
 //!
 //! One begins with bare hands and gets better guns from wave to wave, and so do
 //! they. The player's own weapons are put aside until it is over.
+//!
+//! All this happens inside a box of blue light. Every few waves it moves on to
+//! another place, and the player has to go along with it.
 
 use bevy::prelude::*;
 use rand::Rng;
@@ -15,26 +18,75 @@ use crate::cities::City;
 use crate::dialog::Question;
 use crate::interiors::Place;
 use crate::jobs::Jobs;
+use crate::library::Library;
 use crate::missions::Story;
+use crate::modelfmt::{build_mesh, gm_to_bevy};
 use crate::npcs::NewPed;
+use crate::paths::Ways;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::pickups::Goody;
 use crate::player::blocked_at;
 use crate::progress::Began;
 use crate::scene::Scene;
+use crate::steps::Stepped;
+use crate::textures::Tiles;
 use crate::weapons::WeaponKind;
 use crate::world::CollisionWorld;
 
 struct Arena {
     name: &'static str,
     marker: Vec2,
+    /// Where the blue box goes from there, one after the other, and back again.
+    stops: [Vec2; 3],
 }
 
 const ARENAS: [Arena; 3] = [
-    Arena { name: "TRAIN STATION", marker: Vec2::new(1400.0, 1300.0) },
-    Arena { name: "BASKETBALL COURT", marker: Vec2::new(5750.0, 3800.0) },
-    Arena { name: "DAD'S OLD TRUCK", marker: Vec2::new(4736.0, 4816.0) },
+    Arena {
+        name: "TRAIN STATION",
+        marker: Vec2::new(1400.0, 1300.0),
+        stops: [Vec2::new(600.0, 2020.0), Vec2::new(320.0, 1420.0), Vec2::new(440.0, 780.0)],
+    },
+    Arena {
+        name: "BASKETBALL COURT",
+        marker: Vec2::new(5750.0, 3800.0),
+        stops: [Vec2::new(5110.0, 4480.0), Vec2::new(4670.0, 4000.0), Vec2::new(5030.0, 3320.0)],
+    },
+    Arena {
+        name: "DAD'S OLD TRUCK",
+        marker: Vec2::new(4736.0, 4816.0),
+        stops: [Vec2::new(4216.0, 5136.0), Vec2::new(4256.0, 4576.0), Vec2::new(4536.0, 4016.0)],
+    },
 ];
+
+impl Arena {
+    /// The place of the box after it has moved so many times.
+    fn stop(&self, moves: usize) -> Vec2 {
+        match moves % 4 {
+            0 => self.marker,
+            number => self.stops[number - 1],
+        }
+    }
+}
+
+/// From the middle of the box to its walls, and how high the light reaches.
+const BOX: f32 = 290.0;
+const LIGHT: f32 = 110.0;
+/// Pictures on each wall, and how much of one is used, so that its bottom does
+/// not shine through at the top.
+const PANES: f32 = 8.0;
+const PANE: [f32; 2] = [0.02, 0.97];
+const WALL: &str = "mayhem_wall";
+/// How fast the box moves, while they fight and between two waves.
+const BOX_FIGHTS: f32 = 1.4;
+const BOX_MOVES: f32 = 3.6;
+/// Squares of the map looked at in a step for its way.
+const LOOKS: usize = 900;
+
+/// Where they are, for the map.
+#[cfg(test)]
+pub fn markers() -> impl Iterator<Item = Vec2> {
+    ARENAS.iter().map(|arena| arena.marker)
+}
 
 /// How many waves, and what surviving them is worth.
 const STAGES: [(u32, u32); 4] = [(10, 2000), (30, 8000), (50, 15_000), (100, 40_000)];
@@ -71,12 +123,12 @@ const FURTHEST: f32 = 430.0;
 /// Every so often whoever cannot get to the player tries again from elsewhere.
 const LOST_STEPS: u32 = 450;
 const LOST: f32 = 150.0;
-/// Beyond this the player has run away; so many steps they may.
-const ARENA: f32 = 750.0;
+/// Whoever leaves the blue box for so many steps has run away.
 const AWAY_STEPS: u32 = 300;
 
 struct Fight {
     arena: usize,
+    zone: Zone,
     /// `None` goes on for ever.
     waves: Option<u32>,
     wave: u32,
@@ -91,6 +143,76 @@ struct Fight {
     goodies: [Option<Entity>; 2],
     /// The game this belongs to.
     game: u64,
+}
+
+/// The blue box.
+struct Zone {
+    at: Vec2,
+    /// How often it has moved, and the way that is still ahead of it.
+    moves: usize,
+    way: Vec<Vec2>,
+    /// To the next place, looked for while it stands still.
+    ways: Ways,
+}
+
+impl Zone {
+    fn new(arena: &Arena) -> Self {
+        Self { at: arena.marker, moves: 0, way: Vec::new(), ways: Ways::default() }
+    }
+
+    fn holds(&self, at: Vec2) -> bool {
+        let off = (at - self.at).abs();
+        off.x <= BOX && off.y <= BOX
+    }
+
+    fn moving(&self) -> bool {
+        !self.way.is_empty()
+    }
+
+    /// Set off for the next place.
+    fn go(&mut self, arena: &Arena, world: &CollisionWorld) {
+        let next = arena.stop(self.moves + 1);
+        while !self.ways.knows(next) {
+            self.ways.renew(next, world, &[], &[], LOOKS);
+        }
+        self.way = self.ways.route(self.at);
+        self.way.push(next);
+        self.way.reverse();
+        self.moves += 1;
+    }
+
+    /// `true` in the step in which it arrives.
+    fn step(&mut self, arena: &Arena, world: &CollisionWorld, speed: f32) -> bool {
+        if !self.moving() {
+            let next = arena.stop(self.moves + 1);
+            if !self.ways.knows(next) {
+                self.ways.renew(next, world, &[], &[], LOOKS);
+            }
+            return false;
+        }
+        let mut left = speed;
+        while let Some(to) = self.way.last().copied() {
+            let far = self.at.distance(to);
+            if far > left {
+                self.at += (to - self.at) / far * left;
+                return false;
+            }
+            left -= far;
+            self.at = to;
+            self.way.pop();
+        }
+        true
+    }
+}
+
+/// After how many waves the box moves on.
+fn waves_in_a_place(waves: Option<u32>) -> u32 {
+    waves.map_or(4, |waves| (waves / 10).clamp(2, 5))
+}
+
+/// Whether it moves on as this wave begins.
+fn moves_on(wave: u32, waves: Option<u32>) -> bool {
+    wave > 1 && (wave - 1) % waves_in_a_place(waves) == 0
 }
 
 #[derive(Resource, Default)]
@@ -182,6 +304,10 @@ pub fn run(
         offer(mayhem, &mut scene, began.count);
     }
     jobs.elsewhere = mayhem.fight.is_some();
+    // This is between the player and the West Gang.
+    if scene.crime.truce() != jobs.elsewhere {
+        scene.crime.set_truce(jobs.elsewhere);
+    }
 }
 
 fn offer(mayhem: &mut Mayhem, scene: &mut Scene, game: u64) {
@@ -225,6 +351,7 @@ fn offer(mayhem: &mut Mayhem, scene: &mut Scene, game: u64) {
 fn begin(arena: usize, waves: Option<u32>, scene: &mut Scene, game: u64) -> Fight {
     let fight = Fight {
         arena,
+        zone: Zone::new(&ARENAS[arena]),
         waves,
         wave: 0,
         coming: 0,
@@ -237,7 +364,8 @@ fn begin(arena: usize, waves: Option<u32>, scene: &mut Scene, game: u64) -> Figh
         game,
     };
     scene.weapons.restore(&[]);
-    scene.notices.answer("GANG MAYHEM! YOU HAVE NOTHING BUT YOUR FISTS".into());
+    scene.crime.set_truce(true);
+    scene.notices.answer("GANG MAYHEM! YOU HAVE NOTHING BUT YOUR FISTS. STAY IN THE BLUE BOX".into());
     fight
 }
 
@@ -249,14 +377,19 @@ enum Outcome {
 }
 
 fn step(fight: &mut Fight, scene: &mut Scene, place: &Place, world: &CollisionWorld) -> Outcome {
+    if scene.crime.is_down() {
+        // A friend may still come.
+        scene.notices.zone = Some((fight.zone.at, BOX));
+        let gang = scene.gang();
+        scene.notices.enemies.extend(gang);
+        return Outcome::Goes;
+    }
     if !scene.crime.alive() {
         return Outcome::Dead;
     }
     if place.indoors() {
         return Outcome::RanAway;
     }
-    // This is between the player and the West Gang.
-    scene.crime.forget();
     let arena = &ARENAS[fight.arena];
     let mut rng = rand::thread_rng();
     let here = scene.here();
@@ -264,18 +397,35 @@ fn step(fight: &mut Fight, scene: &mut Scene, place: &Place, world: &CollisionWo
     let gang = scene.gang();
     let of = fight.waves.map_or(String::new(), |waves| format!("/{waves}"));
 
-    let away = here.distance(arena.marker) > ARENA || !scene.on_foot();
+    let quiet = fight.coming == 0 && gang.is_empty();
+    let speed = if quiet { BOX_MOVES } else { BOX_FIGHTS };
+    if fight.zone.step(arena, world, speed) {
+        scene.audio.play(Sfx::Chime);
+        scene.notices.answer("STAY HERE. DO NOT LEAVE THE BLUE BOX".into());
+    }
+    let zone = &fight.zone;
+    scene.notices.zone = Some((zone.at, BOX));
+    let moving = zone.moving();
+    scene.notices.hint = if moving {
+        "The blue box is moving. Go along with it!".into()
+    } else {
+        "Stay inside the blue box.".into()
+    };
+
+    let away = !zone.holds(here) || !scene.on_foot();
     fight.away = if away { fight.away + 1 } else { 0 };
     if fight.away >= AWAY_STEPS {
         return Outcome::RanAway;
     }
     if away {
-        scene.beacons.target = Some(arena.marker);
+        scene.beacons.target = Some(fight.zone.at);
         let left = (AWAY_STEPS - fight.away).div_ceil(30);
-        scene.notices.offer = format!("GO BACK AND FIGHT ON FOOT  {left}");
+        scene.notices.offer = format!("GO BACK INTO THE BLUE BOX ON FOOT  {left}");
+    } else if moving {
+        scene.beacons.target = Some(arena.stop(fight.zone.moves));
     }
 
-    if fight.coming == 0 && gang.is_empty() {
+    if quiet {
         if fight.pause == PAUSE {
             // The end of a wave.
             if fight.wave > 0 {
@@ -288,8 +438,14 @@ fn step(fight: &mut Fight, scene: &mut Scene, place: &Place, world: &CollisionWo
                 lay_out(fight, scene, world, here);
             }
         }
-        fight.pause -= 1;
         let next = fight.wave + 1;
+        if moving {
+            // They wait until the box is there, and the player in it.
+            fight.pause = PAUSE - 1;
+            scene.notices.status = format!("GANG MAYHEM   ON TO WAVE {next}{of}");
+            return Outcome::Goes;
+        }
+        fight.pause -= 1;
         scene.notices.status = format!("GANG MAYHEM   WAVE {next}{of} COMES");
         scene.notices.countdown = Some(fight.pause.div_ceil(PAUSE / 3) as usize);
         if fight.pause > 0 {
@@ -299,6 +455,10 @@ fn step(fight: &mut Fight, scene: &mut Scene, place: &Place, world: &CollisionWo
         fight.wave = next;
         fight.coming = crowd(next);
         arm(fight, scene);
+        if moves_on(next, fight.waves) {
+            fight.zone.go(arena, world);
+            scene.notices.answer("THE BLUE BOX MOVES ON. GO WITH IT!".into());
+        }
         return Outcome::Goes;
     }
 
@@ -402,6 +562,58 @@ fn finish(mayhem: &mut Mayhem, fight: Fight, scene: &mut Scene, outcome: Outcome
     }
 }
 
+/// The four walls of light, below one middle.
+#[derive(Component)]
+pub(crate) struct Walls;
+
+/// One wall, its picture side by side a few times.
+fn wall() -> Mesh {
+    let [top, bottom] = PANE;
+    build_mesh(
+        vec![[-BOX, LIGHT, 0.0], [BOX, LIGHT, 0.0], [BOX, 0.0, 0.0], [-BOX, 0.0, 0.0]],
+        vec![[0.0, top], [PANES, top], [PANES, bottom], [0.0, bottom]],
+        vec![0, 2, 1, 0, 3, 2],
+    )
+}
+
+pub fn setup_walls(mut commands: Commands, mut library: Library, mut tiles: ResMut<Tiles>) {
+    tiles.0.insert(WALL.into());
+    let mesh = library.meshes.add(wall());
+    let light = library.blended(WALL);
+    let still = Transform::default();
+    commands
+        .spawn((Walls, Stepped::new(still), still, Visibility::Hidden))
+        .with_children(|walls| {
+            for turn in 0..4 {
+                let turn = Quat::from_rotation_y((turn as f32 * 90.0).to_radians());
+                walls.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(light.clone()),
+                    Transform::from_translation(turn * Vec3::Z * BOX).with_rotation(turn),
+                ));
+            }
+        });
+}
+
+/// Put the walls where the box is.
+pub fn show_walls(
+    mayhem: Res<Mayhem>,
+    began: Res<Began>,
+    mut walls: Query<(&mut Stepped, &mut Visibility), With<Walls>>,
+) {
+    let Ok((mut stepped, mut visibility)) = walls.single_mut() else { return };
+    let Some(fight) = mayhem.fight.as_ref().filter(|fight| fight.game == began.count) else {
+        visibility.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    let at = Transform::from_translation(gm_to_bevy([fight.zone.at.x, fight.zone.at.y, 0.5]));
+    if visibility.set_if_neq(Visibility::Visible) {
+        stepped.jump(at);
+    } else {
+        stepped.set(at);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,5 +667,63 @@ mod tests {
             println!("{}: {reached} of 40 find a way", arena.name);
             assert!(reached >= 34, "{}: {reached}", arena.name);
         }
+    }
+
+    /// It gets everywhere on ground where people can walk along.
+    #[test]
+    fn the_blue_box_moves_from_place_to_place_and_back() {
+        let world = town_collision();
+        for arena in &ARENAS {
+            let mut zone = Zone::new(arena);
+            for moves in 1..=4 {
+                for _ in 0..80 {
+                    assert!(!zone.step(arena, &world, BOX_FIGHTS), "it stands still");
+                }
+                let from = zone.at;
+                zone.go(arena, &world);
+                assert!(zone.moving() && zone.way.len() > 3, "{}: no way to {moves}", arena.name);
+                let (mut steps, mut walls) = (0, 0);
+                loop {
+                    let before = zone.at;
+                    let there = zone.step(arena, &world, BOX_MOVES);
+                    steps += 1;
+                    assert!(zone.at.distance(before) <= BOX_MOVES + 0.01);
+                    // It may cut a corner, but there is room beside it.
+                    walls += usize::from(crate::player::solid_at(&world, zone.at.x, zone.at.y, 4.0));
+                    if there {
+                        break;
+                    }
+                    assert!(steps < 480, "{}: {moves} is too far away", arena.name);
+                }
+                assert!(walls * 5 < steps, "{}: {walls} of {steps} steps in walls", arena.name);
+                assert_eq!(zone.at, arena.stop(moves));
+                assert!(zone.at.distance(from) > 400.0);
+                assert!(zone.holds(zone.at + BOX * 0.99) && !zone.holds(zone.at + Vec2::X * (BOX + 1.0)));
+                // Room to fight.
+                let spots = (-6..=6).flat_map(|x| (-6..=6).map(move |y| Vec2::new(x as f32, y as f32) * 40.0));
+                let free = spots.filter(|off| !blocked_at(&world, (zone.at + *off).x, (zone.at + *off).y, 8.0)).count();
+                assert!(free > 100, "{} {moves}: {free} of 169", arena.name);
+            }
+            assert_eq!(zone.at, arena.marker);
+        }
+    }
+
+    #[test]
+    fn it_moves_a_few_times_in_every_stage() {
+        for (waves, _) in STAGES {
+            let moves = (1..=waves).filter(|wave| moves_on(*wave, Some(waves))).count();
+            assert!((4..=20).contains(&moves), "{waves}: {moves}");
+            assert!(!moves_on(1, Some(waves)));
+        }
+        assert!((1..40).any(|wave| moves_on(wave, None)));
+    }
+
+    #[test]
+    fn its_light_fades_upwards() {
+        let file = crate::modelfmt::asset_root().join(format!("textures/{WALL}.png"));
+        let picture = image::open(file).unwrap().to_rgba8();
+        let row = |y: u32| (0..64).map(|x| picture.get_pixel(x, y).0[3] as u32).sum::<u32>() / 64;
+        assert!(row(1) < 10 && row(32) > 30 && row(61) > 150);
+        assert!((1..45).all(|y| row(y) <= row(y + 16)));
     }
 }

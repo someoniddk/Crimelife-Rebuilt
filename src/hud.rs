@@ -44,6 +44,11 @@ const TORINA_MAP: &str = "torina_minimap";
 const MAP_DOTS: usize = 12;
 const STARS: u8 = crate::crime::MAYHEM;
 const BEACON_DOTS: usize = 24;
+/// Signs of side missions, their size, and from how far they are shown at the
+/// edge of the map.
+const SIGNS: usize = 5;
+const SIGN: f32 = 11.0;
+const SIGNS_FROM: f32 = 2600.0;
 /// Steps that an achievement stays on screen.
 const POP_UP_STEPS: u32 = 120;
 /// Steps that a mod's message stays on screen, and how many wait their turn.
@@ -66,6 +71,8 @@ pub struct Notices {
     pub closeness: Option<f32>,
     /// Red dots on the map.
     pub enemies: Vec<Vec2>,
+    /// The blue box of Gang Mayhem: its middle, and from there to its walls.
+    pub zone: Option<(Vec2, f32)>,
     /// The reward of a mission that was completed just now, for `triumph.rs`.
     passed: Option<u32>,
     pop_ups: VecDeque<(u32, String)>,
@@ -107,6 +114,7 @@ impl Notices {
         self.countdown = None;
         self.closeness = None;
         self.enemies.clear();
+        self.zone = None;
         if let Some((steps, _)) = self.pop_ups.front_mut() {
             *steps = steps.saturating_sub(1);
             if *steps == 0 {
@@ -145,6 +153,8 @@ pub(crate) enum HudPart {
     MapMission,
     MapDot(usize),
     MapBeacon(usize),
+    MapSign(usize),
+    MapZone,
     ArmorBox,
     Armor,
     Clock,
@@ -349,6 +359,12 @@ fn setup_minimap(commands: &mut Commands, picture: &dyn Fn(String) -> Handle<Ima
                 let [low, high] = island::ON_THE_MAP.map(|at| on_picture(island::MIDDLE + at));
                 map.spawn((sprite(island::MAP_PICTURE), spot(low.x, low.y, high.x - low.x, high.y - low.y)));
             });
+            panel.spawn((
+                HudPart::MapZone,
+                Node { border: UiRect::all(Val::Px(1.5)), ..spot(0.0, 0.0, 4.0, 4.0) },
+                BorderColor::all(Color::srgb(0.3, 0.6, 1.0)),
+                BackgroundColor(Color::srgba(0.1, 0.35, 1.0, 0.25)),
+            ));
             for index in 0..BEACON_DOTS {
                 panel.spawn((
                     HudPart::MapBeacon(index),
@@ -361,6 +377,13 @@ fn setup_minimap(commands: &mut Commands, picture: &dyn Fn(String) -> Handle<Ima
                     HudPart::MapDot(index),
                     spot(0.0, 0.0, 4.0, 4.0),
                     BackgroundColor(Color::WHITE),
+                ));
+            }
+            for index in 0..SIGNS {
+                panel.spawn((
+                    HudPart::MapSign(index),
+                    sprite("s_sprite6551_0"),
+                    spot(0.0, 0.0, SIGN, SIGN),
                 ));
             }
             panel.spawn((HudPart::MapMission, sprite("s_sprite6589_0"), spot(0.0, 0.0, 9.0, 9.0)));
@@ -617,6 +640,13 @@ pub(crate) fn update_hud(
         hunters.extend(pursuers(vehicles.iter(), peds.iter()).into_iter().map(|at| (at, blue)));
     }
 
+    let signs: Vec<(&str, Vec2)> = beacons
+        .list()
+        .iter()
+        .filter_map(|beacon| Some((beacon.glow.sign()?, beacon.at)))
+        .filter(|(_, at)| at.distance(player.position()) < SIGNS_FROM)
+        .collect();
+
     for (part, mut node, mut visibility, text, image, background, turn) in &mut parts {
         let mut visible = true;
         let say = |message: String| {
@@ -674,7 +704,9 @@ pub(crate) fn update_hud(
             HudPart::Prompt => say(settings.fill(&prompt(&driving, &shop, &notices))),
             HudPart::Pain => {
                 if let Some(mut background) = background {
-                    let alpha = crime.pain * 0.4;
+                    // Red all over while the player lies there, with a pulse.
+                    let beat = (crime.steps_left() as f32 * 0.21).sin() * 0.08;
+                    let alpha = if crime.is_down() { 0.3 + beat } else { crime.pain * 0.4 };
                     background.0 = Color::srgba(0.7, 0.0, 0.0, alpha);
                 }
             }
@@ -723,6 +755,7 @@ pub(crate) fn update_hud(
                     // missions have a mark of their own.
                     visible = match beacon.glow {
                         Glow::Purple(_) => false,
+                        glow if glow.sign().is_some() => false,
                         Glow::Yellow | Glow::ForSale => aimed || spot == on_map(beacon.at),
                         _ => true,
                     };
@@ -730,6 +763,22 @@ pub(crate) fn update_hud(
                     if let Some(mut background) = background {
                         background.set_if_neq(BackgroundColor(Color::srgb_u8(r, g, b)));
                     }
+                }
+                None => visible = false,
+            },
+            HudPart::MapSign(index) => match signs.get(*index) {
+                Some((name, at)) => {
+                    let spot = edge(*at, SIGN / 2.0 + 1.0) - SIGN / 2.0;
+                    (node.left, node.top) = (Val::Px(spot.x), Val::Px(spot.y));
+                    show(image, &assets.load(format!("textures/{name}.png")));
+                }
+                None => visible = false,
+            },
+            HudPart::MapZone => match notices.zone {
+                Some((at, half)) => {
+                    let (spot, wide) = (on_map(at - half), half * 2.0 / MAP_SCALE);
+                    (node.left, node.top) = (Val::Px(spot.x), Val::Px(spot.y));
+                    (node.width, node.height) = (Val::Px(wide), Val::Px(wide));
                 }
                 None => visible = false,
             },
@@ -787,7 +836,8 @@ pub(crate) fn update_hud(
         // While the player is dead, the screen belongs to `wasted.rs`, and
         // while they play at the arcade machine to `arcade.rs`; so it does to
         // `wardrobe.rs` in front of the mirror.
-        visible &= (crime.alive() && intro.is_over() && !arcade.open() && !wardrobe.open()) || matches!(part, HudPart::Curtain);
+        let there = crime.alive() || crime.is_down();
+        visible &= (there && intro.is_over() && !arcade.open() && !wardrobe.open()) || matches!(part, HudPart::Curtain);
         visibility.set_if_neq(if visible {
             Visibility::Inherited
         } else {

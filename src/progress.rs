@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::clock::Clock;
+use crate::companions::Arms;
 use crate::cities::City;
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
@@ -40,6 +41,8 @@ pub struct Progress {
     pub city: City,
     /// Torso, legs, and headgear or shoes; see `Hero::wardrobe`.
     pub clothes: [usize; 3],
+    /// The guns of the friends, in the order of `Friend::ALL`.
+    pub arms: [Arms; 4],
 }
 
 impl Progress {
@@ -66,6 +69,7 @@ impl Default for Progress {
             hero: Hero::default(),
             city: City::default(),
             clothes: Hero::default().first_clothes(),
+            arms: default(),
         }
     }
 }
@@ -128,6 +132,7 @@ impl Saved {
             ("hero", p.hero.name().into()),
             ("city", p.city.name().into()),
             ("clothes", list(p.clothes.iter().map(usize::to_string).collect())),
+            ("friend_guns", Arms::write(&p.arms)),
             ("money", self.money.to_string()),
             ("health", self.health.to_string()),
             ("armor", self.armor.to_string()),
@@ -184,6 +189,7 @@ impl Saved {
                     let most = hero.wardrobe()[piece] - 1;
                     worn.get(piece).map_or(first.clothes[piece], |number| (*number).min(most))
                 }),
+                arms: Arms::read(&numbers::<u16>(&rows, "friend_guns")),
             },
             money: number(&rows, "money")?,
             health: number(&rows, "health").unwrap_or(100.0),
@@ -508,6 +514,7 @@ mod tests {
                 hero: Hero::Franky,
                 city: City::Torina,
                 clothes: [12, 2, 4],
+                arms: Arms::read(&[5, 3, 12, 0, 0, 0, 0, 2, 9, 1, 0, 0]),
             },
             money: 12_345,
             health: 64.0,

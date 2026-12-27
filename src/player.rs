@@ -694,6 +694,7 @@ pub fn walk(
         return;
     }
     pose.max_change = 5.0;
+    state.dying_steps = 0;
 
     let held = |action| doing.pressed(action) as i32 as f32;
     let forward = direction_vector(rig.yaw);
