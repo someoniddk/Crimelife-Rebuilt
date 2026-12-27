@@ -9,7 +9,29 @@ Extract the whole folder and start `crimelife3` in it. `README.txt` has the
 details. Windows may warn about an unknown program because the build is not
 signed: choose **More info**, then **Run anyway**.
 
-**New since `v1.0.0-test.2`**
+**New since `v1.0.0-test.3`**
+
+- **The Horizon phone** (`Up` on foot): map, trophies, camera, wallpapers, help,
+  and friends to call
+- **Friends**: Binnibon and Gomez of Miami Traffic 3, and Eric or Franky,
+  whichever you do not play. They follow you into cars and buildings, fight for
+  you, take the gun you give them, and help you up before you are wasted
+- **Gang Mayhem**, a side mission in Seaside City: waves of the West Gang, inside
+  a box of blue light that moves through town
+- **Six stars**, with the army and the West Gang after you, combat music, and
+  shops you can fight in. Hide in the dark at night to get away; with fewer stars
+  stay out of sight or change your clothes
+- **Fists**: fight without a gun
+- **A vacation island** far out at sea, with the helicopter on it
+- **Cars** blow up into wrecks, drift with smoke, and can run you over; the police
+  ram you on purpose
+- **Gore**, which can be turned down or off in the settings, and more or fewer
+  people in the streets
+- People and police find their way around walls, and hunt you in squads
+- A golden **mission complete**, a new wardrobe, and the original's race flag and
+  spinning floppy
+
+**New in `v1.0.0-test.3`**
 
 - **Snow** from 25 to 29 December: on the ground and the grass, with a grey sky,
   Christmas trees, and Santa hats on the people in town
