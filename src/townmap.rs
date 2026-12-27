@@ -117,6 +117,12 @@ pub(crate) enum MapPart {
 #[derive(Resource, Default)]
 pub struct MapView(Vec2);
 
+impl MapView {
+    pub fn look_at(&mut self, position: Vec2) {
+        self.0 = on_picture(position);
+    }
+}
+
 /// The map opens wherever the player is outdoors and free to look at it.
 #[allow(clippy::too_many_arguments)]
 pub fn use_map(
@@ -137,7 +143,7 @@ pub fn use_map(
         if pressed && !dialogs.busy() && crime.alive() && intro.is_over() && in_town(place) {
             audio.play(Sfx::MenuPick);
             dialogs.map = true;
-            view.0 = on_picture(player.position());
+            view.look_at(player.position());
         }
         return;
     }

@@ -23,7 +23,7 @@ pub const MISSIONS: usize = 8;
 
 const ERIC_MARKER: Vec2 = Vec2::new(3960.0, 6400.0);
 const BRUNO_MARKER: Vec2 = Vec2::new(5774.0, 7050.0);
-const FATHERS_PLACE: Vec2 = Vec2::new(4816.0, 4736.0);
+const FATHERS_PLACE: Vec2 = vehicles::FATHERS_PLACE.0;
 const HOSPITAL: Vec2 = Vec2::new(7568.0, 5136.0);
 const FRANKYS_HOUSE: Vec2 = Vec2::new(5248.0, 4964.0);
 const BURGERS_WORLD: Vec2 = Vec2::new(7345.0, 6190.0);
@@ -264,6 +264,9 @@ pub fn play_story(
             clean_up(&mut play, &mut scene);
             story.checkpoint = None;
             scene.progress.missions = play.number + 1;
+            if scene.progress.missions == MISSIONS {
+                scene.notices.message("TRAINER UNLOCKED: CHEATS ON YOUR PHONE".into());
+            }
             scene.pass(reward);
         }
         Outcome::Failed => {
@@ -330,7 +333,7 @@ fn begin(story: &mut Story, scene: &mut Scene, number: usize) {
             if let Ok((_, mut vehicle, mut stepped)) = scene.vehicles.get_mut(car) {
                 // It waits where the gang found it.
                 vehicle.position = FATHERS_PLACE;
-                vehicle.motion.heading = 270.0;
+                vehicle.motion.heading = vehicles::FATHERS_PLACE.1;
                 vehicle.motion.velocity = Vec2::ZERO;
                 vehicle.locked = true;
                 stepped.jump(vehicle.root());
@@ -381,7 +384,7 @@ fn fathers_car(scene: &mut Scene) -> Entity {
             return entity;
         }
     }
-    scene.new_vehicle(&vehicles::FATHER_RAM, FATHERS_PLACE, 270.0, 2)
+    scene.new_vehicle(&vehicles::FATHER_RAM, FATHERS_PLACE, vehicles::FATHERS_PLACE.1, 2)
 }
 
 fn clean_up(play: &mut Play, scene: &mut Scene) {

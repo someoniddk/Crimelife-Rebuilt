@@ -78,6 +78,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![The police end the bowling game](docs/new_bowling.jpg) | ![Three ambulances at the hospital of Seaside City](docs/new_ambulances.jpg) |
 
+| The Horizon phone is back | Friends you can call: Binnibon and Gomez |
+| --- | --- |
+| ![The Horizon phone with its nine icons](docs/new_phone.jpg) | ![Eric with both friends, and the phone's list of friends](docs/new_friends.jpg) |
+
+| They fight whoever is after you | Cars really run you over |
+| --- | --- |
+| ![Binnibon and Gomez shoot at the police](docs/new_friends_fight.jpg) | ![A police car throws Franky into the air](docs/new_rammed.jpg) |
+
 <details>
 <summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
 
@@ -179,8 +187,15 @@ None of this was in the original games, or not like this.
 - **Snow at Christmas**: from the 25th to the 29th of December it snows, as in
   Crimelife 3, with Santa hats on the townspeople and decorated trees. Here the
   snow also lies on the ground, in both towns
-- **A hidden trainer**: press `` ` `` (the key under Esc) or numpad `*` (see
-  [The trainer](#the-trainer))
+- **The Horizon phone** from Crimelife 3: map, trophies, camera, cheats, web, help
+  and quit, plus wallpapers and friends (see [The Horizon phone](#the-horizon-phone))
+- **Friends to call**: Dominic Binnibon and Jango Gomez of Miami Traffic 3 follow
+  you, ride in your car and shoot at whoever is after you
+- **Cars that hit you**: a fast one throws you through the air, and you get up
+  again. From two stars on the police run you down on purpose
+- **A trainer**: CHEATS on the phone, `` ` `` (the key under Esc) or numpad `*`.
+  Open from the start in Torina City, and in Seaside City once all eight missions
+  are done (see [The trainer](#the-trainer))
 - **Mods**: replace pictures, sounds and models, tune the vehicles, and write
   scripts. Turn them on and off under Settings > Mods (see [Mods](#mods))
 - **The cinema shows your videos**: walk into the marker in front of the
@@ -296,7 +311,7 @@ Every key can be changed under **Settings > Controls**.
 | --- | --- |
 | Get in or out | `E` |
 | Buy or pay | `F` |
-| Answer the phone | `Up` |
+| Horizon phone, or answer a call | `Up` |
 | Start or stop a side job | `Q` |
 | Town map | `M` |
 | Pause menu | `Esc` |
@@ -398,9 +413,27 @@ any time. The scores are kept in `~/.local/share/crimelife3/sheepway.txt`.
 In the original, the game went on into the bowling alley after the fourth
 level; here it ends there.
 
+## The Horizon phone
+
+Press `Up` on foot. The arrow keys choose, `Enter` or `Space` opens, `F` goes
+back; you can walk on meanwhile. On a controller use the D-pad.
+
+| Icon | What it does |
+| --- | --- |
+| MAP, TROPHIES, HELP, QUIT | As in Crimelife 3 |
+| CAMERA | Takes a photo of the game and keeps it in the folder `photos` beside your saved games |
+| CHEATS | The trainer, once it is unlocked |
+| THEMES | Seven wallpapers: the original five, Miami Traffic, and your last photo |
+| WEB | Opens a website in your browser, after asking |
+| FRIENDS | Call Binnibon or Gomez; choose them again to send them home |
+
+If a friend goes down, walk up and press `E` to help them. If nobody does for 40
+seconds they go to hospital, and can be called again a minute later.
+
 ## The trainer
 
-Press `` ` `` (the key under Esc) or numpad `*` while playing. The game stands
+In Seaside City it is locked until all eight missions are done; in Torina City it
+is open. Choose CHEATS on the phone, or press `` ` `` (the key under Esc) or numpad `*` while playing. The game stands
 still while it is open; the same key, `F` or `Backspace` closes it. Up and down
 choose a row, left and right change its value, `Enter` does it.
 

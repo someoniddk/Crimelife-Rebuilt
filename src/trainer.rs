@@ -1,4 +1,5 @@
-//! The hidden trainer, opened with the key under Escape or the numpad's `*`:
+//! The trainer, opened as CHEATS on the phone, with the key under Escape or with
+//! the numpad's `*`. In Seaside City it has to be earned with the whole story:
 //! vehicles, flying, the time, money, health, the police, weapons and places.
 
 use bevy::prelude::*;
@@ -12,7 +13,9 @@ use crate::crime::Crime;
 use crate::dialog::{self, Choice, Dialogs, Menu, MenuKind, Row};
 use crate::interiors::Place;
 use crate::intro::Intro;
+use crate::hud::Notices;
 use crate::library::Library;
+use crate::missions::MISSIONS;
 use crate::modelfmt::ModelCache;
 use crate::physics::direction_vector;
 use crate::player::{solid_at, CameraRig, Player, PlayerState, SPAWN_X, SPAWN_Y};
@@ -162,6 +165,17 @@ fn thousands(amount: u32) -> String {
     out
 }
 
+/// Torina City has it from the start, Seaside City after its last mission.
+pub fn unlocked(progress: &Progress) -> bool {
+    progress.city == City::Torina || progress.missions >= MISSIONS
+}
+
+pub fn show(trainer: &mut Trainer, clock: &Clock, crime: &Crime, flying: bool, dialogs: &mut Dialogs) {
+    trainer.note = None;
+    let rows = rows(&Shown { trainer, clock, crime, flying });
+    dialogs.open(Menu { kind: MenuKind::Trainer, title: "TRAINER".into(), rows, cursor: 0 });
+}
+
 /// Opens and closes the trainer.
 #[allow(clippy::too_many_arguments)]
 pub fn open_trainer(
@@ -171,9 +185,9 @@ pub fn open_trainer(
     intro: Res<Intro>,
     clock: Res<Clock>,
     crime: Res<Crime>,
-    player: Res<PlayerState>,
+    (player, progress): (Res<PlayerState>, Res<Progress>),
     mut trainer: ResMut<Trainer>,
-    mut dialogs: ResMut<Dialogs>,
+    (mut dialogs, mut notices): (ResMut<Dialogs>, ResMut<Notices>),
 ) {
     if !trainer_key(&keys, &settings) {
         return;
@@ -186,9 +200,13 @@ pub fn open_trainer(
     if dialogs.busy() || !crime.alive() || !intro.is_over() {
         return;
     }
-    trainer.note = None;
-    let shown = Shown { trainer: &trainer, clock: &clock, crime: &crime, flying: player.flying };
-    dialogs.open(Menu { kind: MenuKind::Trainer, title: "TRAINER".into(), rows: rows(&shown), cursor: 0 });
+    if !unlocked(&progress) {
+        notices.answer(format!("TRAINER LOCKED: FINISH ALL {MISSIONS} MISSIONS"));
+        audio.play(Sfx::MenuLeave);
+        return;
+    }
+    show(&mut trainer, &clock, &crime, player.flying, &mut dialogs);
+    dialogs.phone = false;
     audio.play(Sfx::MenuPick);
 }
 

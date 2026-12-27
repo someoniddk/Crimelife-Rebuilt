@@ -351,6 +351,9 @@ pub const TAXI: VehicleSpec = car(
 pub const RAM: VehicleSpec = car(
     "Ram", "ram", "ram", 2, 3.7, 12.0, wheels(RIMS[1], 1.4, RAM_WHEELS),
 );
+/// Where it stands, and which way it faces: `object7302ram_mis1` is made with
+/// `direction` 0, as is the car in the space next to it (`object7458`).
+pub const FATHERS_PLACE: (Vec2, f32) = (Vec2::new(4816.0, 4736.0), 0.0);
 pub const FATHER_RAM: VehicleSpec = VehicleSpec {
     name: "Father's old Ram",
     ..RAM
@@ -1142,7 +1145,8 @@ pub fn setup_vehicles(
     // Keep a starter car close, but leave the taxi of the intro room to pull out.
     park(&MUSTANG, SPAWN_X + 260.0, SPAWN_Y - 50.0, 0.0, 0);
     // Mission 1 places the father's Dodge Ram at this exact room location.
-    park(&FATHER_RAM, 4816.0, 4736.0, 270.0, 2);
+    let (at, facing) = FATHERS_PLACE;
+    park(&FATHER_RAM, at.x, at.y, facing, 2);
     // Park the tank at the far edge of town near the weapon pickup.
     park(&TANK, 9744.0, 1120.0, 180.0, 0);
 

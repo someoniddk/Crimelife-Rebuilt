@@ -250,3 +250,39 @@ level "$gore/squelches.mp3" gore/squish_6 -19 2.98:3.95
 level "$gore/pfranzen__guy-choking.mp3" gore/choke_1 -17 1.37:3.7
 level "$gore/man-choking-on-blood.wav" gore/choke_2 -18 2.7:6.75
 level "$gore/man-choking-on-blood.wav" gore/choke_3 -18 9.9:14.4
+
+# The friends from Miami Traffic 3, whose recordings lie in a folder of their own.
+mkdir -p "$audio/voices/friends"
+friend() { # folder, recording, target
+    level "../Miami Traffic 3/Voices/$1.mp3" "voices/friends/$2" -16
+}
+binnibon="Binnibon/voice_preview_sheldon - quirky, clever, enthusiastic"
+friend "$binnibon" binnibon_answers
+friend "$binnibon(6)" binnibon_comes
+friend "$binnibon(1)" binnibon_for_eric
+friend "$binnibon(2)" binnibon_for_franky
+friend "$binnibon(3)" binnibon_eric
+friend "$binnibon(4)" binnibon_franky
+friend "$binnibon(5)" binnibon_west_gang
+friend "$binnibon(7)" binnibon_help
+friend "$binnibon(8)" binnibon_revive
+friend "Binnibon/sssss" binnibon_great
+gomez="Gomez/voice_preview_samar - deep & romantic lover boy"
+friend "$gomez" gomez_answers
+friend "$gomez(1)" gomez_comes
+friend "$gomez(2)" gomez_help
+friend "$gomez(3)" gomez_revive
+friend "$gomez(4)" gomez_binnibon
+friend "$gomez(5)" gomez_franky
+friend "$gomez(6)" gomez_eric
+friend "$gomez(7)" gomez_fight
+
+# The phone: what one hears until the other side answers, two seconds of
+# 440 and 480 Hz, and its end.
+mkdir -p "$audio/phone"
+ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi \
+    -i "aevalsrc=0.16*(sin(2*PI*440*t)+sin(2*PI*480*t)):s=44100:d=1.6" \
+    -af "highpass=f=300,lowpass=f=3400,afade=t=in:d=0.02,afade=t=out:st=1.57:d=0.03" $mono "$audio/phone/calling.wav"
+ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi \
+    -i "aevalsrc=0.2*sin(2*PI*425*t)*lt(mod(t\,0.24)\,0.13):s=44100:d=0.6" \
+    -af "afade=t=out:st=0.55:d=0.05" $mono "$audio/phone/ended.wav"

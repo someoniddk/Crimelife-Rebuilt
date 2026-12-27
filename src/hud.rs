@@ -585,7 +585,7 @@ pub(crate) fn update_hud(
     weapons: Res<WeaponState>,
     pictures: Res<HudPictures>,
     vehicles: Query<&Vehicle>,
-    peds: Query<&Ped, With<Stepped>>,
+    (peds, friends): (Query<&Ped, With<Stepped>>, Query<&crate::companions::Companion>),
     mut parts: Query<(
         &HudPart,
         &mut Node,
@@ -609,6 +609,9 @@ pub(crate) fn update_hud(
     hunters.extend(notices.enemies.iter().map(|at| (*at, red)));
     let angry = peds.iter().filter(|ped| ped.alive() && ped.has_grudge() && !ped.on_post());
     hunters.extend(angry.map(|ped| (ped.position, red)));
+    let green = Color::srgb(0.25, 1.0, 0.35);
+    let around = friends.iter().filter(|friend| friend.on_the_street());
+    hunters.extend(around.map(|friend| (friend.position, green)));
     if crime.wanted > 0 {
         let blue = Color::srgb(0.2, 0.35, 1.0);
         hunters.extend(pursuers(vehicles.iter(), peds.iter()).into_iter().map(|at| (at, blue)));

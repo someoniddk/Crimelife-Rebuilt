@@ -223,7 +223,7 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
             ("Change weapon", both.join(" / ")),
             ("Put it away", foot(Action::PutAway)),
             ("Buy / pay", foot(Action::Pay)),
-            ("Answer the phone", foot(Action::Phone)),
+            ("Horizon phone", foot(Action::Phone)),
         ],
         vec![
             ("Steer", "LEFT STICK".into()),
@@ -365,6 +365,8 @@ enum Scene {
     /// Sheepway 3D, the arcade machine of the cinema: the stick steers.
     Arcade,
     Map,
+    /// The phone: the cross chooses, the sticks still walk and look.
+    Phone,
     /// Any button goes on.
     Title,
     Menu { in_game: bool },
@@ -414,6 +416,14 @@ fn keys_for(pad: &Pad, scene: Scene, way: IVec2) -> Vec<KeyCode> {
         Scene::Title => add(pad.held & !pad.before != 0, KeyCode::Enter),
         Scene::KeyWanted => add(no || start, KeyCode::Escape),
         Scene::Map => add(no || start, KeyCode::Escape),
+        Scene::Phone => {
+            add(way.y > 0, KeyCode::ArrowUp);
+            add(way.y < 0, KeyCode::ArrowDown);
+            add(way.x < 0, KeyCode::ArrowLeft);
+            add(way.x > 0, KeyCode::ArrowRight);
+            add(yes, KeyCode::Enter);
+            add(no || start, KeyCode::Escape);
+        }
         Scene::Dialog | Scene::Menu { .. } => {
             add(way.y > 0, KeyCode::ArrowUp);
             add(way.y < 0, KeyCode::ArrowDown);
@@ -589,6 +599,8 @@ pub fn read_pad(
         Scene::Cinema
     } else if arcade.open() {
         Scene::Arcade
+    } else if dialogs.phone {
+        Scene::Phone
     } else {
         Scene::Game
     };
@@ -623,7 +635,7 @@ pub fn read_pad(
         cross(PadButton::Right, PadButton::Left),
         cross(PadButton::Up, PadButton::Down),
     );
-    if way == IVec2::ZERO && pad.left.length() > PUSHED {
+    if way == IVec2::ZERO && pad.left.length() > PUSHED && scene != Scene::Phone {
         way = if pad.left.x.abs() > pad.left.y.abs() {
             IVec2::new(pad.left.x.signum() as i32, 0)
         } else {

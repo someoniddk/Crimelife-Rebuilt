@@ -14,6 +14,7 @@ mod bowling;
 mod buildings;
 mod cities;
 mod clock;
+mod companions;
 mod controls;
 mod crime;
 mod torina;
@@ -44,6 +45,7 @@ mod modelfmt;
 mod npcs;
 mod pad;
 mod paths;
+mod phone;
 mod physics;
 mod pickups;
 mod player;
@@ -168,6 +170,8 @@ fn main() {
         .init_resource::<bowling::Bowling>()
         .init_resource::<cinema::Cinema>()
         .init_resource::<trainer::Trainer>()
+        .init_resource::<phone::Phone>()
+        .init_resource::<companions::Companions>()
         .init_resource::<clock::Clock>()
         .init_resource::<dialog::Dialogs>()
         .init_resource::<grapple::Grapple>()
@@ -200,7 +204,7 @@ fn main() {
                     island::setup_island,
                     player::setup_player,
                     vehicles::setup_vehicles,
-                    npcs::setup_people,
+                    (npcs::setup_people, companions::setup_companions),
                     weapons::setup_weapons,
                     pickups::setup_seaside,
                     (effects::setup_effects, tyres::setup_tyres, gore::setup_gore),
@@ -217,7 +221,7 @@ fn main() {
                     hud::setup_hud,
                     radio::setup_label,
                     dialog::setup_dialogs,
-                    townmap::setup_map,
+                    (phone::setup_phone, townmap::setup_map),
                     (wardrobe::setup_wardrobe, wasted::setup_film).chain(),
                     triumph::setup_triumph,
                     intro::setup_intro,
@@ -237,6 +241,7 @@ fn main() {
                 menu::use_menu,
                 player::lock_mouse,
                 controls::read_controls,
+                phone::use_phone,
                 townmap::use_map,
                 steps::collect_presses,
                 dialog::read_keys,
@@ -282,7 +287,7 @@ fn main() {
                     .run_if(intro::is_over),
                 (
                     grapple::swing,
-                    vehicles::enter_and_leave,
+                    (companions::help_up, vehicles::enter_and_leave).chain(),
                     (player::walk, player::feel_landing).chain(),
                     fists::fight,
                 )
@@ -295,6 +300,7 @@ fn main() {
                         mods::tune_vehicles,
                         vehicles::move_vehicles,
                         vehicles::sink_vehicles,
+                        player::run_down,
                         tyres::kick_up,
                         tyres::wear_off,
                     )
@@ -356,6 +362,8 @@ fn main() {
                 (
                     // Also indoors, so that it dies away behind a door.
                     flames::roar,
+                    // Indoors they still answer the phone.
+                    companions::accompany,
                     actors::act,
                     escape::watch,
                     crime::keep_score,
@@ -367,7 +375,7 @@ fn main() {
                 (
                     vehicles::tilt_vehicles,
                     weapons::hold_weapon,
-                    npcs::swap_bodies,
+                    (npcs::swap_bodies, companions::dress_friends),
                     rig::pose_joints,
                 )
                     .chain(),
@@ -438,7 +446,7 @@ fn main() {
                     clock::switch_headlights,
                     hud::scale_hud,
                     (hud::update_hud, radio::show_label).chain(),
-                    dialog::show_dialogs,
+                    (phone::show_phone, dialog::show_dialogs),
                     townmap::show_map,
                     (wasted::show_film, triumph::show, wardrobe::show_wardrobe).chain(),
                     intro::show_intro,

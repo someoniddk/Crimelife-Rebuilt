@@ -132,7 +132,7 @@ impl Action {
             Self::RadioSwitch => "Radio on / off",
             Self::Enter => "Get in / get out",
             Self::Pay => "Buy / pay",
-            Self::Phone => "Answer the phone",
+            Self::Phone => "Horizon phone",
             Self::Job => "Start / stop a side job",
             Self::Map => "Map",
             Self::Fire => "Shoot / punch",

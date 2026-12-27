@@ -4,6 +4,7 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use rand::Rng;
 use std::f32::consts::PI;
 
 use crate::actors::Actor;
@@ -13,6 +14,7 @@ use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::dialog::Dialogs;
 use crate::fists::Fists;
+use crate::effects::Effect;
 use crate::flight::roof;
 use crate::grapple::Grapple;
 use crate::heroes::{Hero, Look};
@@ -28,7 +30,7 @@ use crate::rig::{
 };
 use crate::settings::Settings;
 use crate::steps::{Presses, Stepped};
-use crate::vehicles::{DrivingState, Vehicle};
+use crate::vehicles::{Driver, DrivingState, Vehicle};
 use crate::water::Splash;
 use crate::weapons::WeaponState;
 use crate::world::{CollisionWorld, INDOORS};
@@ -58,9 +60,23 @@ const RISING_STEPS: u32 = 8;
 /// Highest point of the flight above the ground.
 const FLIGHT_HEIGHT: f32 = 20.0;
 
+/// A vehicle this fast knocks the player down; a slower one shoves them aside.
+pub const KNOCKS_DOWN: f32 = 4.0;
+/// What that costs for every pixel per step.
+const KNOCK_HARM: f32 = 2.0;
+/// How far one is thrown, how high, and for how many steps in the air, all for
+/// the speed of the car.
+const KNOCK_FAR: f32 = 12.0;
+const KNOCK_HIGH: f32 = 3.6;
+const KNOCK_AIR: f32 = 1.3;
+/// The law does not run for the player again until so many steps later.
+const SPARED: u32 = 150;
+
 /// Falling out of the sky hurts this much for every unit of height: from full
 /// health one lives through the crash and a fall from less than 400.
 const FALL_HARM: f32 = 0.1;
+/// Whoever jumps higher than this clears the bonnet.
+const KNOCK_REACH: f32 = 14.0;
 /// Water is softer.
 const SPLASH_HARM: f32 = 0.04;
 /// How far from the crash one comes down, at least and at most: not under the
@@ -107,6 +123,8 @@ pub struct PlayerState {
     driving: bool,
     /// Thrown off a bike or out of a helicopter.
     tumble: Option<Tumble>,
+    /// Steps in which nobody goes for the player with a car, after one did.
+    spared: u32,
     /// Came down in this step from so high, on land or not.
     landed: Option<(f32, bool)>,
     /// Kept where the game wants them, out of sight, as while bowling.
@@ -221,6 +239,7 @@ impl Default for PlayerState {
             waking: false,
             driving: false,
             tumble: None,
+            spared: 0,
             landed: None,
             held: false,
             swim: None,
@@ -278,6 +297,24 @@ impl PlayerState {
             sea: false,
             steps: 0,
         });
+    }
+
+    /// Run down by a vehicle: fly from here to `to` and come down on the back.
+    fn knock_down(&mut self, to: Vec2, speed: f32, sea: bool) {
+        let from = self.position();
+        let direction = vector_direction(to - from);
+        self.throw(from, to, direction);
+        self.spared = SPARED;
+        if let Some(fall) = &mut self.tumble {
+            fall.arc = (speed * KNOCK_HIGH).clamp(16.0, 48.0);
+            fall.air = ((speed * KNOCK_AIR) as u32 + 6).clamp(FLIGHT_STEPS, 24);
+            fall.sea = sea;
+        }
+    }
+
+    /// On their feet, and not run down just now.
+    pub fn fair_game(&self) -> bool {
+        self.spared == 0 && self.tumble.is_none() && self.z < KNOCK_REACH && !self.swimming()
     }
 
     /// Fall out of the sky, away from what is ahead.
@@ -613,7 +650,7 @@ pub fn walk(
     (doing, pad): (Res<Doing>, Res<Pad>),
     mut presses: ResMut<Presses>,
     rig: Res<CameraRig>,
-    mut crime: ResMut<Crime>,
+    crime: Res<Crime>,
     driving: Res<DrivingState>,
     (weapons, fists): (Res<WeaponState>, Res<Fists>),
     grapple: Res<Grapple>,
@@ -758,15 +795,11 @@ pub fn walk(
         (state.x, state.y) = to.clamp(low, high).into();
     }
 
-    // A vehicle that reaches the player shoves them aside.
+    // A slow vehicle shoves the player aside; `knock_down` is for the others.
     for vehicle in &vehicles {
         let here = state.position();
         if !vehicle.covers(here, WIDTH) {
             continue;
-        }
-        let speed = vehicle.motion.speed();
-        if speed > 4.0 && crime.pain < 0.3 {
-            crime.hurt(speed * 1.5);
         }
         let side = direction_vector(vehicle.motion.heading - 90.0);
         let offset = here - vehicle.position;
@@ -848,7 +881,7 @@ pub fn feel_landing(
     if state.landed.is_none() {
         return;
     }
-    let Some((height, sea)) = state.landed.take().filter(|(height, _)| *height > 0.0) else {
+    let Some((height, sea)) = state.landed.take().filter(|(height, sea)| *height > 0.0 || *sea) else {
         return;
     };
     if sea {
@@ -860,6 +893,82 @@ pub fn feel_landing(
     } else {
         audio.play(Sfx::PedestrianRunOver);
         crime.hurt(height * FALL_HARM);
+    }
+}
+
+/// Where somebody comes down whom a car throws this way: as far as there is
+/// room, before the first wall.
+fn thrown_to(world: &CollisionWorld, from: Vec2, way: Vec2, far: f32, taken: impl Fn(Vec2) -> bool) -> Option<Vec2> {
+    (1..=(far / 6.0) as u32)
+        .map(|piece| from + way * piece as f32 * 6.0)
+        .take_while(|at| !solid_at(world, at.x, at.y, 7.0))
+        .filter(|at| !taken(*at))
+        .last()
+}
+
+/// Cars run the player down as they do everybody else: over the bonnet or
+/// over the roof, and hard onto the street. Runs after the cars have moved.
+#[allow(clippy::too_many_arguments)]
+pub fn run_down(
+    collision: Res<CollisionWorld>,
+    audio: Res<GameAudio>,
+    (driving, grapple): (Res<DrivingState>, Res<Grapple>),
+    mut crime: ResMut<Crime>,
+    mut state: ResMut<PlayerState>,
+    mut effects: MessageWriter<Effect>,
+    mut vehicles: Query<&mut Vehicle>,
+    mut body: Query<&mut Stepped, With<Player>>,
+) {
+    state.spared = state.spared.saturating_sub(1);
+    let here = state.position();
+    let busy = driving.active.is_some() || grapple.towing() || state.held || state.flying;
+    if busy || state.down() || state.z >= KNOCK_REACH || state.swimming() || !crime.alive() || here.x >= INDOORS {
+        return;
+    }
+    let hit = vehicles
+        .iter()
+        .filter(|vehicle| vehicle.motion.speed() > KNOCKS_DOWN && vehicle.covers(here, WIDTH))
+        // Not one that already rolls away from them.
+        .filter(|vehicle| (here - vehicle.position).dot(vehicle.motion.velocity) > 0.0)
+        .max_by(|one, other| one.motion.speed().total_cmp(&other.motion.speed()));
+    let Some((velocity, long)) = hit.map(|car| (car.motion.velocity, car.half.x)) else {
+        return;
+    };
+    let speed = velocity.length();
+    let mut rng = rand::thread_rng();
+    let ahead = vector_direction(velocity);
+    let far = (speed * KNOCK_FAR).clamp(48.0, 170.0);
+    // Fast enough, some go over the roof and come down behind the car.
+    let over = speed > 8.0 && rng.gen_bool(0.35);
+    let turn = rng.gen_range(-20.0..20.0);
+    let ways = if over { [ahead + 180.0 + turn * 0.4, ahead + turn] } else { [ahead + turn, ahead - turn] };
+    let aside = [ahead + 60.0, ahead - 60.0, ahead + 90.0, ahead - 90.0, ahead + 180.0];
+    let to = ways
+        .into_iter()
+        .chain(aside)
+        .find_map(|way| {
+            let behind = turn_between(ahead, way).abs() > 120.0;
+            let far = if behind { long * 2.0 + 24.0 } else { far };
+            let taken = |at: Vec2| vehicles.iter().any(|car| car.covers(at, 9.0));
+            thrown_to(&collision, here, direction_vector(way), far, taken)
+                .filter(|to| to.distance(here) > if behind { long } else { 20.0 })
+        })
+        .unwrap_or(here);
+    crime.hurt(speed * KNOCK_HARM);
+    audio.play(Sfx::PedestrianRunOver);
+    effects.write(Effect::Blood { at: here, z: 14.0, drops: 9 });
+    let sea = collision.in_sea(to);
+    state.knock_down(to, speed, sea);
+    if let Ok(mut stepped) = body.single_mut() {
+        stepped.set(state.root());
+    }
+    // Whoever sits at the wheel stands on the brake.
+    for mut vehicle in &mut vehicles {
+        let near = vehicle.motion.velocity == velocity && vehicle.covers(here, WIDTH);
+        if let (true, Driver::Autopilot(pilot)) = (near, &mut vehicle.driver) {
+            pilot.wait = 45;
+            pilot.speed = 0.0;
+        }
     }
 }
 
@@ -1328,5 +1437,38 @@ mod tests {
         rig.shoulder = 1.0;
         rig.pitch = 0.0;
         assert!(rig.sight(Vec3::ZERO).0.x > 9.0, "over the right shoulder");
+    }
+
+    /// Thrown by a car, one comes down where nothing is and gets up again.
+    #[test]
+    fn who_is_run_down_flies_and_gets_up_again() {
+        let mut state = PlayerState::default();
+        let from = Vec2::new(4500.0, 9500.0);
+        let world = crate::world::town_collision();
+        for speed in [KNOCKS_DOWN, 6.5, 12.5, 20.0] {
+            state.place(from, 0.0);
+            let to = thrown_to(&world, from, Vec2::X, speed * KNOCK_FAR, |_| false).unwrap();
+            assert!(to.x > from.x + 40.0);
+            state.knock_down(to, speed, false);
+            assert!(!state.fair_game());
+            let mut pose = Pose::default();
+            let (mut highest, mut steps) = (0.0f32, 0);
+            while let Some(fall) = state.tumble {
+                tumble(&mut state, &mut pose, Tumble { steps: fall.steps + 1, ..fall }, true);
+                highest = highest.max(state.z);
+                steps += 1;
+                assert!(steps < 90);
+            }
+            assert!(highest > 13.0, "{highest}");
+            assert_eq!((state.position(), state.z), (to, 0.0));
+        }
+        // Not through a wall.
+        let wall = (0..400)
+            .map(|step| from + Vec2::new(0.0, -(step as f32) * 10.0))
+            .find(|at| solid_at(&world, at.x, at.y, 7.0))
+            .expect("a wall somewhere to the north");
+        let near = wall + Vec2::new(0.0, 40.0);
+        let to = thrown_to(&world, near, Vec2::NEG_Y, 170.0, |_| false);
+        assert!(to.is_none_or(|to| to.y > wall.y && !solid_at(&world, to.x, to.y, 7.0)));
     }
 }

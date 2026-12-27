@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::chatter::Remark;
+use crate::companions::Says;
 use crate::controls::{Action, Doing};
 use crate::dialog::Dialogs;
 use crate::mixer::{mixer, Bus, Clip, Kind, Mixer, MixerHandle, Slot, Song, BUSES, RATE};
@@ -121,6 +122,11 @@ pub enum Sfx {
     Impact,
     Tick,
     Chime,
+    /// The camera of the phone.
+    Snap,
+    /// What one hears until the other side answers, and as the call ends.
+    Calling,
+    CallEnded,
 }
 
 impl Sfx {
@@ -152,7 +158,7 @@ impl Sfx {
     }
 
     /// In declaration order: source file and playback gain.
-    const TABLE: [(&'static str, f32); 66] = [
+    const TABLE: [(&'static str, f32); 69] = [
         ("0004_car_door", 0.6),
         ("0500_snd_horn", 0.7),
         ("0003_sndSmallHit", 0.4),
@@ -219,6 +225,9 @@ impl Sfx {
         ("reward/impact", 0.32),
         ("reward/tick", 0.12),
         ("reward/chime", 0.3),
+        ("0668_snd_snap", 0.8),
+        ("phone/calling", 0.6),
+        ("phone/ended", 0.6),
     ];
 }
 
@@ -397,6 +406,7 @@ pub struct GameAudio {
     lines: Vec<(Vec<Arc<Clip>>, AtomicUsize)>,
     /// What passers-by say, in the order of `Remark`.
     remarks: Vec<Arc<Clip>>,
+    friends: Vec<Arc<Clip>>,
     /// In the order of `Wet`.
     wet: Vec<Vec<Arc<Clip>>>,
     /// The cries of men and of women, besides the original's.
@@ -436,6 +446,10 @@ impl GameAudio {
                 .iter()
                 .map(|name| Arc::new(load_voice(&format!("peds/{name}"))))
                 .collect(),
+            friends: Says::FILES
+                .iter()
+                .map(|name| Arc::new(load_voice(&format!("friends/{name}"))))
+                .collect(),
             wet: Wet::FILES
                 .iter()
                 .map(|(ways, _)| {
@@ -467,6 +481,7 @@ impl GameAudio {
             burning: clip(),
             lines: Line::FILES.iter().map(|ways| (clips(ways.len()), AtomicUsize::new(0))).collect(),
             remarks: clips(Remark::FILES.len()),
+            friends: clips(Says::FILES.len()),
             wet: Wet::FILES.iter().map(|(ways, _)| clips(ways.len())).collect(),
             cries: CRIES.map(|(_, count)| clips(count)),
             dial: (clips(1), AtomicUsize::new(0)),
@@ -487,6 +502,14 @@ impl GameAudio {
     pub fn remark(&self, remark: Remark, distance: f32) -> f32 {
         let clip = &self.remarks[remark as usize];
         self.mixer.play(clip, remark_gain(distance), Kind::Remark, Bus::Voices);
+        clip.seconds()
+    }
+
+    /// One of the friends speaks, on the phone or this far away. Returns for how
+    /// many seconds.
+    pub fn friend(&self, line: Says, distance: f32) -> f32 {
+        let clip = &self.friends[line as usize];
+        self.mixer.play(clip, remark_gain(distance), Kind::Speech, Bus::Voices);
         clip.seconds()
     }
 
@@ -899,7 +922,7 @@ mod tests {
             let path = asset_root().join("audio").join(format!("{name}.wav"));
             assert!(read_wav(&path).is_ok(), "{name}");
         }
-        assert_eq!(Sfx::Chime as usize + 1, Sfx::TABLE.len());
+        assert_eq!(Sfx::CallEnded as usize + 1, Sfx::TABLE.len());
         assert_eq!(Engine::Helicopter as usize + 1, Engine::FILES.len());
     }
 
@@ -909,7 +932,8 @@ mod tests {
             assert!(read_ogg(&voice_path(name)).is_ok(), "{name}");
         }
         let remarks = Remark::FILES.map(|name| format!("peds/{name}"));
-        for name in CRIES.into_iter().flat_map(cry_names).chain(remarks) {
+        let friends = Says::FILES.map(|name| format!("friends/{name}"));
+        for name in CRIES.into_iter().flat_map(cry_names).chain(remarks).chain(friends) {
             let clip = read_ogg(&voice_path(&name));
             assert!(clip.is_ok_and(|clip| (0.3..8.5).contains(&clip.seconds())), "{name}");
         }

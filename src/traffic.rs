@@ -1,5 +1,6 @@
 //! Cars that drive themselves: the townspeople, and the police on the hunt.
 
+use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 use rand::Rng;
 
@@ -51,6 +52,9 @@ const DIRECT_DISTANCE: f32 = 420.0;
 const PASS_FROM: f32 = 105.0;
 const PASS_SPEED: f32 = 3.5;
 const PASS_ROOM: f32 = 5.0;
+/// Officers wait until the car hardly rolls, and brake this hard for it.
+const STEPS_OUT_BELOW: f32 = 3.5;
+const HARD_BRAKE: f32 = 1.5;
 const BACK_SPEED: f32 = 5.0;
 /// Tanks in town at once.
 const MOST_TANKS: usize = 2;
@@ -257,15 +261,32 @@ fn past(
         .min_by(|a, b| a.abs().total_cmp(&b.abs()))
 }
 
+/// Steps until a driver sees that the player stands in the way. One in three
+/// is not looking at all.
+const REACTION: u32 = 10;
+const LOST_IN_THOUGHT: u32 = 40;
+/// From how far away they could.
+const NOTICES_FROM: f32 = 170.0;
+/// From two stars on the law runs down whom it meets in the street, if they
+/// are this far to either side of where it is going.
+const RUNS_DOWN: u8 = 2;
+const CHARGE_ANGLE: f32 = 35.0;
+
+fn reaction(driver: Entity) -> u32 {
+    if driver.index_u32() % 3 == 0 { LOST_IN_THOUGHT } else { REACTION }
+}
+
 /// Something a driver should not run into: where, how big, and which vehicle.
 struct Obstacle {
     position: Vec2,
     size: f32,
     vehicle: Option<Entity>,
+    player: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn steer_traffic(
+    mut noticed: Local<EntityHashMap<u32>>,
     collision: Res<CollisionWorld>,
     (crime, escape, squads): (Res<Crime>, Res<Escape>, Res<Squads>),
     driving: Res<DrivingState>,
@@ -284,12 +305,14 @@ pub fn steer_traffic(
             position: vehicle.position,
             size: vehicle.half.y + 12.0,
             vehicle: Some(entity),
+            player: false,
         })
         .collect();
     obstacles.extend(peds.iter().filter(|ped| ped.alive()).map(|ped| Obstacle {
         position: ped.position,
         size: 8.0,
         vehicle: None,
+        player: false,
     }));
     // Nobody brakes for a player flying over the street.
     if driving.active.is_none() && player.z < 20.0 {
@@ -297,8 +320,12 @@ pub fn steer_traffic(
             position: here,
             size: 8.0,
             vehicle: None,
+            player: true,
         });
     }
+
+    let on_foot = driving.active.is_none() && crime.alive() && player.fair_game();
+    noticed.retain(|entity, _| vehicles.contains(*entity));
 
     // Those with somebody at the gun, whoever that is.
     let tanks: Vec<Vec2> = vehicles
@@ -363,7 +390,17 @@ pub fn steer_traffic(
         let shelling = chasing && vehicle.spec.has_cannon() && crime.wanted >= WAR;
         // Cars are all around the player: they are rammed until there is a gap.
         let ramming = chasing && squads.boxed() && distance < DIRECT_DISTANCE;
-        if chasing && !shelling && !ramming && distance < ARREST_DISTANCE && slow {
+        // Or stand in the open, and are run down.
+        let towards = vector_direction(here - vehicle.position);
+        let charging = chasing
+            && !shelling
+            && on_foot
+            && crime.wanted >= RUNS_DOWN
+            && !escape.lost()
+            && !squads.boxed()
+            && turn_between(vehicle.motion.heading, towards).abs() < CHARGE_ANGLE;
+        let stops = chasing && !shelling && !ramming && !charging;
+        if stops && distance < ARREST_DISTANCE && slow && pilot.speed < STEPS_OUT_BELOW {
             let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
             crew.write(NewPed::driver_of(&vehicle, spot));
             vehicle.driver = Driver::Nobody;
@@ -383,6 +420,8 @@ pub fn steer_traffic(
         let direct = chasing
             && distance < DIRECT_DISTANCE
             && collision.sees(vehicle.position, here);
+        // With a clear run at them.
+        let charging = charging && direct && near.is_empty();
         let heading = vehicle.motion.heading;
         let wanted = if direct {
             let towards = vector_direction(here - vehicle.position);
@@ -429,9 +468,10 @@ pub fn steer_traffic(
         if direct && shelling {
             top = top.min((distance - STANDOFF).max(0.0).sqrt());
             least = 0.0;
-        } else if direct && slow {
+        } else if direct && slow && !charging {
             // Pull up beside somebody on foot instead of running into them.
-            top = top.min((distance - ARREST_DISTANCE * 0.8).max(0.0).sqrt());
+            let gentle = (distance - ARREST_DISTANCE * 0.8).max(0.0).sqrt();
+            top = top.min(gentle.max(pilot.speed - HARD_BRAKE));
         }
         if passes {
             top = top.min(if chasing { 2.0 * PASS_SPEED } else { PASS_SPEED });
@@ -444,6 +484,14 @@ pub fn steer_traffic(
         top *= 1.0 - (turn.abs() / TURN) * 0.4;
         let ahead = direction_vector(heading);
         let reach = vehicle.half.x + 20.0 + pilot.speed * 4.0;
+        // Who steps into the street right in front of a car is run over.
+        let to_player = here - vehicle.position;
+        let in_the_way = on_foot
+            && (0.0..NOTICES_FROM).contains(&to_player.dot(ahead))
+            && to_player.perp_dot(ahead).abs() < vehicle.half.y + 8.0;
+        let seen = if in_the_way { noticed.get(&entity).map_or(1, |seen| seen + 1) } else { 0 };
+        noticed.insert(entity, seen);
+        let unseen = player.fair_game() && (panicking || seen < reaction(entity));
         let halted = !chasing
             && pilot.patience < patience
             && obstacles.iter().any(|obstacle| {
@@ -452,6 +500,7 @@ pub fn steer_traffic(
                 let passed = passes
                     && near.iter().any(|car| Some(car.entity) == obstacle.vehicle);
                 obstacle.vehicle != Some(entity)
+                    && !(obstacle.player && unseen)
                     && !passed
                     && (0.0..reach + obstacle.size).contains(&along)
                     && offset.perp_dot(ahead).abs() < vehicle.half.y + obstacle.size
@@ -650,5 +699,60 @@ mod tests {
         let moved = app.world().get::<Vehicle>(cars[4]).unwrap().position.distance(before);
         println!("opened after {opened:?}, moved {moved}");
         assert!(opened.is_some() || moved > 60.0, "{opened:?} {moved}");
+    }
+
+    /// Steps until the player is thrown, and what they look like then.
+    fn run_down_after(app: &mut App, steps: u32) -> Option<u32> {
+        app.init_resource::<crate::grapple::Grapple>();
+        app.add_systems(PostUpdate, crate::player::run_down);
+        app.world_mut().resource_mut::<Crime>().god = false;
+        (1..=steps).find(|_| {
+            app.update();
+            app.world().resource::<PlayerState>().down()
+        })
+    }
+
+    #[test]
+    fn the_police_run_down_who_has_two_stars() {
+        for (wanted, hit) in [(1, false), (2, true)] {
+            let here = Vec2::new(4500.0, 9500.0);
+            let mut police = vehicles::parked(&vehicles::POLICE_CAR, here + Vec2::new(380.0, 0.0), 180.0);
+            let lane = Lane::nearest(police.position, 180.0);
+            police.driver = Driver::Autopilot(Autopilot { lane, speed: 5.0, wait: 0, patience: 0, back: 0 });
+            let (mut app, cars) = drive(vec![police], here, wanted);
+            let after = run_down_after(&mut app, 200);
+            assert_eq!(after.is_some(), hit, "{wanted} stars: {after:?}");
+            let health = app.world().resource::<Crime>().health;
+            assert_eq!(health < 100.0, hit);
+            assert!(health > 60.0, "nobody dies of the first car: {health}");
+            if !hit {
+                // They pulled up and got out.
+                let car = app.world().get::<Vehicle>(cars[0]).unwrap();
+                assert_eq!(car.driver, Driver::Nobody);
+            }
+        }
+    }
+
+    #[test]
+    fn who_steps_in_front_of_a_car_is_run_over_and_who_is_seen_is_not() {
+        let lane = beach_road();
+        // Out of nowhere, 70 ahead of the bonnet.
+        let car = driven(&vehicles::MUSTANG, lane, 200.0);
+        let close = lane.point(200.0 + car.half.x + 40.0);
+        let (mut app, _) = drive(vec![car], close, 0);
+        assert!(run_down_after(&mut app, 60).is_some());
+
+        // Seen from afar by all who look where they are going.
+        for spare in 0..3 {
+            let mut all = vec![driven(&vehicles::MUSTANG, lane, 200.0)];
+            // Other numbers for the car that matters.
+            for number in 0..spare {
+                all.insert(0, vehicles::parked(&vehicles::TAXI, Vec2::new(4500.0 + number as f32 * 200.0, 9500.0), 0.0));
+            }
+            let (mut app, cars) = drive(all, lane.point(700.0), 0);
+            let looks = reaction(*cars.last().unwrap()) == REACTION;
+            let hit = run_down_after(&mut app, 150).is_some();
+            assert_eq!(hit, !looks);
+        }
     }
 }

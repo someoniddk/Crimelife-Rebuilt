@@ -3,6 +3,7 @@
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
+use crate::companions::Companion;
 use crate::audio::{GameAudio, Sfx};
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
@@ -167,7 +168,7 @@ impl WeaponKind {
 
     /// Where the head of that body is, compared to a standing player. Measured
     /// from the corners both models have in common.
-    fn aiming_head(self) -> Transform {
+    pub fn aiming_head(self) -> Transform {
         match self {
             Self::Pistol | Self::Mk23 | Self::Uzi | Self::Grappler => {
                 Transform::from_xyz(0.0, -0.009 * SCALE, -0.145 * SCALE)
@@ -522,6 +523,25 @@ impl Shot {
             shooter: Some(shooter),
             gun: crew.is_none().then_some(gun),
         }
+    }
+
+    /// What the friends of the player fire, see `companions.rs`.
+    pub fn by_friend(shooter: Entity, gun: WeaponKind, muzzle: Vec2, target: Vec3) -> Self {
+        let from = muzzle.extend(23.0);
+        Self {
+            from,
+            way: (target - from).normalize_or(Vec3::X),
+            speed: 28.0,
+            range: 450.0,
+            load: if gun == WeaponKind::Ak47 { Load::Rifle } else { Load::Bullet },
+            shooter: Some(shooter),
+            gun: Some(gun),
+        }
+    }
+
+    /// Meant for whoever is after the player, and hits nobody else.
+    fn friendly(&self) -> bool {
+        !self.by_player() && matches!(self.load, Load::Bullet | Load::Rifle)
     }
 
     /// Whether the shot goes at somebody who stands there, hit or miss.
@@ -947,10 +967,12 @@ pub(crate) fn fly_bullets(
     peds: Query<(Entity, &Ped)>,
     mut actors: Query<(Entity, &mut Actor)>,
     mut vehicles: Query<(Entity, &mut Vehicle)>,
+    mut friends: Query<&mut Companion>,
 ) {
     for (entity, mut bullet, mut stepped) in &mut bullets {
         let shot = bullet.shot;
         let by_player = shot.by_player();
+        let friendly = shot.friendly();
         let rocket = shot.explodes();
         let pieces = (shot.speed / 4.0).ceil();
         let mut spent = false;
@@ -960,7 +982,8 @@ pub(crate) fn fly_bullets(
             bullet.at += shot.way * shot.speed / pieces;
             let (flat, z) = (bullet.at.truncate(), bullet.at.z);
 
-            if let Some((who, mut actor)) = actors.iter_mut().find(|(_, actor)| actor.covers(flat, z)) {
+            let actor = actors.iter_mut().find(|(_, actor)| !friendly && actor.covers(flat, z));
+            if let Some((who, mut actor)) = actor {
                 spent = true;
                 actor.harm();
                 if !rocket {
@@ -975,6 +998,12 @@ pub(crate) fn fly_bullets(
                         harm.write(shot.harms(target, bullet.at));
                     }
                 }
+            } else if friendly {
+                let foe = |ped: &Ped| ped.attacks(crime.wanted) && ped.covers(flat, z);
+                if let Some((target, _)) = peds.iter().find(|(_, ped)| foe(ped)) {
+                    spent = true;
+                    harm.write(shot.harms(target, bullet.at));
+                }
             } else if driving.active.is_none()
                 && flat.distance(player.position()) < 7.0
                 && (player.z..player.z + 36.0).contains(&z)
@@ -986,11 +1015,20 @@ pub(crate) fn fly_bullets(
                 }
             }
 
+            let friend = friends.iter_mut().find(|friend| friend.covers(flat, z));
+            if let Some(mut friend) = friend.filter(|_| !spent && !by_player && !friendly) {
+                spent = true;
+                if let Load::Law(damage) = shot.load {
+                    friend.hurt(damage);
+                }
+                effects.write(Effect::Blood { at: flat, z, drops: 9 });
+            }
+
             let struck = vehicles
                 .iter_mut()
                 // The shell starts inside of the player's own tank.
                 .filter(|(other, _)| {
-                    shot.shooter != Some(*other) && (!by_player || driving.active != Some(*other))
+                    shot.shooter != Some(*other) && (!(by_player || friendly) || driving.active != Some(*other))
                 })
                 .find(|(_, vehicle)| z < 30.0 && vehicle.covers(flat, 0.0));
             if let Some((_, mut vehicle)) = struck.filter(|_| !spent) {

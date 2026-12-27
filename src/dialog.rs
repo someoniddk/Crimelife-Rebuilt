@@ -35,6 +35,9 @@ pub enum Question {
     BowlAgain,
     /// The arcade machine of the cinema: "PLAY MINIGAME?"
     PlayArcade,
+    /// Of the phone: leave the game, and open the original's site.
+    QuitGame,
+    OpenSite,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,6 +101,8 @@ pub struct Dialogs {
     choices: Vec<(MenuKind, Choice)>,
     /// The big map covers the screen; see `townmap.rs`.
     pub map: bool,
+    /// The phone is in the player's hand, see `phone.rs`. The town goes on.
+    pub phone: bool,
     /// The main menu covers everything; see `menu.rs`.
     main_menu: bool,
     /// The town stands still for a scene; see `wardrobe.rs`.

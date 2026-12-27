@@ -87,6 +87,8 @@ pub struct Settings {
     pub gore: usize,
     /// Number in `CROWDS`.
     pub crowd: usize,
+    /// Of the phone, a number in `phone::WALLPAPERS`.
+    pub wallpaper: usize,
     pub vsync: bool,
     /// `global.showfps`
     pub show_fps: bool,
@@ -115,6 +117,7 @@ impl Default for Settings {
             smoothing: SMOOTHING.len() - 1,
             gore: 0,
             crowd: FIRST_CROWD,
+            wallpaper: 0,
             vsync: true,
             show_fps: false,
             master: 100,
@@ -264,6 +267,7 @@ impl Settings {
         row("smoothing", self.smoothing.to_string());
         row("gore", self.gore.to_string());
         row("crowd", self.crowd.to_string());
+        row("wallpaper", self.wallpaper.to_string());
         row("vsync", (self.vsync as u8).to_string());
         row("show_fps", (self.show_fps as u8).to_string());
         row("master", self.master.to_string());
@@ -318,6 +322,7 @@ impl Settings {
             ("smoothing", &mut settings.smoothing, SMOOTHING.len()),
             ("gore", &mut settings.gore, GORE.len()),
             ("crowd", &mut settings.crowd, CROWDS.len()),
+            ("wallpaper", &mut settings.wallpaper, crate::phone::WALLPAPERS.len()),
         ] {
             if let Some(value) = number(name).filter(|value| (0..count as i32).contains(value)) {
                 *to = value as usize;

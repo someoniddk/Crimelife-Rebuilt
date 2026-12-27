@@ -408,6 +408,11 @@ impl AssetReader for ModReader {
 pub fn open_folder() -> Result<(), String> {
     let dir = folder().ok_or("no folder for the saved games")?;
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    open_outside(dir.as_os_str())
+}
+
+/// Opens a folder or an address with whatever the system has for it.
+pub fn open_outside(what: &std::ffi::OsStr) -> Result<(), String> {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -415,7 +420,7 @@ pub fn open_folder() -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    std::process::Command::new(program).arg(&dir).spawn().map(|_| ()).map_err(|error| error.to_string())
+    std::process::Command::new(program).arg(what).spawn().map(|_| ()).map_err(|error| error.to_string())
 }
 
 /// What went wrong with mods while playing, by folder: scripts that were
