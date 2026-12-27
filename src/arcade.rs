@@ -831,6 +831,10 @@ pub fn play(
         if here && player.position().distance(corner(cinema()) + MACHINE) < NEAR {
             notices.offer = "{enter}  ARCADE MACHINE".into();
             if std::mem::take(&mut presses.enter) {
+                if crime.rampage() {
+                    notices.answer("YOU HAVE NO TIME FOR THAT".into());
+                    return;
+                }
                 // `arcadegame1`'s collision event.
                 dialogs.ask(Question::PlayArcade, "PLAY MINIGAME?");
             }

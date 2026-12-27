@@ -116,6 +116,8 @@ impl PieceIndex {
 
 /// Rooms inside buildings lie this far east of the town.
 pub const INDOORS: f32 = 16_000.0;
+/// People see, and shoot, over everything lower than this.
+const FURNITURE: f32 = 23.0;
 const CEILING: f32 = 70.0;
 const LEGS: f32 = 15.0;
 
@@ -455,6 +457,10 @@ impl CollisionWorld {
         let pieces = (from.distance(to) / 12.0).ceil().max(1.0);
         (1..pieces as u32).all(|piece| {
             let point = from.lerp(to, piece as f32 / pieces);
+            if point.x > INDOORS {
+                // Over counters and tables.
+                return self.room_height(point) < FURNITURE;
+            }
             !self.blocked(point.x, point.y)
         })
     }

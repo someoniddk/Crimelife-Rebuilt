@@ -314,11 +314,13 @@ pub struct Jobs {
     job: Option<Job>,
     /// A lost race that may be tried again.
     lost: Option<usize>,
+    /// The player is busy with Gang Mayhem, `mayhem.rs`.
+    pub elsewhere: bool,
 }
 
 impl Jobs {
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.lost.is_some()
+        self.job.is_some() || self.lost.is_some() || self.elsewhere
     }
 }
 
@@ -332,7 +334,7 @@ pub fn work(mut jobs: ResMut<Jobs>, story: Res<Story>, place: Res<Place>, mut sc
     let asks = std::mem::take(&mut scene.presses.job);
     let jobs = &mut *jobs;
     let work = work_in(scene.progress.city);
-    if place.indoors() {
+    if place.indoors() || jobs.elsewhere {
         return;
     }
     if let Some(number) = jobs.lost {

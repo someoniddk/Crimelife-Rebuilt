@@ -303,6 +303,19 @@ impl Lane {
 
     /// The street that leads to `target` by the shortest way.
     pub fn next_towards(self, target: Vec2) -> Lane {
+        self.next_by(target, |_, _| 1.0)
+    }
+
+    /// The same for the cars of one squad: each finds some streets longer than
+    /// they are, so that they come from different sides.
+    pub fn next_for(self, target: Vec2, squad: usize) -> Lane {
+        self.next_by(target, |from, to| {
+            if (from.min(to) * 7 + from.max(to) * 3) % 3 == squad % 3 { 1.0 } else { 1.6 }
+        })
+    }
+
+    fn next_by(self, target: Vec2, dear: impl Fn(usize, usize) -> f32) -> Lane {
+        let long = |lane: &Lane| lane.length() * dear(lane.from, lane.to);
         let goal = Lane::nearest(target, self.direction());
         let city = self.city();
         let count = TORINA + TORINA_CORNERS.len();
@@ -312,7 +325,7 @@ impl Lane {
         }
         for _ in 0..count {
             for lane in Lane::all(city) {
-                cost[lane.from] = cost[lane.from].min(cost[lane.to] + lane.length());
+                cost[lane.from] = cost[lane.from].min(cost[lane.to] + long(&lane));
             }
         }
         Lane::all(city)
@@ -325,7 +338,7 @@ impl Lane {
                     if reaches {
                         corner(lane.from).distance(target)
                     } else {
-                        lane.length() + cost[lane.to]
+                        long(lane) + cost[lane.to]
                     }
                 };
                 total(a).total_cmp(&total(b))

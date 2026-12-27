@@ -782,6 +782,7 @@ fn follow_louis(play: &mut Play, scene: &mut Scene) -> Outcome {
                     speed: 2.0,
                     wait: 0,
                     patience: 0,
+                    back: 0,
                 });
             }
             play.go(1);

@@ -28,6 +28,7 @@ mod flames;
 mod grapple;
 mod ground;
 mod heroes;
+mod holdup;
 mod hud;
 mod interiors;
 mod intro;
@@ -35,6 +36,7 @@ mod island;
 mod jobs;
 mod layers;
 mod library;
+mod mayhem;
 mod menu;
 mod missions;
 mod mixer;
@@ -52,6 +54,7 @@ mod roads;
 mod scene;
 mod settings;
 mod steps;
+mod squads;
 mod street;
 mod tanks;
 mod textures;
@@ -154,6 +157,8 @@ fn main() {
         .init_resource::<flames::Roar>()
         .init_resource::<pickups::StarMakers>()
         .add_message::<vehicles::Spill>()
+        .add_message::<vehicles::Theft>()
+        .init_resource::<squads::Squads>()
         .add_message::<water::Splash>()
         .init_resource::<water::Waves>()
         .add_message::<progress::SaveGame>()
@@ -167,9 +172,11 @@ fn main() {
         .init_resource::<dialog::Dialogs>()
         .init_resource::<grapple::Grapple>()
         .init_resource::<hud::Notices>()
+        .init_resource::<holdup::Holdup>()
         .init_resource::<interiors::Place>()
         .init_resource::<intro::Intro>()
         .init_resource::<jobs::Jobs>()
+        .init_resource::<mayhem::Mayhem>()
         .init_resource::<menu::MainMenu>()
         .init_resource::<missions::Story>()
         .init_resource::<pad::Pads>()
@@ -267,7 +274,9 @@ fn main() {
                     (buildings::visit, interiors::use_rooms, bowling::play, cinema::visit, arcade::play)
                         .chain()
                         .run_if(buildings::in_torina),
+                    holdup::hold_up,
                     jobs::work,
+                    mayhem::run,
                 )
                     .chain()
                     .run_if(intro::is_over),
@@ -294,6 +303,11 @@ fn main() {
                     tanks::fire_at_player,
                     balls::roll_balls,
                     crime::visit_paint_shop,
+                    jobs::spray_water,
+                )
+                    .chain()
+                    .run_if(interiors::in_town),
+                (
                     weapons::use_weapon.run_if(intro::is_over),
                     weapons::launch_bullets,
                     weapons::fly_bullets,
@@ -304,12 +318,11 @@ fn main() {
                     thrown::burn,
                     flames::spray,
                     flames::burn_on,
-                    jobs::spray_water,
                 )
                     .chain()
-                    .run_if(interiors::in_town),
+                    .run_if(holdup::open_season),
                 (
-                    (npcs::populate, island::welcome_guests).chain(),
+                    (npcs::populate, island::welcome_guests).chain().run_if(interiors::in_town),
                     npcs::spawn_arrivals,
                     npcs::hear_shots,
                     npcs::run_over,
@@ -317,13 +330,13 @@ fn main() {
                     achievements::keep_count,
                     (gore::wound, npcs::suffer, gore::dismember).chain(),
                     npcs::fear_guns,
-                    npcs::see_lights_break,
+                    (npcs::see_lights_break, npcs::see_thefts).chain(),
                     npcs::run_riot,
                     chatter::speak,
                     npcs::live,
                     (npcs::char_figures, gore::keep_wounds, gore::move_pieces, gore::tidy).chain(),
                     actors::run_actors_over,
-                    (blood::bleed, vehicles::burn_and_explode).chain(),
+                    (blood::bleed, vehicles::burn_and_explode.run_if(interiors::in_town)).chain(),
                     effects::show_effects,
                     effects::move_effects,
                     (
@@ -333,12 +346,13 @@ fn main() {
                         water::splash_about,
                         water::roll_waves,
                     )
-                        .chain(),
-                    wrecks::move_wrecks,
+                        .chain()
+                        .run_if(interiors::in_town),
+                    wrecks::move_wrecks.run_if(interiors::in_town),
                     effects::collect_money,
                 )
                     .chain()
-                    .run_if(interiors::in_town),
+                    .run_if(holdup::open_season),
                 (
                     // Also indoors, so that it dies away behind a door.
                     flames::roar,
@@ -377,7 +391,7 @@ fn main() {
                     )
                         .chain(),
                     weapons::choose_weapon
-                        .run_if(interiors::in_town)
+                        .run_if(holdup::open_season)
                         .run_if(dialog::playing)
                         .run_if(intro::is_over),
                     (

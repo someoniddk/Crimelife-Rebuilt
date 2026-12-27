@@ -100,7 +100,6 @@ added "(5)" weapons_sold_shotgun 400
 added "(6)" weapons_sold_rocket 400
 added "(3)" weapons_broke_1
 added "(4)" weapons_broke_2
-
 # The flamethrower and people on fire. The loop and the bursts keep the
 # loudness they were recorded with; the quiet crackle is brought up to it.
 mkdir -p "$audio/fire"
@@ -131,6 +130,20 @@ level() { # recording, target, loudness in LUFS, part to use (from:to)
         "$cut,volume=$(awk "BEGIN { print $3 - ($loud) }")dB,alimiter=limit=0.8:level=false:attack=1:release=30" \
         "$ogg" "$2.ogg"
 }
+# What the shopkeepers say to somebody with six stars.
+crazy() { # folder, recording, target
+    level "Voices/6 stars crazy employee/$1/voice_preview_$2.mp3" "voices/$3" -16
+}
+crazy "Weapon Nation" "$weapons" weapons_betrayal
+for number in 1 2 3 4; do
+    crazy "Weapon Nation" "$weapons($number)" "weapons_fight_$number"
+done
+crazy "Burgers World" "$burgers" burgers_robbed
+crazy "Burgers World" "$burgers(1)" burgers_mercy
+crazy "Onlinespot" "$online" online_robbed
+crazy "Onlinespot" "$online(2)" online_gives_in
+crazy "Onlinespot" "$online(3)" online_mercy
+crazy "Onlinespot" "$online(1)" online_broke
 street() {
     level "Voices/Peds/$1" "voices/peds/$2" "${@:3}"
 }

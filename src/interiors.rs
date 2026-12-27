@@ -11,6 +11,7 @@ use crate::beacons::{Beacons, Glow};
 use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::{close, Choice, Dialogs, Menu, MenuKind, Question, Row};
+use crate::holdup::Holdup;
 use crate::hud::Notices;
 use crate::library::Library;
 use crate::modelfmt::{asset, build_mesh, gm_to_bevy, ModelCache};
@@ -41,8 +42,8 @@ const fn room(number: u32, start: [f32; 2], exit: [f32; 2]) -> Plan {
 
 /// Weapon-Nation; Torina City has a door into it too.
 pub(crate) const GUN_SHOP: usize = 3;
-const BURGERS: usize = 4;
-const ONLINE: usize = 5;
+pub(crate) const BURGERS: usize = 4;
+pub(crate) const ONLINE: usize = 5;
 /// Rooms of Crimelife 2, in `buildings.rs`, are numbered from here on.
 pub const TORINA_ROOMS: usize = ROOMS.len();
 
@@ -111,7 +112,7 @@ const DOORS: [Door; 8] = [
 /// Lies under the furniture.
 const SHADOW: &str = "s_spr_carshadow_0";
 
-const COUNTER: [f32; 2] = [320.0, 216.0];
+pub(crate) const COUNTER: [f32; 2] = [320.0, 216.0];
 const BURGER_PRICE: u32 = 5;
 const COMPUTER: [f32; 2] = [360.0, 128.0];
 
@@ -319,7 +320,7 @@ fn read_room(text: &str) -> Vec<Batch> {
     batches
 }
 
-fn read_plan(room: usize) -> Option<RoomPlan> {
+pub(crate) fn read_plan(room: usize) -> Option<RoomPlan> {
     let path = asset(&format!("interiors/{}.png", ROOMS[room].number));
     match image::open(&path) {
         Ok(image) => {
@@ -427,7 +428,9 @@ pub fn use_doors(
             // `buildings.rs` shows the way out of those.
         } else if beacons.entered(way_out(inside.room), Glow::Indoors) {
             go(&mut player, inside.back, inside.facing);
+            // With six stars they have other things to say: `holdup.rs`.
             match inside.room {
+                _ if crime.rampage() => {}
                 GUN_SHOP => audio.say(Line::WeaponsGoodbye),
                 BURGERS => audio.say(Line::BurgersGoodbye),
                 ONLINE => audio.say(Line::OnlineGoodbye),
@@ -488,7 +491,9 @@ pub fn use_doors(
         }
     }
     if let Some(door) = enter {
-        weapons.put_away();
+        if !crime.rampage() {
+            weapons.put_away();
+        }
         place.inside = Some(Inside {
             room: door.room,
             back: door.at + door.out,
@@ -497,6 +502,7 @@ pub fn use_doors(
         place.fade = 1.0;
         go(&mut player, entrance(door.room), 270.0);
         match door.room {
+            _ if crime.rampage() => {}
             GUN_SHOP => audio.say(Line::WeaponsWelcome),
             BURGERS => audio.say(Line::BurgersWelcome),
             ONLINE => audio.say(Line::OnlineWelcome),
@@ -518,7 +524,7 @@ pub fn use_rooms(
     mut weapons: ResMut<WeaponState>,
     mut clock: ResMut<Clock>,
     camera: Res<CameraRig>,
-    (mut menu, mut saves, mut wardrobe): (ResMut<MainMenu>, MessageWriter<SaveGame>, ResMut<Wardrobe>),
+    (holdup, mut menu, mut saves, mut wardrobe): (Res<Holdup>, ResMut<MainMenu>, MessageWriter<SaveGame>, ResMut<Wardrobe>),
     mut achieved: MessageWriter<Achievement>,
     audio: Res<GameAudio>,
 ) {
@@ -554,7 +560,9 @@ pub fn use_rooms(
         }
     }
 
-    if room == BURGERS {
+    // Nobody trades with somebody who has six stars.
+    let trades = !crime.rampage();
+    if room == BURGERS && trades {
         if beacons.entered(spot(room, COUNTER), Glow::Indoors) {
             audio.say(Line::BurgersOrder);
             dialogs.ask(
@@ -577,7 +585,7 @@ pub fn use_rooms(
         }
     }
 
-    if room == ONLINE {
+    if room == ONLINE && trades {
         if near(COMPUTER) {
             notices.offer = "COMPUTER".into();
         }
@@ -586,15 +594,18 @@ pub fn use_rooms(
         }
     }
 
-    if room == GUN_SHOP {
+    let free = !trades && holdup.dealer_dead();
+    if room == GUN_SHOP && (trades || free) {
         let dealer = spot(room, DEALER);
         if beacons.entered(dealer, Glow::Indoors) {
-            audio.say(Line::WeaponsTalk);
-            dialogs.open(gun_shop(0));
+            if !free {
+                audio.say(Line::WeaponsTalk);
+            }
+            dialogs.open(gun_shop(0, free));
         }
         let talking = here.distance(dealer) < TALKING;
         if talking {
-            notices.offer = "WEAPON-NATION DEALER".into();
+            notices.offer = if free { "ALL WEAPONS, FREE" } else { "WEAPON-NATION DEALER" }.into();
         }
         let ware = WARES
             .iter()
@@ -603,8 +614,14 @@ pub fn use_rooms(
             .filter(|(_, _, distance)| *distance < ARM_LENGTH && !talking)
             .min_by(|a, b| a.2.total_cmp(&b.2));
         if let Some((index, ware, _)) = ware {
-            notices.offer = format!("{{pay}}  {}, ${}", ware.name, ware.price);
-            if pays {
+            notices.offer = if free {
+                format!("{{pay}}  {}, FREE", ware.name)
+            } else {
+                format!("{{pay}}  {}, ${}", ware.name, ware.price)
+            };
+            if pays && free {
+                help_yourself(ware, &mut crime, &mut weapons, &audio, &mut notices);
+            } else if pays {
                 dialogs.ask(Question::BuyWeapon(index), ware.question());
             }
         }
@@ -614,12 +631,16 @@ pub fn use_rooms(
             _ => None,
         });
         if let Some(((index, ordered), yes)) = answer {
-            if yes && sell(&WARES[index], &mut crime, &mut weapons, &audio, &mut dialogs) {
+            if free {
+                if yes {
+                    help_yourself(&WARES[index], &mut crime, &mut weapons, &audio, &mut notices);
+                }
+            } else if yes && sell(&WARES[index], &mut crime, &mut weapons, &audio, &mut dialogs) {
                 achieved.write(Achievement::ForSafety);
             }
             // Back to the list, at the same ware, until the player leaves it.
             if ordered {
-                dialogs.open(gun_shop(index));
+                dialogs.open(gun_shop(index, free));
             }
         }
     }
@@ -654,8 +675,28 @@ fn sell(
     true
 }
 
-/// What the dealer of Weapon-Nation sells, at his counter.
-fn gun_shop(cursor: usize) -> Menu {
+/// Nobody is left to pay.
+fn help_yourself(
+    ware: &Ware,
+    crime: &mut Crime,
+    weapons: &mut WeaponState,
+    audio: &GameAudio,
+    notices: &mut Notices,
+) {
+    match ware.kind {
+        Some(kind) => {
+            weapons.buy(kind, ware.ammo);
+            weapons.selected = Some(kind);
+        }
+        None => crime.armor = FULL_HEALTH,
+    }
+    audio.play(Sfx::WeaponPickup);
+    notices.answer(format!("{} TAKEN", ware.name));
+}
+
+/// What the dealer of Weapon-Nation sells, at his counter; for nothing once he
+/// is dead.
+fn gun_shop(cursor: usize, free: bool) -> Menu {
     Menu {
         kind: MenuKind::GunShop,
         title: "WEAPON-NATION".into(),
@@ -664,7 +705,7 @@ fn gun_shop(cursor: usize) -> Menu {
             .map(|ware| Row {
                 picture: Some(ware.picture()),
                 title: ware.name.into(),
-                detail: format!("${}", ware.price),
+                detail: if free { "FREE".into() } else { format!("${}", ware.price) },
             })
             .collect(),
         cursor,
@@ -704,7 +745,7 @@ fn computer(clock: &Clock) -> Menu {
 /// Runs also while a menu is open.
 pub fn use_menus(
     mut dialogs: ResMut<Dialogs>,
-    progress: Res<Progress>,
+    (progress, holdup): (Res<Progress>, Res<Holdup>),
 ) {
     if let Some(choice) = dialogs.choice(MenuKind::Computer) {
         match choice {
@@ -717,7 +758,12 @@ pub fn use_menus(
         let Choice::Picked(index) = choice else { continue };
         let Some(ware) = WARES.get(index) else { continue };
         close(&mut dialogs);
-        dialogs.ask(Question::OrderWeapon(index), ware.question());
+        let question = if holdup.dealer_dead() {
+            format!("{}\nTAKE THIS FOR FREE ?", ware.name)
+        } else {
+            ware.question()
+        };
+        dialogs.ask(Question::OrderWeapon(index), question);
     }
     while let Some(choice) = dialogs.choice(MenuKind::CarShop) {
         let Choice::Picked(car) = choice else { continue };
@@ -840,7 +886,7 @@ mod tests {
 
     #[test]
     fn the_dealer_sells_everything_and_says_so() {
-        let menu = gun_shop(3);
+        let menu = gun_shop(3, false);
         assert_eq!((menu.kind, menu.cursor, menu.rows.len()), (MenuKind::GunShop, 3, WARES.len()));
         for (row, ware) in menu.rows.iter().zip(&WARES) {
             let picture = row.picture.as_ref().unwrap();

@@ -425,6 +425,7 @@ pub fn direct(
                 speed,
                 wait: 0,
                 patience: 0,
+                back: 0,
             });
         }
     }

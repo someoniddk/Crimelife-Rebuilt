@@ -47,7 +47,7 @@ DOORS = {2466: ('home', -28, 0), 2291: ('house2', 0, -28), 2459: ('museum', 0, -
          2672: ('bowling', -28, 0), 2513: ('weapons', 0, -28), 2395: ('cinema', 0, -28)}
 # Health packs, the star that takes a star of the wanted level away, and
 # `cre_star`, which puts a new star where it stands while there is none.
-PICKUPS = {323: 'health', 2611: 'star', 2626: 'starmaker'}
+PICKUPS = {323: 'health', 2611: 'star', 2614: 'armor', 2626: 'starmaker'}
 # Light poles: `labacolona` with an arm, `labacolona2` with a globe on top, and
 # `labacolona3`, twice as large as the first. Cars knock them over, so they are
 # not a part of the town. The benches, which have the same parent, are.

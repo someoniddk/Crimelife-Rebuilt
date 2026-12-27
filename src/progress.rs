@@ -26,6 +26,9 @@ pub struct Progress {
     /// Torina City's second house, `SafeHouse2`, once bought; the first one,
     /// where the bus stops, is the player's from the start.
     pub second_house: bool,
+    /// Stages of Gang Mayhem survived, and the most waves without an end.
+    pub mayhem: usize,
+    pub best_wave: u32,
     /// One bit for each achievement.
     pub achievements: u32,
     /// `global.playersteps`
@@ -54,6 +57,8 @@ impl Default for Progress {
             // The third house has been Eric's all along.
             houses: [false, false, true],
             second_house: false,
+            mayhem: 0,
+            best_wave: 0,
             achievements: 0,
             walked: 0.0,
             run_over: 0,
@@ -114,6 +119,8 @@ impl Saved {
             ("thefts", p.thefts.to_string()),
             ("houses", list(p.houses.iter().map(|own| (*own as u8).to_string()).collect())),
             ("second_house", (p.second_house as u8).to_string()),
+            ("mayhem", p.mayhem.to_string()),
+            ("best_wave", p.best_wave.to_string()),
             ("achievements", p.achievements.to_string()),
             ("walked", p.walked.to_string()),
             ("run_over", p.run_over.to_string()),
@@ -165,6 +172,8 @@ impl Saved {
                     owned.get(house).map_or(first.houses[house], |own| *own == 1)
                 }),
                 second_house: number::<u8>(&rows, "second_house") == Some(1),
+                mayhem: number(&rows, "mayhem").unwrap_or(0),
+                best_wave: number(&rows, "best_wave").unwrap_or(0),
                 achievements: number(&rows, "achievements").unwrap_or(0),
                 walked: number(&rows, "walked").unwrap_or(0.0),
                 run_over: number(&rows, "run_over").unwrap_or(0),
@@ -490,6 +499,8 @@ mod tests {
                 thefts: 7,
                 houses: [true, false, true],
                 second_house: true,
+                mayhem: 3,
+                best_wave: 17,
                 achievements: 0b101,
                 walked: 12.5,
                 run_over: 31,

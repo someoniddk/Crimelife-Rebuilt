@@ -585,7 +585,7 @@ impl Town {
                 "person" => town.plan.people.push(spot(1)?),
                 "car" => town.cars.push((car(fields[1])?, spot(2)?, number(4)?)),
                 "gun" => town.guns.push((gun(fields[1])?, spot(2)?)),
-                "health" | "star" => town.pickups.push((Goody::named(fields[0])?, spot(1)?)),
+                "health" | "star" | "armor" => town.pickups.push((Goody::named(fields[0])?, spot(1)?)),
                 "starmaker" => town.star_makers.push(spot(1)?),
                 "lamp" => town.lamps.push((Lamp::named(fields[1])?, spot(2)?, number(4)?)),
                 "door" => town.doors.push(Door {
@@ -654,7 +654,10 @@ pub fn open_city(
     }
     for (number, (spec, at, direction)) in town.cars.iter().enumerate() {
         let paint = number % spec.paints();
-        spawn_vehicle(&mut commands, &mut library, &cache, spec, *at, *direction, paint);
+        let car = spawn_vehicle(&mut commands, &mut library, &cache, spec, *at, *direction, paint);
+        if !JOB_CARS.iter().any(|(job, ..)| job.is(spec)) {
+            vehicles::belongs_to_somebody(&mut commands, car);
+        }
     }
     for (kind, at) in &town.guns {
         spawn_pickup(&mut commands, &mut library, *kind, *at);

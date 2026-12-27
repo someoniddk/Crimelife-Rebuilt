@@ -706,11 +706,14 @@ const PARKING_SPOTS: [(&str, f32); 4] = [
     ("object7460", 180.0),
     ("object7461", 270.0),
 ];
-const FIXED_VEHICLES: [(&str, &VehicleSpec); 4] = [
-    ("object7462crossbk", &CROSSBIKE),
-    ("object7471firetruck", &FIRE_TRUCK),
-    ("object7472ambul", &AMBULANCE),
-    ("object5580jetski", &JETSKI),
+/// Always the same vehicle, and which way it faces. The markers of the fire
+/// engine and the ambulances are children of `object7461` in the original, and
+/// so what they make faces south like whatever stands there.
+const FIXED_VEHICLES: [(&str, &VehicleSpec, f32); 4] = [
+    ("object7462crossbk", &CROSSBIKE, 0.0),
+    ("object7471firetruck", &FIRE_TRUCK, 270.0),
+    ("object7472ambul", &AMBULANCE, 270.0),
+    ("object5580jetski", &JETSKI, 0.0),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -729,6 +732,8 @@ pub struct Autopilot {
     pub wait: u32,
     /// Steps spent behind an obstacle.
     pub patience: u32,
+    /// Steps left to back away from what was rammed, for another run at it.
+    pub back: u32,
 }
 
 #[derive(Component)]
@@ -752,6 +757,8 @@ pub struct Vehicle {
     pub destination: Option<Vec2>,
     /// Nobody but its driver gets in.
     pub locked: bool,
+    /// Parked by somebody in town, and not the player's to take.
+    pub owned: bool,
     /// Degrees the front of a bike is up in the air, `souza`.
     pub wheelie: f32,
     /// Kept on the spot until a race starts.
@@ -1141,13 +1148,15 @@ pub fn setup_vehicles(
 
     let mut count = 3;
     let mut parked = 0;
+    let mut owned = Vec::new();
     for (name, x, y) in room_objects(include_str!("../assets/room399.tsv")) {
-        if let Some((_, spec)) = FIXED_VEHICLES.iter().find(|fixed| fixed.0 == name) {
-            park(spec, x, y, 0.0, 0);
+        if let Some((_, spec, direction)) = FIXED_VEHICLES.iter().find(|fixed| fixed.0 == name) {
+            park(spec, x, y, *direction, 0);
         } else if let Some((_, direction)) = PARKING_SPOTS.iter().find(|spot| spot.0 == name) {
             let spec = TRAFFIC_ROSTER[parked % TRAFFIC_ROSTER.len()];
             parked += 1;
-            park(spec, x, y, *direction, rng.gen_range(0..spec.paints));
+            let car = park(spec, x, y, *direction, rng.gen_range(0..spec.paints));
+            owned.push(car);
         } else {
             continue;
         }
@@ -1156,7 +1165,15 @@ pub fn setup_vehicles(
             warn!("{name} at {x}, {y} is parked inside a wall");
         }
     }
+    for car in owned {
+        belongs_to_somebody(&mut commands, car);
+    }
     info!("spawned {count} driveable vehicles");
+}
+
+/// To take it is theft. Nobody minds who drives the vehicles of the jobs.
+pub fn belongs_to_somebody(commands: &mut Commands, car: Entity) {
+    commands.entity(car).entry::<Vehicle>().and_modify(|mut vehicle| vehicle.owned = true);
 }
 
 pub fn spawn_vehicle(
@@ -1185,6 +1202,7 @@ pub fn spawn_vehicle(
         hit_by_player: false,
         destination: None,
         locked: false,
+        owned: false,
         wheelie: 0.0,
         held: false,
         gun: Gun::default(),
@@ -1504,7 +1522,7 @@ pub fn enter_and_leave(
     mut driving: ResMut<DrivingState>,
     mut player: ResMut<PlayerState>,
     mut camera: ResMut<CameraRig>,
-    mut peds: MessageWriter<NewPed>,
+    (mut peds, mut thefts): (MessageWriter<NewPed>, MessageWriter<Theft>),
     mut vehicles: Query<(Entity, &mut Vehicle)>,
     mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
 ) {
@@ -1567,7 +1585,12 @@ pub fn enter_and_leave(
         // The driver is thrown out on the far side.
         let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
         peds.write(NewPed::driver_of(&vehicle, spot));
+        thefts.write(Theft(vehicle.position));
+    } else if vehicle.owned {
+        thefts.write(Theft(vehicle.position));
     }
+    // Stolen once, it is as good as the player's.
+    vehicle.owned = false;
     vehicle.driver = Driver::Player;
     vehicle.motion.velocity = Vec2::ZERO;
     vehicle.hit_by_player = true;
@@ -1583,6 +1606,10 @@ pub fn enter_and_leave(
     driving.active_name = Some(vehicle.spec.name);
     driving.nearby_name = None;
 }
+
+/// The player has just taken a car that belongs to somebody else, here.
+#[derive(Message, Clone, Copy)]
+pub struct Theft(pub Vec2);
 
 /// The rider of the player's bike flies off: `obj_plfallendown`.
 #[derive(Message, Clone, Copy)]
@@ -1681,6 +1708,9 @@ fn pull_up(vehicle: &mut Vehicle, held: bool) {
         vehicle.wheelie = (vehicle.wheelie - 5.0).max(0.0);
     }
 }
+
+/// Steps in which the law backs away from a car it has rammed.
+const BACK_AWAY: u32 = 28;
 
 /// Roll every vehicle on by one step and settle what it runs into.
 #[allow(clippy::too_many_arguments)]
@@ -1810,11 +1840,23 @@ pub fn move_vehicles(
                 continue;
             }
             let listener = player.position();
+            let players = a.driven_by_player() || b.driven_by_player();
+            if !players {
+                rammed(&a, &mut b, impact, &crime);
+                rammed(&b, &mut a, impact, &crime);
+            }
             for vehicle in [&mut *a, &mut *b] {
                 vehicle.hit_by_player |= by_player;
                 crash(vehicle, impact, Sfx::CarHit, listener);
+                let shoves = chasing(vehicle.spec, &crime) && !players;
                 if let Driver::Autopilot(pilot) = &mut vehicle.driver {
-                    if pilot.wait == 0 && impact > 1.0 {
+                    if pilot.wait == 0 && shoves {
+                        // The law shoves whatever it is out of the way.
+                        if impact > 1.0 && pilot.back == 0 {
+                            pilot.speed = 0.0;
+                            pilot.back = BACK_AWAY;
+                        }
+                    } else if pilot.wait == 0 && impact > 1.0 {
                         pilot.speed = 0.0;
                         pilot.wait = 60;
                         if vehicle.spec.crew.is_none() {
@@ -2052,6 +2094,19 @@ fn bump(a: &mut Vehicle, b: &mut Vehicle, world: &CollisionWorld) -> Option<f32>
     a.motion.velocity += impulse * share;
     b.motion.velocity -= impulse * (1.0 - share);
     Some(closing)
+}
+
+/// Whatever stands in the way of the law is thrown aside, and turned around.
+fn rammed(ram: &Vehicle, struck: &mut Vehicle, impact: f32, crime: &Crime) {
+    let left = matches!(struck.driver, Driver::Nobody);
+    if !left || impact < 1.0 || !chasing(ram.spec, crime) || ram.driver == Driver::Nobody {
+        return;
+    }
+    let way = direction_vector(ram.motion.heading);
+    struck.motion.velocity += way * impact * 0.9;
+    // The end that was hit goes along.
+    let side = (ram.position - struck.position).perp_dot(way);
+    struck.motion.rotation += if side < 0.0 { 5.0 } else { -5.0 };
 }
 
 /// Smoke from wrecked engines, and the end of cars that took too much.
@@ -2320,6 +2375,7 @@ pub(crate) mod tests {
             hit_by_player: false,
             destination: None,
             locked: false,
+        owned: false,
             wheelie: 0.0,
             held: false,
             gun: Gun::default(),
@@ -2336,7 +2392,7 @@ pub(crate) mod tests {
     fn tanks_crush_what_they_should() {
         let drive = |spec, driver| Vehicle { spec, driver, ..test_car(Vec2::ZERO, Vec2::ZERO) };
         let lane = Lane::nearest(Vec2::new(5000.0, 5000.0), 0.0);
-        let auto = Driver::Autopilot(Autopilot { lane, speed: 5.0, wait: 0, patience: 0 });
+        let auto = Driver::Autopilot(Autopilot { lane, speed: 5.0, wait: 0, patience: 0, back: 0 });
         let mine = drive(&TANK, Driver::Player);
         let (army, empty) = (drive(&TANK, auto), drive(&TANK, Driver::Nobody));
         let car = drive(&MUSTANG, auto);
@@ -2617,6 +2673,7 @@ pub(crate) mod tests {
             .init_resource::<Crime>()
             .init_resource::<DrivingState>()
             .init_resource::<CameraRig>()
+            .add_message::<Theft>()
             .add_message::<NewPed>()
             .add_systems(Update, enter_and_leave);
         let heli = app.world_mut().spawn(parked(&HELICOPTER, pad, facing)).id();

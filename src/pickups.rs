@@ -1,13 +1,14 @@
-//! The health packs and the stars of Crimelife 2, in both towns.
+//! The health packs, the stars and the body armour of Crimelife 2, in both towns.
 //!
 //! `healthpak` heals the player and `want_star` takes a star of the wanted
 //! level away, on foot or in a car (Crimelife 2's cars are the player too).
 //! Both turn as they stand. A health pack is only taken by somebody who is
 //! hurt, and a star, as in the original, only by somebody who is wanted.
-//! Neither comes back, but `cre_star` puts a new star where it stands every
+//! `body_armor` protects as well as that of Weapon-Nation, and is taken as long
+//! as the player's own has suffered. None comes back, but `cre_star` puts a new star where it stands every
 //! 3000 steps while there is none.
 //!
-//! Crimelife 3 has neither; their places in Seaside City are new.
+//! Crimelife 3 has none of them; their places in Seaside City are new.
 
 use bevy::prelude::*;
 
@@ -32,6 +33,7 @@ const NEXT_STAR: u32 = 3000;
 pub enum Goody {
     Health,
     Star,
+    Armor,
 }
 
 impl Goody {
@@ -39,6 +41,7 @@ impl Goody {
         match name {
             "health" => Some(Self::Health),
             "star" => Some(Self::Star),
+            "armor" => Some(Self::Armor),
             _ => None,
         }
     }
@@ -47,6 +50,7 @@ impl Goody {
         match self {
             Self::Health => "cl2_healthpack",
             Self::Star => "cl2_star",
+            Self::Armor => "cl2_armor",
         }
     }
 
@@ -54,6 +58,7 @@ impl Goody {
         match self {
             Self::Health => "cl2_pickup_health",
             Self::Star => "cl2_pickup_star",
+            Self::Armor => "cl2_pickup_armor",
         }
     }
 
@@ -61,7 +66,7 @@ impl Goody {
     fn height(self) -> f32 {
         match self {
             Self::Health => 8.0,
-            Self::Star => 15.0,
+            Self::Star | Self::Armor => 15.0,
         }
     }
 
@@ -69,7 +74,7 @@ impl Goody {
     fn spin(self) -> f32 {
         match self {
             Self::Health => 4.0,
-            Self::Star => 5.0,
+            Self::Star | Self::Armor => 5.0,
         }
     }
 
@@ -82,6 +87,11 @@ impl Goody {
             }
             Self::Health => false,
             Self::Star => crime.lose_star(),
+            Self::Armor if crime.armor < FULL_HEALTH => {
+                crime.armor = FULL_HEALTH;
+                true
+            }
+            Self::Armor => false,
         }
     }
 }
@@ -95,6 +105,10 @@ const SEASIDE_HEALTH: [Vec2; 5] = [
     Vec2::new(4600.0, 9200.0),
     Vec2::new(8300.0, 6912.0),
 ];
+/// At the train yard, by the gun shop in the middle of town, and by the place of
+/// the player's father. New, too.
+const SEASIDE_ARMOR: [Vec2; 3] =
+    [Vec2::new(1560.0, 1200.0), Vec2::new(5600.0, 6600.0), Vec2::new(4816.0, 4560.0)];
 /// By the crane, and where new ones come: behind the gas station and at the
 /// train yard.
 const SEASIDE_STAR: Vec2 = Vec2::new(4000.0, 4800.0);
@@ -147,7 +161,7 @@ pub fn spawn(
     goody: Goody,
     at: Vec2,
     maker: Option<usize>,
-) {
+) -> Entity {
     let place = Transform::from_translation(gm_to_bevy([at.x, at.y, goody.height()]));
     commands
         .spawn((Pickup { goody, turn: 0.0, maker }, Stepped::new(place), place))
@@ -155,7 +169,8 @@ pub fn spawn(
             Mesh3d(library.part(goody.model(), [1.0; 3], [0.0; 3])),
             MeshMaterial3d(library.solid(goody.texture())),
             Transform::default(),
-        ));
+        ))
+        .id()
 }
 
 pub fn setup_seaside(
@@ -165,6 +180,9 @@ pub fn setup_seaside(
 ) {
     for at in SEASIDE_HEALTH {
         spawn(&mut commands, &mut library, Goody::Health, at, None);
+    }
+    for at in SEASIDE_ARMOR {
+        spawn(&mut commands, &mut library, Goody::Armor, at, None);
     }
     spawn(&mut commands, &mut library, Goody::Star, SEASIDE_STAR, None);
     makers.add(&SEASIDE_MAKERS);
@@ -217,6 +235,15 @@ mod tests {
     }
 
     #[test]
+    fn armor_is_only_taken_by_somebody_whose_own_has_suffered() {
+        let mut crime = Crime::default();
+        assert!(Goody::Armor.take(&mut crime) && crime.armor == FULL_HEALTH);
+        assert!(!Goody::Armor.take(&mut crime));
+        crime.hurt(30.0);
+        assert!(crime.health == FULL_HEALTH && Goody::Armor.take(&mut crime));
+    }
+
+    #[test]
     fn a_star_is_only_taken_by_somebody_who_is_wanted() {
         let mut crime = Crime::default();
         assert!(!Goody::Star.take(&mut crime));
@@ -248,7 +275,7 @@ mod tests {
                 }
             }
         }
-        let spots = SEASIDE_HEALTH.into_iter().chain([SEASIDE_STAR]).chain(SEASIDE_MAKERS);
+        let spots = SEASIDE_HEALTH.into_iter().chain(SEASIDE_ARMOR).chain([SEASIDE_STAR]).chain(SEASIDE_MAKERS);
         let bad: Vec<String> = spots
             .filter_map(|at| {
                 let open = (0..8).all(|turn| {
@@ -277,10 +304,10 @@ mod tests {
     fn torina_has_its_health_packs_and_stars() {
         let (pickups, makers) = crate::torina::pickups();
         let count = |goody| pickups.iter().filter(|(other, _)| *other == goody).count();
-        assert_eq!((count(Goody::Health), count(Goody::Star), makers.len()), (3, 1, 2));
+        assert_eq!((count(Goody::Health), count(Goody::Star), count(Goody::Armor), makers.len()), (3, 1, 2, 2));
         let cache = crate::modelfmt::load_model_cache();
         let textures = crate::modelfmt::asset_root().join("textures");
-        for goody in [Goody::Health, Goody::Star] {
+        for goody in [Goody::Health, Goody::Star, Goody::Armor] {
             assert!(cache.models.contains_key(goody.model()), "{goody:?}");
             assert!(textures.join(format!("{}.png", goody.texture())).exists(), "{goody:?}");
         }

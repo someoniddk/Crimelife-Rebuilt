@@ -23,7 +23,7 @@ use crate::weapons::Shot;
 use crate::world::CollisionWorld;
 
 /// How far officers see, and how far in a very dark place.
-const SIGHT: f32 = 450.0;
+pub const SIGHT: f32 = 450.0;
 const DARK_SIGHT: f32 = 100.0;
 /// Out of sight for this long, the player is lost.
 const GRACE: u32 = 30;

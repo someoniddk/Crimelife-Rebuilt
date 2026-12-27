@@ -10,11 +10,13 @@ use bevy::prelude::*;
 use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
-use crate::buildings::{Hall, HALLS};
+use crate::buildings::{Buildings, Hall, HALLS};
 use crate::crime::Crime;
 use crate::torina::Drawing;
 use crate::dialog::{Dialogs, Question};
+use crate::holdup::{call_police, Holdup};
 use crate::hud::Notices;
+use crate::npcs::NewPed;
 use crate::interiors::{corner, Place, TORINA_ROOMS};
 use crate::library::Library;
 use crate::modelfmt::{asset, gm_to_bevy};
@@ -318,6 +320,18 @@ fn shapes() -> Option<[Drawing; 3]> {
     Some([read("pin")?, read("ball")?, read("arrow")?])
 }
 
+/// By the lanes.
+fn back_to_the_hall(
+    player: &mut PlayerState,
+    body: &mut Query<(&mut Stepped, &mut Visibility), With<Player>>,
+) {
+    player.place(corner(TORINA_ROOMS + 3) + AFTER, 90.0);
+    if let Ok((mut stepped, mut visibility)) = body.single_mut() {
+        stepped.jump(player.root());
+        *visibility = Visibility::Inherited;
+    }
+}
+
 /// One step of the game, and the end of it.
 #[allow(clippy::too_many_arguments)]
 pub fn play(
@@ -328,6 +342,8 @@ pub fn play(
     (audio, mut crime): (Res<GameAudio>, ResMut<Crime>),
     (mut dialogs, mut notices, mut presses): (ResMut<Dialogs>, ResMut<Notices>, ResMut<Presses>),
     mut player: ResMut<PlayerState>,
+    (mut holdup, buildings): (ResMut<Holdup>, Option<Res<Buildings>>),
+    mut arrivals: MessageWriter<NewPed>,
     mut body: Query<(&mut Stepped, &mut Visibility), With<Player>>,
 ) {
     let pressed = bowling.take_click(&mut presses);
@@ -338,12 +354,7 @@ pub fn play(
                 bowling.start(&lane);
             }
         } else {
-            // Back in the hall, by the lanes.
-            player.place(corner(TORINA_ROOMS + 3) + AFTER, 90.0);
-            if let Ok((mut stepped, mut visibility)) = body.single_mut() {
-                stepped.jump(player.root());
-                *visibility = Visibility::Inherited;
-            }
+            back_to_the_hall(&mut player, &mut body);
         }
     }
     let Some(throw) = &mut bowling.throw else {
@@ -403,8 +414,19 @@ pub fn play(
             dialogs.say(word);
             dialogs.say(format!("YOU WON {money}$"));
         }
-        dialogs.ask(Question::BowlAgain, "PLAY AGAIN?");
         bowling.throw = None;
+        if !crime.rampage() {
+            dialogs.ask(Question::BowlAgain, "PLAY AGAIN?");
+        } else if holdup.game_played() {
+            // The police have had enough of it.
+            back_to_the_hall(&mut player, &mut body);
+            dialogs.say("POLICE! You have been playing for too long, after all you did. The game is over!");
+            if let Some(hall) = buildings.as_ref().and_then(|buildings| buildings.hall(TORINA_ROOMS + 3)) {
+                call_police(hall.start, &mut arrivals);
+            }
+        } else {
+            dialogs.ask(Question::BowlAgain, "PLAY AGAIN? IT IS FREE FOR YOU");
+        }
     }
 }
 

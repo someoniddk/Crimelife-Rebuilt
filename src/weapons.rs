@@ -125,7 +125,7 @@ impl WeaponKind {
     }
 
     /// The gun where the aiming arms hold it.
-    fn aimed_model(self) -> &'static str {
+    pub fn aimed_model(self) -> &'static str {
         match self {
             Self::Pistol | Self::Grappler => "gunaiming",
             Self::Mk23 => "mk23aiming",
@@ -391,6 +391,12 @@ impl WeaponState {
         }
     }
 
+    /// At least as much as lies on the ground with one.
+    pub fn top_up(&mut self, kind: WeaponKind) {
+        let ammo = &mut self.ammo[kind.id()];
+        *ammo = (*ammo).max(kind.ammo_per_pickup());
+    }
+
     /// A gun from the ground. One that is new is drawn at once; for one the
     /// player has already there is only more ammo, and what is in hand stays.
     pub fn take(&mut self, kind: WeaponKind) {
@@ -419,6 +425,8 @@ pub struct Shot {
     range: f32,
     load: Load,
     shooter: Option<Entity>,
+    /// What the West Gang fires sounds like the gun it comes from.
+    gun: Option<WeaponKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -450,6 +458,7 @@ impl Shot {
             range: SHELL_RANGE,
             load: Load::Cannonball,
             shooter: None,
+            gun: None,
         }
     }
 
@@ -464,6 +473,7 @@ impl Shot {
             range: SHELL_RANGE,
             load: Load::Cannonball,
             shooter: Some(tank),
+            gun: None,
         }
     }
 
@@ -487,11 +497,21 @@ impl Shot {
         matches!(self.load, Load::Rocket | Load::Cannonball)
     }
 
-    pub fn by_enemy(shooter: Entity, crew: Option<Crew>, muzzle: Vec2, target: Vec3) -> Self {
+    pub fn by_enemy(
+        shooter: Entity,
+        crew: Option<Crew>,
+        gun: WeaponKind,
+        muzzle: Vec2,
+        target: Vec3,
+    ) -> Self {
         let from = muzzle.extend(23.0);
-        let (speed, damage) = match crew {
-            None | Some(Crew::Cop) => (28.0, 7.0),
-            Some(Crew::Fbi | Crew::Army) => (25.0, 12.0),
+        let (speed, damage) = match (crew, gun) {
+            (Some(Crew::Fbi | Crew::Army), _) => (25.0, 12.0),
+            // The better guns of the West Gang, and of the dealer.
+            (None, WeaponKind::Shotgun) => (25.0, 14.0),
+            (None, WeaponKind::Ak47) => (28.0, 8.0),
+            (None, WeaponKind::Uzi) => (28.0, 5.0),
+            _ => (28.0, 7.0),
         };
         Self {
             from,
@@ -500,6 +520,7 @@ impl Shot {
             range: 400.0,
             load: Load::Law(damage),
             shooter: Some(shooter),
+            gun: crew.is_none().then_some(gun),
         }
     }
 
@@ -511,6 +532,9 @@ impl Shot {
     }
 
     fn sound(&self) -> Sfx {
+        if let Some(sound) = self.gun.and_then(WeaponKind::sound) {
+            return sound;
+        }
         match self.load {
             Load::Cannonball => Sfx::RpgFire,
             Load::Law(damage) if damage < 10.0 => Sfx::PistolFire,
@@ -823,6 +847,7 @@ pub(crate) fn use_weapon(
             range,
             load,
             shooter: None,
+            gun: None,
         });
     }
 }
@@ -1173,7 +1198,7 @@ mod tests {
     #[test]
     fn police_bullets_fly_at_the_player() {
         let target = Vec3::new(100.0, 50.0, 20.0);
-        let shot = Shot::by_enemy(Entity::PLACEHOLDER, Some(Crew::Cop), Vec2::ZERO, target);
+        let shot = Shot::by_enemy(Entity::PLACEHOLDER, Some(Crew::Cop), WeaponKind::Pistol, Vec2::ZERO, target);
         let steps = (target - shot.from).length();
         assert!((shot.from + shot.way * steps).distance(target) < 0.01);
         assert!(!shot.by_player());

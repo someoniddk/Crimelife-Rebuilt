@@ -166,6 +166,17 @@ impl Crime {
         true
     }
 
+    /// One star more, for what somebody saw the player do. Such things alone
+    /// make no more than `most` stars, and never the sixth.
+    /// `false` if there are as many already.
+    pub fn add_star(&mut self, most: u8) -> bool {
+        if self.wanted >= most.min(MAYHEM - 1) || !self.alive() {
+            return false;
+        }
+        self.set_wanted(self.wanted + 1);
+        true
+    }
+
     /// A clean record, for whom the police would still forgive.
     pub fn pardon(&mut self) {
         if self.wanted < MAYHEM {
@@ -291,6 +302,21 @@ mod tests {
             }
             assert_eq!(crime.wanted, wanted, "{stars}");
         }
+    }
+
+    #[test]
+    fn small_crimes_add_a_star_at_a_time_and_never_the_sixth() {
+        let mut crime = Crime::default();
+        for stars in 1..=3 {
+            assert!(crime.add_star(3));
+            crime.step();
+            assert_eq!(crime.wanted, stars);
+        }
+        assert!(!crime.add_star(3));
+        assert!(crime.add_star(9) && crime.add_star(9) && !crime.add_star(9));
+        assert_eq!(crime.wanted, MAYHEM - 1);
+        crime.set_wanted(MAYHEM);
+        assert!(!crime.add_star(9) && crime.rampage());
     }
 
     /// The star of Torina City takes one star away, and it stays away.

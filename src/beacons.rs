@@ -57,6 +57,8 @@ pub enum Glow {
     Aqua,
     /// The garage that pays for stolen cars.
     Red,
+    /// Gang Mayhem.
+    Orange,
     /// A house that can be bought, with a sign that turns in it.
     ForSale,
 }
@@ -68,6 +70,7 @@ impl Glow {
             Self::Purple(_) => [190, 30, 190],
             Self::Aqua => [0, 255, 255],
             Self::Red => [255, 30, 30],
+            Self::Orange => [255, 120, 0],
             Self::ForSale => [255, 255, 255],
         }
     }

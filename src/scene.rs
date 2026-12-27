@@ -14,6 +14,7 @@ use crate::hud::Notices;
 use crate::library::Library;
 use crate::modelfmt::ModelCache;
 use crate::npcs::{NewPed, Ped};
+use crate::pickups::{self, Goody};
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::progress::{Progress, SaveGame};
 use crate::steps::{Presses, Stepped};
@@ -124,6 +125,14 @@ impl Scene<'_, '_> {
         for spot in spots {
             self.arrivals.write(NewPed::gangster(Vec2::from_array(*spot)));
         }
+    }
+
+    pub fn arrive(&mut self, new: NewPed) {
+        self.arrivals.write(new);
+    }
+
+    pub fn lay_out(&mut self, goody: Goody, at: Vec2) -> Entity {
+        pickups::spawn(&mut self.commands, &mut self.library, goody, at, None)
     }
 
     /// Members of the West Gang who belong to the mission and still stand.

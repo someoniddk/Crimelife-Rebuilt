@@ -18,12 +18,15 @@ const CELL: f32 = 12.0;
 /// Squares from the goal to each side; people further away have vanished.
 const REACH: i32 = 94;
 const SIDE: i32 = 2 * REACH + 1;
-/// Cars this close to the goal do not close it off: the player may sit in one.
-const AT_GOAL: f32 = 70.0;
+/// Fewer squares than this around the goal, and it is closed off.
+const CLOSED_IN: usize = 120;
+/// Where others are on their way already it is this many times as far, up to
+/// so many squares to each side of theirs, but not so close to the goal.
+const DEAR: u32 = 3;
+const BESIDE_THEM: i32 = 9;
+const ALL_MEET: f32 = 170.0;
 /// Steps until the ways are looked for again if the player stays there.
 const LATE: u32 = 30;
-/// Squares looked at in one step, so that the game never waits for all.
-const PACE: usize = 3000;
 /// The squares of the way, counted from the walker, to which a short cut is
 /// tried.
 const CUTS: [usize; 7] = [1, 2, 3, 5, 8, 12, 17];
@@ -149,7 +152,7 @@ pub struct Ways {
     /// Walls never move, and are looked at once: in the middle of the squares
     /// and halfway between two, with a little more room than people need, as
     /// there may be something in between.
-    walls: HashMap<IVec2, bool>,
+    pub walls: HashMap<IVec2, bool>,
 }
 
 /// Length of the way to the goal from each square.
@@ -158,12 +161,16 @@ struct Map {
     goal: Vec2,
     middle: IVec2,
     lengths: Vec<u32>,
+    /// Hardly anywhere to go from the goal.
+    closed_in: bool,
 }
 
 struct Search {
     map: Map,
     /// Squares under cars that stand still.
     closed: Vec<bool>,
+    /// Squares near the ways of others.
+    dear: Vec<bool>,
     /// What is known of the points around, in halves of a square.
     points: Vec<Option<bool>>,
     next: BinaryHeap<Reverse<(u32, i32, i32)>>,
@@ -182,26 +189,39 @@ impl Search {
         goal: Vec2,
         world: &CollisionWorld,
         cars: &[&Vehicle],
+        taken: &[Vec2],
         walls: &mut HashMap<IVec2, bool>,
     ) -> Self {
         let size = (SIDE * SIDE) as usize;
         let middle = cell_of(goal);
         let mut search = Self {
-            map: Map { goal, middle, lengths: vec![UNREACHED; size] },
+            map: Map { goal, middle, lengths: vec![UNREACHED; size], closed_in: false },
             closed: vec![false; size],
+            dear: vec![false; size],
             points: vec![None; 4 * size],
             next: BinaryHeap::new(),
         };
-        for car in cars.iter().filter(|car| car.motion.speed() <= 2.0) {
+        // The player may sit in one of them.
+        let parked = |car: &&&Vehicle| car.motion.speed() <= 2.0 && !car.covers(goal, 0.0);
+        for car in cars.iter().filter(parked) {
             let reach = ((car.half.length() + WIDTH) / CELL).ceil() as i32;
             let around = cell_of(car.position);
             for cell in (-reach..=reach)
                 .flat_map(|x| (-reach..=reach).map(move |y| around + IVec2::new(x, y)))
             {
                 let at = centre(cell);
-                if at.distance(goal) > AT_GOAL && car.covers(at, WIDTH + 1.0) {
+                if car.covers(at, WIDTH + 1.0) {
                     if let Some(slot) = search.map.slot(cell) {
                         search.closed[slot] = true;
+                    }
+                }
+            }
+        }
+        for at in taken.iter().filter(|at| at.distance(goal) > ALL_MEET) {
+            for x in -BESIDE_THEM..=BESIDE_THEM {
+                for y in -BESIDE_THEM..=BESIDE_THEM {
+                    if let Some(slot) = search.map.slot(cell_of(*at) + IVec2::new(x, y)) {
+                        search.dear[slot] = true;
                     }
                 }
             }
@@ -260,7 +280,8 @@ impl Search {
             }
             for (way, cost) in WAYS {
                 let to = cell + way;
-                let longer = length + cost;
+                let dear = self.map.slot(to).is_some_and(|slot| self.dear[slot]);
+                let longer = length + if dear { cost * DEAR } else { cost };
                 if longer >= self.map.length(to) || !self.free(to, way, world, walls) {
                     continue;
                 }
@@ -286,13 +307,23 @@ impl Map {
     }
 
     fn length(&self, cell: IVec2) -> u32 {
-        self.slot(cell).map_or(UNREACHED, |slot| self.lengths[slot])
+        // Until the first search is done there are no lengths at all.
+        self.slot(cell).and_then(|slot| self.lengths.get(slot).copied()).unwrap_or(UNREACHED)
     }
 }
 
 impl Ways {
     /// Once in every step in which somebody hunts.
-    pub fn renew(&mut self, goal: Vec2, world: &CollisionWorld, cars: &[&Vehicle]) {
+    /// `taken` are places on the ways of others, and `squares` is how much of
+    /// the map is looked at, so that the game never waits for all of it.
+    pub fn renew(
+        &mut self,
+        goal: Vec2,
+        world: &CollisionWorld,
+        cars: &[&Vehicle],
+        taken: &[Vec2],
+        squares: usize,
+    ) {
         self.age += 1;
         // Far away from there all of it is worth nothing.
         if self.search.as_ref().is_some_and(|search| search.map.goal.distance(goal) > FAR) {
@@ -303,13 +334,43 @@ impl Ways {
             || goal.distance(self.map.goal) > CELL;
         if self.search.is_none() && due {
             self.age = 0;
-            self.search = Some(Search::new(goal, world, cars, &mut self.walls));
+            self.search = Some(Search::new(goal, world, cars, taken, &mut self.walls));
         }
         if let Some(search) = &mut self.search {
-            if search.go_on(PACE, world, &mut self.walls) {
+            if search.go_on(squares, world, &mut self.walls) {
                 self.map = self.search.take().map(|search| search.map).unwrap_or_default();
+                let reached = self.map.lengths.iter().filter(|length| **length != UNREACHED);
+                self.map.closed_in = reached.take(CLOSED_IN).count() < CLOSED_IN;
             }
         }
+    }
+
+    /// Nobody gets to the goal on foot.
+    pub fn boxed(&self) -> bool {
+        self.map.closed_in
+    }
+
+    /// Some places on the way from there to the goal.
+    pub fn route(&self, from: Vec2) -> Vec<Vec2> {
+        let start = cell_of(from);
+        let Some(mut cell) = near(start)
+            .filter(|cell| self.length(*cell) != UNREACHED)
+            .min_by_key(|cell| cell.distance_squared(start))
+        else {
+            return Vec::new();
+        };
+        let mut route = Vec::new();
+        for number in 0..4 * REACH {
+            if number % 6 == 0 {
+                route.push(centre(cell));
+            }
+            let best = WAYS.into_iter().map(|(way, _)| cell + way).min_by_key(|to| self.length(*to));
+            match best.filter(|to| self.length(*to) < self.length(cell)) {
+                Some(to) => cell = to,
+                None => break,
+            }
+        }
+        route
     }
 
     fn length(&self, cell: IVec2) -> u32 {
@@ -318,11 +379,11 @@ impl Ways {
 
     /// All at once.
     #[cfg(test)]
-    fn find(&mut self, goal: Vec2, world: &CollisionWorld, cars: &[&Vehicle]) {
+    pub fn find(&mut self, goal: Vec2, world: &CollisionWorld, cars: &[&Vehicle]) {
         (self.search, self.age) = (None, LATE);
-        self.renew(goal, world, cars);
+        self.renew(goal, world, cars, &[], 3000);
         while self.search.is_some() {
-            self.renew(goal, world, cars);
+            self.renew(goal, world, cars, &[], 3000);
         }
     }
 
@@ -361,10 +422,11 @@ impl Ways {
             let best = WAYS
                 .into_iter()
                 .map(|(way, cost)| (self.length(cell + way).saturating_add(cost), cell + way))
+                .filter(|(_, to)| self.length(*to) < self.length(cell))
                 .min_by_key(|(length, _)| *length);
             match best {
-                Some((_, to)) if self.length(to) < self.length(cell) => cell = to,
-                _ => break,
+                Some((_, to)) => cell = to,
+                None => break,
             }
             if number == 1 {
                 // Already on the line from this square to the next one.
@@ -438,6 +500,12 @@ mod tests {
 
     /// From everywhere in both towns people get to a goal some streets away,
     /// if there is a way, and never set foot in a wall.
+    /// The empty map lies around the corner of the town, where people walk too.
+    #[test]
+    fn there_is_no_way_before_the_first_search() {
+        assert!(Ways::default().route(Vec2::new(1400.0, 1300.0)).is_empty());
+    }
+
     #[test]
     fn people_find_their_way_around_every_wall() {
         let mut rng = rand::thread_rng();
@@ -514,7 +582,7 @@ mod tests {
             let mut longest = std::time::Duration::ZERO;
             let steps = (1..1000).find(|_| {
                 let start = std::time::Instant::now();
-                ways.renew(goal, &world, &[]);
+                ways.renew(goal, &world, &[], &[], 3000);
                 longest = longest.max(start.elapsed());
                 ways.search.is_none()
             });

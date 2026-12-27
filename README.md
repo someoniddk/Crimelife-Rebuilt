@@ -70,6 +70,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![Police, army and West Gang all after the player](docs/new_six_stars.jpg) | ![The helicopter blows up and the player falls](docs/new_crash.jpg) |
 
+| Gang Mayhem: the first wave comes with fists | At six stars, Weapon-Nation's dealer turns on you |
+| --- | --- |
+| ![Two West Gang men attack at the train station](docs/new_mayhem.jpg) | ![The dealer aims an AK at Franky in his shop](docs/new_dealer.jpg) |
+
+| At six stars you bowl for free, until the police come | Ambulances parked the right way round |
+| --- | --- |
+| ![The police end the bowling game](docs/new_bowling.jpg) | ![Three ambulances at the hospital of Seaside City](docs/new_ambulances.jpg) |
+
 <details>
 <summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
 
@@ -212,6 +220,25 @@ None of this was in the original games, or not like this.
   is to get out of your car and hide in a very dark place at night (about nine
   to three), far from streets and lamps, for 20 seconds. If they come too close
   they find you again, and a shot brings them back
+- **Gang Mayhem**: fight off waves of the West Gang in Seaside City, at the
+  train station, the basketball court or your dad's old truck (orange markers).
+  Both sides begin with fists; each wave unlocks a better gun for you, and the
+  gang's guns get better too. Every five waves bring health and armor. Survive
+  10, then 30, 50 and 100 waves for $2000, $8000, $15,000 and $40,000; after
+  that you can play without end. Your own weapons are put aside meanwhile
+- **Hunted by squads**: police and FBI, the army and the West Gang each move as a
+  group, wait for each other and come by different streets. If you block the
+  street, their cars ram their way through or go around, and other traffic drives
+  around cars that are in the way
+- **More to be wanted for**: a cop who sees you steal a car gives you a star, and
+  so does wrecking street lights and phone booths (the first one, then every third, up to three stars)
+- **Six stars indoors**: you can fight inside buildings. Weapon-Nation's dealer
+  betrays you and shoots; kill him, and his music sinks and dies and all his
+  weapons are free. Burgers World and @NLINEspot hand over their cash, and
+  sometimes there is more if you kill them. The bowling alley lets you play for
+  free until the police stop you after three games. For the cinema and Sheepway
+  3D you have no time
+- **Armor** from Crimelife 2, lying about in both towns
 - **Getting away** with one to five stars: stay out of sight, and every ten
   seconds one star goes (the first takes 15 seconds more after a crime); the
   stars blink while they have lost you. Or change your outfit at home, which

@@ -220,6 +220,8 @@ fn remarks(kind: PedKind, occasion: Occasion) -> &'static [Remark] {
     match kind {
         PedKind::Law(crew) => laws_remarks(crew, occasion),
         PedKind::Gang(_) => gangs_remarks(occasion),
+        // What they have to say is recorded for them alone, see `holdup.rs`.
+        PedKind::Clerk(_) => &[],
         PedKind::Woman(look) | PedKind::FatWoman(look) => womans_remarks(look, occasion),
         PedKind::Man(_) | PedKind::TallMan(_) => mans_remarks(kind, occasion),
     }
@@ -487,7 +489,7 @@ pub fn listen(
         return;
     };
     let speaker = peds.get(speech.who).ok();
-    match speaker.filter(|_| !dialogs.busy() && !place.indoors()) {
+    match speaker.filter(|ped| !dialogs.busy() && ped.indoors() == place.indoors()) {
         Some(ped) => audio.remark_from(ped.position.distance(player.position())),
         None => chatter.break_off(&audio),
     }

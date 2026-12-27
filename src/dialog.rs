@@ -18,6 +18,7 @@ pub enum Question {
     RetryMission,
     StartRace,
     RetryRace,
+    Mayhem,
     StartJob,
     CancelJob,
     BuyHouse(usize),

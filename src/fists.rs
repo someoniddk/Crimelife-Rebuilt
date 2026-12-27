@@ -7,6 +7,8 @@
 use bevy::prelude::*;
 
 use crate::actors::Actor;
+use crate::bowling::Bowling;
+use crate::holdup::fighting;
 use crate::audio::{GameAudio, Sfx};
 use crate::crime::Crime;
 use crate::grapple::Grapple;
@@ -196,7 +198,7 @@ fn nearest<T>(
 #[allow(clippy::too_many_arguments)]
 pub fn fight(
     mut presses: ResMut<Presses>,
-    place: Res<Place>,
+    (place, bowling): (Res<Place>, Res<Bowling>),
     audio: Res<GameAudio>,
     world: Res<CollisionWorld>,
     crime: Res<Crime>,
@@ -210,7 +212,7 @@ pub fn fight(
     peds: Query<(Entity, &Ped)>,
     mut actors: Query<(Entity, &mut Actor)>,
 ) {
-    if place.indoors() {
+    if !fighting(&place, &crime, &bowling) {
         // The lanes have had their click by now. It must not wait for the
         // player to come out.
         presses.fire = false;
@@ -360,6 +362,7 @@ mod tests {
             .insert_resource(GameAudio::silent())
             .init_resource::<Presses>()
             .init_resource::<Place>()
+            .init_resource::<Bowling>()
             .init_resource::<Crime>()
             .init_resource::<DrivingState>()
             .init_resource::<Grapple>()

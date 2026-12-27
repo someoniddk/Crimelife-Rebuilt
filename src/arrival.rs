@@ -313,6 +313,7 @@ pub fn ride(
                     speed,
                     wait: 0,
                     patience: 0,
+                    back: 0,
                 });
             }
         }

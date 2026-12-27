@@ -11,13 +11,13 @@ use bevy::ui::widget::NodeImageMode;
 use rand::Rng;
 
 use crate::audio::{GameAudio, Sfx};
-use crate::cities::City;
 use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::dialog::Dialogs;
 use crate::modelfmt::gm_to_bevy;
 use crate::pad::Hint;
 use crate::physics::direction_vector;
+use crate::progress::Progress;
 use crate::player::{CameraRig, FollowCamera, Player, PlayerState};
 use crate::rig::Pose;
 use crate::steps::Stepped;
@@ -100,7 +100,7 @@ pub fn play(
     keys: Res<ButtonInput<KeyCode>>,
     dialogs: Res<Dialogs>,
     audio: Res<GameAudio>,
-    mut film: ResMut<Film>,
+    (mut film, progress): (ResMut<Film>, Res<Progress>),
     mut crime: ResMut<Crime>,
     mut player: ResMut<PlayerState>,
     mut weapons: ResMut<WeaponState>,
@@ -154,7 +154,7 @@ pub fn play(
         *weapons = WeaponState::default();
         clock.skip_hours(6);
         // Steps out of the hospital, away from its doors.
-        let (door, facing) = City::at(player.position()).hospital_door();
+        let (door, facing) = progress.city.hospital_door();
         player.wake(door, facing);
         if let Ok((mut stepped, mut pose, mut visibility)) = body.single_mut() {
             stepped.jump(player.root());
@@ -451,7 +451,7 @@ mod tests {
 
     #[test]
     fn the_last_view_is_the_usual_one() {
-        let (door, facing) = City::Seaside.hospital_door();
+        let (door, facing) = crate::cities::City::Seaside.hospital_door();
         let root = door.extend(0.0);
         let mut rig = CameraRig::default();
         (rig.yaw, rig.pitch) = (facing, -10.0);

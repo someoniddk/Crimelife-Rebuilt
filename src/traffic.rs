@@ -14,6 +14,7 @@ use crate::npcs::{free_heading, NewPed, Ped};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, CameraRig, PlayerState};
 use crate::roads::Lane;
+use crate::squads::{Squad, Squads};
 use crate::tanks::{STANDOFF, WAR};
 use crate::vehicles::{
     self, spawn_vehicle, way_out, Autopilot, Driver, DrivingState, Vehicle, VehicleSpec,
@@ -45,6 +46,12 @@ const TURN: f32 = 10.0;
 const ARREST_DISTANCE: f32 = 90.0;
 /// Closer than this the police leave the street and come straight on.
 const DIRECT_DISTANCE: f32 = 420.0;
+/// A driver looks this far ahead for a way around a car that stands there, and
+/// passes it at this speed with so much room.
+const PASS_FROM: f32 = 105.0;
+const PASS_SPEED: f32 = 3.5;
+const PASS_ROOM: f32 = 5.0;
+const BACK_SPEED: f32 = 5.0;
 /// Tanks in town at once.
 const MOST_TANKS: usize = 2;
 
@@ -151,10 +158,103 @@ pub fn renew_traffic(
                 speed: TOWN_SPEED,
                 wait: 0,
                 patience: 0,
+                back: 0,
             });
         });
         return;
     }
+}
+
+/// Which way to go to get around whatever stands ahead: the free one closest
+/// to the wanted one, `None` if all are closed.
+fn way_round(vehicle: &Vehicle, wanted: f32, closed: impl Fn(Vec2) -> bool) -> Option<f32> {
+    // The middle and both sides of the car, as far ahead as it looks.
+    let free = |heading: f32| {
+        let ahead = direction_vector(heading);
+        let aside = ahead.perp() * vehicle.half.y;
+        (1..=5).all(|part| {
+            let at = vehicle.position + ahead * (vehicle.half.x + PASS_FROM * part as f32 / 5.0);
+            [at, at + aside, at - aside].into_iter().all(|spot| !closed(spot))
+        })
+    };
+    (0..=7)
+        .flat_map(|turn| [1.0, -1.0].map(|side| wanted + side * turn as f32 * 12.0))
+        .find(|heading| free(*heading))
+}
+
+/// A car nobody moves.
+struct Standing {
+    entity: Entity,
+    position: Vec2,
+    heading: f32,
+    half: Vec2,
+    /// The player sits in it.
+    players: bool,
+}
+
+impl Standing {
+    fn covers(&self, spot: Vec2, room: f32) -> bool {
+        let offset = spot - self.position;
+        let along = direction_vector(self.heading);
+        offset.dot(along).abs() < self.half.x + room && offset.perp_dot(along).abs() < self.half.y + room
+    }
+}
+
+/// How far to leave the middle of the lane to get past the cars that stand in
+/// it: `None` if there are none, or no room beside them.
+fn past(
+    vehicle: &Vehicle,
+    lane: Lane,
+    standing: &[&Standing],
+    world: &CollisionWorld,
+) -> Option<f32> {
+    let along = direction_vector(lane.direction());
+    let across = along.perp();
+    let mine = lane.progress(vehicle.position);
+    // Where they are along the lane, how far off its middle, and how large
+    // they are both ways.
+    let there = standing.iter().map(|car| {
+        let at = lane.progress(car.position);
+        let off = (car.position - lane.point(at)).dot(across);
+        let way = direction_vector(car.heading - lane.direction()).abs();
+        let size = Vec2::new(
+            way.x * car.half.x + way.y * car.half.y,
+            way.y * car.half.x + way.x * car.half.y,
+        );
+        (at, off, size)
+    });
+    let closing: Vec<(f32, f32, Vec2)> = there
+        .filter(|(at, off, size)| {
+            let ahead = at - mine;
+            let long = size.x + vehicle.half.x;
+            ahead > -long - 6.0
+                && ahead < long + PASS_FROM
+                && off.abs() < size.y + vehicle.half.y + PASS_ROOM
+        })
+        .collect();
+    if closing.is_empty() {
+        return None;
+    }
+    let end = closing.iter().map(|(at, _, size)| at + size.x).fold(mine, f32::max);
+    let clear = |aside: f32| {
+        let beside_all = closing.iter().all(|(_, off, size)| {
+            (aside - off).abs() >= size.y + vehicle.half.y + PASS_ROOM - 0.1
+        });
+        beside_all
+            && (0..=((end - mine + 20.0) / 16.0) as i32).all(|piece| {
+                let at = lane.point(mine + piece as f32 * 16.0) + across * aside;
+                !blocked_at(world, at.x, at.y, vehicle.half.y)
+                    && !standing.iter().any(|car| car.covers(at, vehicle.half.y))
+            })
+    };
+    closing
+        .iter()
+        .flat_map(|(_, off, size)| {
+            let room = size.y + vehicle.half.y + PASS_ROOM;
+            [off - room, off + room]
+        })
+        .filter(|aside| aside.abs() < 90.0 && clear(*aside))
+        .min_by(|a, b| a.abs().total_cmp(&b.abs()))
 }
 
 /// Something a driver should not run into: where, how big, and which vehicle.
@@ -167,7 +267,7 @@ struct Obstacle {
 #[allow(clippy::too_many_arguments)]
 pub fn steer_traffic(
     collision: Res<CollisionWorld>,
-    (crime, escape): (Res<Crime>, Res<Escape>),
+    (crime, escape, squads): (Res<Crime>, Res<Escape>, Res<Squads>),
     driving: Res<DrivingState>,
     player: Res<PlayerState>,
     audio: Res<GameAudio>,
@@ -207,6 +307,24 @@ pub fn steer_traffic(
         .map(|(_, vehicle)| vehicle.position)
         .collect();
 
+    // Cars nobody moves: whoever comes along goes around them. The law does not
+    // spare the one the player sits in.
+    let standing: Vec<Standing> = vehicles
+        .iter()
+        .filter(|(_, vehicle)| {
+            !matches!(vehicle.driver, Driver::Autopilot(_))
+                && vehicle.motion.speed() < 1.0
+                && !vehicle.airborne()
+        })
+        .map(|(entity, vehicle)| Standing {
+            entity,
+            position: vehicle.position,
+            heading: vehicle.motion.heading,
+            half: vehicle.half,
+            players: vehicle.driven_by_player(),
+        })
+        .collect();
+
     for (entity, mut vehicle) in &mut vehicles {
         let Driver::Autopilot(mut pilot) = vehicle.driver else {
             continue;
@@ -227,6 +345,15 @@ pub fn steer_traffic(
             vehicle.driver = Driver::Autopilot(pilot);
             continue;
         }
+        if pilot.back > 0 {
+            pilot.back -= 1;
+            let heading = vehicle.motion.heading;
+            let behind = vehicle.position - direction_vector(heading) * (vehicle.half.x + 14.0);
+            let free = !blocked_at(&collision, behind.x, behind.y, 12.0);
+            vehicle.motion.cruise(heading, if free { -BACK_SPEED } else { 0.0 });
+            vehicle.driver = Driver::Autopilot(pilot);
+            continue;
+        }
         let chasing = chasing(vehicle.spec, &crime);
         // The law goes where it saw the player last.
         let here = if chasing { escape.trail(here) } else { here };
@@ -234,13 +361,25 @@ pub fn steer_traffic(
         let slow = driving.speed < 4.0 || escape.lost();
         // The army stays in its tank and shoots.
         let shelling = chasing && vehicle.spec.has_cannon() && crime.wanted >= WAR;
-        if chasing && !shelling && distance < ARREST_DISTANCE && slow {
+        // Cars are all around the player: they are rammed until there is a gap.
+        let ramming = chasing && squads.boxed() && distance < DIRECT_DISTANCE;
+        if chasing && !shelling && !ramming && distance < ARREST_DISTANCE && slow {
             let spot = way_out(&vehicle, &collision).unwrap_or(vehicle.position);
             crew.write(NewPed::driver_of(&vehicle, spot));
             vehicle.driver = Driver::Nobody;
             continue;
         }
 
+        let near: Vec<&Standing> = standing
+            .iter()
+            .filter(|car| {
+                car.entity != entity
+                    && !(car.players && chasing)
+                    && car.position.distance(vehicle.position)
+                        < vehicle.half.x + PASS_FROM + car.half.x + 40.0
+            })
+            .collect();
+        let mut passes = false;
         let direct = chasing
             && distance < DIRECT_DISTANCE
             && collision.sees(vehicle.position, here);
@@ -249,11 +388,19 @@ pub fn steer_traffic(
             let towards = vector_direction(here - vehicle.position);
             pilot.lane = Lane::nearest(vehicle.position, heading);
             let blocked = |spot: Vec2| blocked_at(&collision, spot.x, spot.y, 14.0);
-            free_heading(blocked, vehicle.position, towards, 60.0)
+            let wanted = free_heading(blocked, vehicle.position, towards, 60.0);
+            // Around what stands in the way, if there is room.
+            let round = (!near.is_empty() && !ramming).then(|| {
+                way_round(&vehicle, wanted, |spot| {
+                    near.iter().any(|car| car.covers(spot, PASS_ROOM))
+                        || blocked_at(&collision, spot.x, spot.y, 3.0)
+                })
+            });
+            round.flatten().unwrap_or(wanted)
         } else {
             if pilot.lane.length() - pilot.lane.progress(vehicle.position) < 46.0 {
-                pilot.lane = if chasing {
-                    pilot.lane.next_towards(here)
+                pilot.lane = if let Some(crew) = vehicle.spec.crew.filter(|_| chasing) {
+                    pilot.lane.next_for(here, Squad::of_crew(crew) as usize)
                 } else if let Some(destination) = vehicle.destination {
                     pilot.lane.next_towards(destination)
                 } else {
@@ -261,7 +408,14 @@ pub fn steer_traffic(
                 };
             }
             let along = pilot.lane.progress(vehicle.position).max(0.0) + 50.0;
-            vector_direction(pilot.lane.point(along) - vehicle.position)
+            let mut to = pilot.lane.point(along);
+            if !near.is_empty() {
+                if let Some(aside) = past(&vehicle, pilot.lane, &near, &collision) {
+                    to += direction_vector(pilot.lane.direction()).perp() * aside;
+                    passes = true;
+                }
+            }
+            vector_direction(to - vehicle.position)
         };
         let sharpest = if shelling && pilot.speed < 1.0 { TURN * 0.3 } else { TURN };
         let turn = turn_between(heading, wanted).clamp(-sharpest, sharpest);
@@ -279,6 +433,13 @@ pub fn steer_traffic(
             // Pull up beside somebody on foot instead of running into them.
             top = top.min((distance - ARREST_DISTANCE * 0.8).max(0.0).sqrt());
         }
+        if passes {
+            top = top.min(if chasing { 2.0 * PASS_SPEED } else { PASS_SPEED });
+        }
+        if ramming {
+            // Take a run at whatever is in between.
+            top = limit;
+        }
         // Slow down for corners.
         top *= 1.0 - (turn.abs() / TURN) * 0.4;
         let ahead = direction_vector(heading);
@@ -288,7 +449,10 @@ pub fn steer_traffic(
             && obstacles.iter().any(|obstacle| {
                 let offset = obstacle.position - vehicle.position;
                 let along = offset.dot(ahead);
+                let passed = passes
+                    && near.iter().any(|car| Some(car.entity) == obstacle.vehicle);
                 obstacle.vehicle != Some(entity)
+                    && !passed
                     && (0.0..reach + obstacle.size).contains(&along)
                     && offset.perp_dot(ahead).abs() < vehicle.half.y + obstacle.size
             });
@@ -368,5 +532,123 @@ mod tests {
             let spec = roll_spec(City::Torina, 1, &mut rng);
             assert!(spec.paint(0).starts_with("s_tex_cl2_"), "{}", spec.name);
         }
+    }
+
+    /// Open ground on the beach, and the street of the lane it is told.
+    fn drive(cars: Vec<Vehicle>, player: Vec2, wanted: u8) -> (App, Vec<Entity>) {
+        let mut app = App::new();
+        let mut here = PlayerState::default();
+        here.place(player, 0.0);
+        let mut crime = Crime::default();
+        crime.set_wanted(wanted);
+        crime.god = true;
+        app.insert_resource(crate::world::town_collision())
+            .insert_resource(here)
+            .insert_resource(crime)
+            .insert_resource(GameAudio::silent())
+            .init_resource::<Escape>()
+            .init_resource::<Squads>()
+            .init_resource::<DrivingState>()
+            .init_resource::<crate::controls::Doing>()
+            .init_resource::<crate::pad::Pad>()
+            .add_message::<NewPed>()
+            .add_message::<crate::effects::Effect>()
+            .add_message::<crate::street::Struck>()
+            .add_message::<vehicles::Spill>()
+            .add_systems(Update, (steer_traffic, vehicles::move_vehicles).chain());
+        let cars = cars
+            .into_iter()
+            .map(|car| {
+                let at = crate::steps::Stepped::new(car.root());
+                app.world_mut().spawn((car, at)).id()
+            })
+            .collect();
+        (app, cars)
+    }
+
+    fn driven(spec: &'static VehicleSpec, lane: Lane, along: f32) -> Vehicle {
+        let mut car = vehicles::parked(spec, lane.point(along), lane.direction());
+        car.driver = Driver::Autopilot(Autopilot { lane, speed: 5.0, wait: 0, patience: 0, back: 0 });
+        car
+    }
+
+    /// The beach road, going east.
+    fn beach_road() -> Lane {
+        Lane::nearest(Vec2::new(5200.0, 8380.0), 0.0)
+    }
+
+    #[test]
+    fn traffic_goes_around_a_car_left_in_the_street() {
+        let lane = beach_road();
+        assert!(lane.length() > 1500.0, "{}", lane.length());
+        for spec in [&vehicles::MUSTANG, &vehicles::VAN] {
+            let car = driven(spec, lane, 200.0);
+            let left = vehicles::parked(&vehicles::TAXI, lane.point(520.0), lane.direction() + 8.0);
+            let (mut app, cars) = drive(vec![car, left], Vec2::new(5200.0, 8900.0), 0);
+            let steps = (1..600).find(|_| {
+                app.update();
+                let car = app.world().get::<Vehicle>(cars[0]).unwrap();
+                if std::env::var_os("TRACE").is_some() {
+                    println!("{:.0} {:.0} {:?}", car.position, car.motion.heading, car.driver);
+                }
+                lane.progress(car.position) > 800.0
+            });
+            assert!(steps.is_some_and(|steps| steps < 300), "{}: {steps:?}", spec.name);
+            // Neither has a scratch.
+            for car in &cars {
+                assert_eq!(app.world().get::<Vehicle>(*car).unwrap().health, crate::crime::FULL_HEALTH);
+            }
+            // And it is back in its lane.
+            for _ in 0..60 {
+                app.update();
+            }
+            let car = app.world().get::<Vehicle>(cars[0]).unwrap();
+            let lane_at = lane.point(lane.progress(car.position));
+            assert!(car.position.distance(lane_at) < 12.0);
+        }
+    }
+
+    /// The police push a car aside behind which the player hides, once there
+    /// is no way in on foot.
+    #[test]
+    fn the_police_ram_cars_the_player_hides_between() {
+        let hiding = Vec2::new(4500.0, 9500.0);
+        let bus = |x: f32, y: f32, way: f32| {
+            vehicles::parked(&vehicles::MUSTANG, hiding + Vec2::new(x, y), way)
+        };
+        let ring = [bus(0.0, -40.0, 0.0), bus(0.0, 40.0, 0.0), bus(-64.0, 0.0, 90.0), bus(64.0, 0.0, 90.0)];
+        let mut police = vehicles::parked(&vehicles::POLICE_CAR, hiding + Vec2::new(400.0, 0.0), 180.0);
+        let lane = Lane::nearest(police.position, 180.0);
+        police.driver = Driver::Autopilot(Autopilot { lane, speed: 0.0, wait: 0, patience: 0, back: 0 });
+        let mut all = vec![police];
+        all.extend(ring);
+        let (mut app, cars) = drive(all, hiding, 2);
+        app.add_systems(PreUpdate, |world: Res<CollisionWorld>, mut squads: ResMut<Squads>, player: Res<PlayerState>, cars: Query<&Vehicle>| {
+            let cars: Vec<&Vehicle> = cars.iter().collect();
+            let here = player.position();
+            squads.renew(here, &world, &cars, [Some(here + Vec2::X * 500.0), None, None]);
+        });
+        let before = app.world().get::<Vehicle>(cars[4]).unwrap().position;
+        let mut opened = None;
+        for step in 0..400 {
+            app.update();
+            if std::env::var_os("TRACE").is_some() && step % 6 == 0 {
+                let all: Vec<String> = cars.iter().map(|car| {
+                    let car = app.world().get::<Vehicle>(*car).unwrap();
+                    format!("{:.0}@{:.0} {:.0}hp", car.position - hiding, car.motion.heading, car.health)
+                }).collect();
+                println!("{step} {all:?} {:?}", app.world().get::<Vehicle>(cars[0]).unwrap().driver);
+            }
+            if step == 60 {
+                assert!(app.world().resource::<Squads>().boxed());
+            }
+            if step > 60 && !app.world().resource::<Squads>().boxed() {
+                opened = Some(step);
+                break;
+            }
+        }
+        let moved = app.world().get::<Vehicle>(cars[4]).unwrap().position.distance(before);
+        println!("opened after {opened:?}, moved {moved}");
+        assert!(opened.is_some() || moved > 60.0, "{opened:?} {moved}");
     }
 }

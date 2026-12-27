@@ -31,6 +31,7 @@ use crate::cinema::Cinema;
 use crate::controls::{Action, Doing};
 use crate::crime::Crime;
 use crate::intro::Intro;
+use crate::interiors::{Place, Room};
 use crate::menu::{not_at_title, MainMenu};
 use crate::mixer::{Resampler, Song};
 use crate::modelfmt::asset;
@@ -543,7 +544,7 @@ pub fn play_radio(
     settings: Res<Settings>,
     audio: Res<GameAudio>,
     (crime, menu): (Res<Crime>, Res<MainMenu>),
-    (cinema, arcade): (Res<Cinema>, Res<Arcade>),
+    (cinema, arcade, inside): (Res<Cinema>, Res<Arcade>, Res<Place>),
     mut radio: ResMut<Radio>,
 ) {
     let radio = &mut *radio;
@@ -568,8 +569,10 @@ pub fn play_radio(
             radio.say("NO RADIO AT SIX STARS");
         }
         radio.fight();
-        // A film and the arcade have music of their own.
-        let heard = radio.combat.as_ref().filter(|_| !cinema.playing() && arcade.game().is_none());
+        // A film, the arcade and Weapon-Nation have music of their own, the last
+        // until it dies with the dealer.
+        let own = cinema.playing() || arcade.game().is_some() || inside.room() == Some(Room::GunShop);
+        let heard = radio.combat.as_ref().filter(|_| !own);
         audio.radio(heard.map(|on| &on.song), COMBAT_GAIN);
         return;
     }

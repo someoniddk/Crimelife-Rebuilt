@@ -243,11 +243,23 @@ pub enum Line {
     WeaponsSoldFlamethrower,
     WeaponsSoldArmor,
     WeaponsBroke,
+    /// With six stars, `holdup.rs`: the dealer turns on the player, and
+    /// curses while he shoots.
+    WeaponsBetrayal,
+    WeaponsFight,
+    /// Take the money! And after they did.
+    BurgersRobbed,
+    BurgersMercy,
+    OnlineRobbed,
+    OnlineGivesIn,
+    OnlineMercy,
+    /// Asked for more.
+    OnlineBroke,
 }
 
 impl Line {
     /// In declaration order: every way to say it, as files in `audio/voices`.
-    const FILES: [&'static [&'static str]; 17] = [
+    const FILES: [&'static [&'static str]; 25] = [
         &["burgers_welcome"],
         &["burgers_order_1", "burgers_order_2"],
         &["burgers_sold_1", "burgers_sold_2", "burgers_sold_3", "burgers_sold_4"],
@@ -265,6 +277,14 @@ impl Line {
         &["weapons_sold_flamethrower"],
         &["weapons_sold_armor"],
         &["weapons_broke_1", "weapons_broke_2"],
+        &["weapons_betrayal"],
+        &["weapons_fight_1", "weapons_fight_2", "weapons_fight_3", "weapons_fight_4"],
+        &["burgers_robbed"],
+        &["burgers_mercy"],
+        &["online_robbed"],
+        &["online_gives_in"],
+        &["online_mercy"],
+        &["online_broke"],
     ];
 }
 
@@ -572,8 +592,8 @@ impl GameAudio {
     }
 
     /// Call every frame with the music that is on in a shop.
-    pub fn shop_music(&self, clip: Option<&Arc<Clip>>, gain: f32) {
-        self.mixer.set_loop(Slot::Shop, clip, gain, 1.0);
+    pub fn shop_music(&self, clip: Option<&Arc<Clip>>, gain: f32, pitch: f32) {
+        self.mixer.set_loop(Slot::Shop, clip, gain, pitch);
     }
 
     /// Call every frame for each track that can be heard around the player.
@@ -894,7 +914,7 @@ mod tests {
             assert!(clip.is_ok_and(|clip| (0.3..8.5).contains(&clip.seconds())), "{name}");
         }
         assert_eq!(Remark::GangCrimeLife as usize + 1, Remark::FILES.len());
-        assert_eq!(Line::WeaponsBroke as usize + 1, Line::FILES.len());
+        assert_eq!(Line::OnlineBroke as usize + 1, Line::FILES.len());
     }
 
     #[test]

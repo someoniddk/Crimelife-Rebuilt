@@ -14,6 +14,7 @@ use crate::clock::Clock;
 use crate::crime::{Crime, FULL_HEALTH};
 use crate::torina::{Door, Drawing};
 use crate::dialog::{Dialogs, Question};
+use crate::holdup::Holdup;
 use crate::hud::Notices;
 use crate::interiors::{corner, entrance, way_out, Place, GUN_SHOP, TORINA_ROOMS};
 use crate::library::Library;
@@ -301,7 +302,7 @@ pub fn visit(
     (mut beacons, mut dialogs, mut notices): (ResMut<Beacons>, ResMut<Dialogs>, ResMut<Notices>),
     (mut menu, mut clock, mut crime): (ResMut<MainMenu>, ResMut<Clock>, ResMut<Crime>),
     (mut player, mut camera, mut weapons): (ResMut<PlayerState>, ResMut<CameraRig>, ResMut<WeaponState>),
-    (mut progress, mut bowling): (ResMut<Progress>, ResMut<Bowling>),
+    (mut progress, mut bowling, holdup): (ResMut<Progress>, ResMut<Bowling>, Res<Holdup>),
     (mut saves, mut wardrobe): (MessageWriter<SaveGame>, ResMut<Wardrobe>),
     mut figure: Query<&mut Stepped, With<Player>>,
 ) {
@@ -330,7 +331,9 @@ pub fn visit(
             if beacons.entered(way_out(GUN_SHOP), Glow::Indoors) {
                 if let Some((back, facing)) = place.leave() {
                     go(&mut player, back, facing);
-                    audio.say(Line::WeaponsGoodbye);
+                    if !crime.rampage() {
+                        audio.say(Line::WeaponsGoodbye);
+                    }
                 }
             }
             return;
@@ -359,7 +362,19 @@ pub fn visit(
                 dialogs.ask(Question::Dress, "Change your clothes?");
             }
         }
-        if let Some(bowl) = hall.bowl {
+        if let Some(bowl) = hall.bowl.filter(|_| crime.rampage()) {
+            // They make somebody with six stars play for nothing.
+            if here.distance(bowl) < NEAR {
+                let closed = holdup.alley_closed();
+                notices.offer = if closed { "NO MORE BOWLING FOR YOU" } else { "BOWLING, FREE FOR YOU" }.into();
+            }
+            if !holdup.alley_closed() && beacons.entered(bowl, Glow::Indoors) {
+                if let Some(lane) = buildings.halls.get(LANE) {
+                    bowling.start(lane);
+                    return;
+                }
+            }
+        } else if let Some(bowl) = hall.bowl {
             if here.distance(bowl) < NEAR {
                 notices.offer = format!("BOWLING, ${BOWLING_PRICE}");
             }
@@ -437,15 +452,21 @@ pub fn visit(
         }
         let back = outside(&world, door);
         if *room == GUN_SHOP {
-            weapons.put_away();
+            if !crime.rampage() {
+                weapons.put_away();
+            }
             place.enter(GUN_SHOP, back, vector_direction(door.out));
             go(&mut player, entrance(GUN_SHOP), 270.0);
-            audio.say(Line::WeaponsWelcome);
+            if !crime.rampage() {
+                audio.say(Line::WeaponsWelcome);
+            }
             break;
         }
         let Some(hall) = buildings.hall(*room) else { continue };
         if hall.size != Vec2::ZERO {
-            weapons.put_away();
+            if !crime.rampage() {
+                weapons.put_away();
+            }
             place.enter(*room, back, vector_direction(door.out));
             go(&mut player, hall.start, hall.facing());
             break;

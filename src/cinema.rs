@@ -206,6 +206,10 @@ pub fn visit(
         notices.offer = "CINEMA SCREEN".into();
     }
     if beacons.entered(marker, Glow::Indoors) {
+        if crime.rampage() {
+            notices.answer("YOU HAVE NO TIME FOR THAT".into());
+            return;
+        }
         if let Show::Fetching(_) = cinema.show {
             dialogs.say("The video is still being downloaded.");
         } else {

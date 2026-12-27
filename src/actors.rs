@@ -31,6 +31,9 @@ const HEALTH: f32 = 20.0;
 
 #[derive(Component)]
 pub struct Actor {
+    pub role: Role,
+    /// Somebody of the streets stands in for them, see `holdup.rs`.
+    pub away: bool,
     pub position: Vec2,
     pub direction: f32,
     /// Walks here and stops.
@@ -47,7 +50,7 @@ pub struct Actor {
 
 impl Actor {
     pub fn unharmed(&self) -> bool {
-        self.hurt.is_none()
+        self.hurt.is_none() && !self.away
     }
 
     pub fn harm(&mut self) {
@@ -65,6 +68,8 @@ impl Actor {
     #[cfg(test)]
     pub fn for_tests(position: Vec2) -> Self {
         Self {
+            role: Role::Guest(0),
+            away: false,
             position,
             direction: 0.0,
             goal: None,
@@ -109,6 +114,8 @@ pub fn spawn_actor(
     let entity = commands
         .spawn((
             Actor {
+                role,
+                away: false,
                 position,
                 direction,
                 goal: None,
@@ -147,6 +154,9 @@ pub fn act(
     let mut rng = rand::thread_rng();
     for (mut actor, mut pose, mut stepped) in &mut actors {
         let actor = &mut *actor;
+        if actor.away {
+            continue;
+        }
         if let Some(steps) = &mut actor.hurt {
             if *steps < 70 {
                 fall_dead(&mut pose, *steps);

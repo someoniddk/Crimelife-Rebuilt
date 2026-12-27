@@ -89,6 +89,13 @@ impl Notices {
         }
     }
 
+    /// An answer to what the player does right now, which cannot wait until the
+    /// others have been read.
+    pub fn answer(&mut self, text: String) {
+        self.messages.clear();
+        self.messages.push_back((MESSAGE_STEPS, text));
+    }
+
     pub fn pop_up(&mut self, text: String) {
         self.pop_ups.push_back((POP_UP_STEPS, text));
     }
