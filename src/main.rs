@@ -379,7 +379,7 @@ fn main() {
                     vehicles::tilt_vehicles,
                     weapons::hold_weapon,
                     player::roll_over,
-                    (npcs::swap_bodies, companions::dress_friends),
+                    (npcs::swap_bodies, companions::dress_friends, heroes::wag_tail),
                     rig::pose_joints,
                 )
                     .chain(),

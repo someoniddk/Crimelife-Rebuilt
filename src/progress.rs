@@ -536,7 +536,10 @@ mod tests {
         assert_eq!((old.progress.hero, old.progress.city), (Hero::Eric, City::Seaside));
         // Nobody wears what he does not have.
         let odd = "missions 2\nmoney 50\nhero Eric\nclothes 12 2 4\n";
-        assert_eq!(Saved::read(odd).unwrap().progress.clothes, [8, 2, 4]);
+        assert_eq!(Saved::read(odd).unwrap().progress.clothes, [10, 2, 4]);
+        // And those from Miami are found again.
+        let gomez = Saved { progress: Progress::new(Hero::Gomez, City::Torina), ..Saved::read(odd).unwrap() };
+        assert_eq!(Saved::read(&gomez.write()), Some(gomez));
     }
 
     fn game(missions: usize) -> Saved {

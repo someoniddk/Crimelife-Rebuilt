@@ -353,11 +353,13 @@ pub fn use_phone(
         Screen::Friends => {
             let way = if wish.way.y != 0 { wish.way.y } else { wish.way.x };
             let contacts = Friend::contacts(progress.hero);
-            phone.contact = turned(phone.contact, way, contacts.len());
+            phone.contact = turned(phone.contact.min(contacts.len() - 1), way, contacts.len());
             let friend = contacts[phone.contact];
             if wish.back {
                 heard = Some(Sfx::MenuLeave);
                 phone.screen = Screen::Home;
+            } else if wish.yes && friend.hero() == progress.hero {
+                heard = Some(Sfx::MenuLeave);
             } else if wish.yes {
                 heard = Some(Sfx::MenuPick);
                 match companions.status(friend) {
@@ -467,8 +469,10 @@ pub(crate) enum PhonePart {
     Lock,
     Title,
     Foot,
-    Contact(Friend),
+    /// On a list of so many.
+    Contact(Friend, usize),
     ContactState(Friend),
+    ContactLock(Friend),
     Caller(Friend),
     CallerName,
     CallState,
@@ -533,27 +537,40 @@ pub fn setup_phone(mut commands: Commands, assets: Res<AssetServer>) {
                 screen.spawn((PhonePart::Home, picture("phone_home"), whole.clone()));
                 screen.spawn((PhonePart::Lock, picture("phone_locked"), spot(LOCK_AT, Vec2::splat(25.0))));
                 for friend in Friend::ALL {
-                    // Whichever of the two heroes is not played has the last row.
-                    let row = Vec2::new(5.0, 25.0 + (friend as usize).min(2) as f32 * 31.5);
-                    screen
-                        .spawn((
-                            PhonePart::Contact(friend),
-                            spot(row, Vec2::new(97.0, 30.0)),
-                            BackgroundColor(Color::BLACK),
-                        ))
-                        .with_children(|card| {
-                            card.spawn((
-                                picture(&friend.photo()),
-                                spot(Vec2::splat(2.0), Vec2::splat(26.0)),
-                            ));
-                            let name = friend.short();
-                            card.spawn((words(name.into(), 8.0), spot(Vec2::new(33.0, 4.0), Vec2::new(63.0, 11.0))));
-                            card.spawn((
-                                PhonePart::ContactState(friend),
-                                words(String::new(), 6.5),
-                                spot(Vec2::new(33.0, 17.0), Vec2::new(63.0, 9.0)),
-                            ));
-                        });
+                    // Lower cards, if there are four on the list.
+                    for count in [3, 4] {
+                        let high = card_height(count);
+                        screen
+                            .spawn((
+                                PhonePart::Contact(friend, count),
+                                spot(Vec2::new(5.0, FIRST_CARD), Vec2::new(97.0, high)),
+                                BackgroundColor(Color::BLACK),
+                            ))
+                            .with_children(|card| {
+                                let middle = high / 2.0;
+                                card.spawn((
+                                    picture(&friend.photo()),
+                                    spot(Vec2::splat(2.0), Vec2::splat(high - 4.0)),
+                                ));
+                                let name = friend.short();
+                                card.spawn((
+                                    words(name.into(), 8.0),
+                                    spot(Vec2::new(33.0, middle - 11.0), Vec2::new(63.0, 11.0)),
+                                ));
+                                card.spawn((
+                                    PhonePart::ContactState(friend),
+                                    words(String::new(), 6.5),
+                                    spot(Vec2::new(33.0, middle + 1.0), Vec2::new(63.0, 9.0)),
+                                ));
+                                if count == 4 {
+                                    card.spawn((
+                                        PhonePart::ContactLock(friend),
+                                        picture("phone_locked"),
+                                        spot(Vec2::new(79.0, middle - 7.0), Vec2::splat(14.0)),
+                                    ));
+                                }
+                            });
+                    }
                     screen.spawn((
                         PhonePart::Caller(friend),
                         picture(&friend.photo()),
@@ -567,6 +584,15 @@ pub fn setup_phone(mut commands: Commands, assets: Res<AssetServer>) {
                 screen.spawn((PhonePart::Page, picture("phone_page"), whole));
             });
         });
+}
+
+/// The cards of the friends: where the first one begins, and how high they are
+/// if there are so many. A gap follows each.
+const FIRST_CARD: f32 = 25.0;
+const CARD_GAP: f32 = 1.5;
+
+fn card_height(count: usize) -> f32 {
+    if count > 3 { 22.0 } else { 30.0 }
 }
 
 fn state_line(status: Status) -> &'static str {
@@ -585,8 +611,11 @@ fn foot(phone: &Phone, wallpaper: usize, companions: &Companions, hero: Hero) ->
             "TAKE A PHOTO FIRST".into()
         }
         Screen::Themes => format!("<  {}  >", WALLPAPERS[wallpaper]),
-        Screen::Friends => match companions.status(Friend::contacts(hero)[phone.contact]) {
-            Status::Here | Status::Comes(_) => "SEND HOME".into(),
+        Screen::Friends => match Friend::contacts(hero).get(phone.contact) {
+            Some(friend) if friend.hero() == hero => "THAT IS YOU".into(),
+            Some(friend) if matches!(companions.status(*friend), Status::Here | Status::Comes(_)) => {
+                "SEND HOME".into()
+            }
             _ => "CALL".into(),
         },
         Screen::Call { .. } => String::new(),
@@ -661,10 +690,15 @@ pub fn show_phone(
                 })
             }
             PhonePart::Foot => say = Some(foot(&phone, settings.wallpaper, &companions, progress.hero)),
-            PhonePart::Contact(friend) => {
+            PhonePart::Contact(friend, count) => {
                 let contacts = Friend::contacts(progress.hero);
-                visible = phone.screen == Screen::Friends && contacts.contains(&friend);
-                let colour = if friend == contacts[phone.contact] {
+                let row = contacts.iter().position(|other| *other == friend);
+                visible = phone.screen == Screen::Friends && contacts.len() == count && row.is_some();
+                let top = FIRST_CARD + row.unwrap_or(0) as f32 * (card_height(count) + CARD_GAP);
+                if node.top != Val::Px(top) {
+                    node.top = Val::Px(top);
+                }
+                let colour = if row == Some(phone.contact) {
                     Color::srgba(0.1, 0.45, 0.8, 0.85)
                 } else {
                     Color::srgba(0.0, 0.0, 0.0, 0.55)
@@ -674,8 +708,10 @@ pub fn show_phone(
                 }
             }
             PhonePart::ContactState(friend) => {
-                say = Some(state_line(companions.status(friend)).into());
+                let me = friend.hero() == progress.hero;
+                say = Some(if me { "LOCKED" } else { state_line(companions.status(friend)) }.into());
             }
+            PhonePart::ContactLock(friend) => visible = friend.hero() == progress.hero,
             PhonePart::Caller(friend) => {
                 visible = caller.is_some_and(|(calls, ..)| calls == friend);
             }

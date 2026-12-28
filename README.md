@@ -106,6 +106,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![Binnibon and Gomez shoot at the police](docs/new_friends_fight.jpg) | ![A police car throws Franky into the air](docs/new_rammed.jpg) |
 
+| Behind a hidden button: play as Binnibon or Gomez | Whoever you play is locked in the phone |
+| --- | --- |
+| ![Dominic Binnibon and Jango Gomez in the character select](docs/new_miami.jpg) | ![Gomez with his own card locked in the list of friends](docs/new_locked.jpg) |
+
+| They wear Eric's shirts, trousers and headgear | And Eric wears theirs |
+| --- | --- |
+| ![Gomez in Eric's jacket in front of the wardrobe](docs/new_shared_clothes.jpg) | ![Eric in Gomez's cyan shirt with a shotgun](docs/new_eric_cyan.jpg) |
+
 <details>
 <summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
 
@@ -136,6 +144,11 @@ None of this was in the original games, or not like this.
 
 - **Two characters**: play as Eric or as Franky, who now looks like the player of
   Crimelife 2. With Franky the friends swap roles in the missions
+- **Two hidden characters**: Dominic Binnibon and Jango Gomez of Miami Traffic 3.
+  In the character select there is a button you cannot see: it is in the dark
+  corner to the right of RETURN (with keys or a controller, go right from
+  RETURN). They play the same missions, with Franky as their friend. Binnibon,
+  Gomez and Eric share their shirts, trousers and headgear in the wardrobe
 - **Two towns**: Seaside City from Crimelife 3 and **Torina City** from
   Crimelife 2. Torina City is a sandbox without story missions. It has streets,
   traffic, police, cars and guns. Your house is the one by the museum where the
@@ -210,7 +223,8 @@ None of this was in the original games, or not like this.
 - **The Horizon phone** from Crimelife 3: map, trophies, camera, cheats, web, help
   and quit, plus wallpapers and friends (see [The Horizon phone](#the-horizon-phone))
 - **Friends to call**: Dominic Binnibon and Jango Gomez of Miami Traffic 3, and
-  Eric or Franky, whichever you do not play. They follow you, ride in your car,
+  Eric or Franky, whichever you do not play. If you play one of the first two,
+  that one is locked, and you can call the other three. They follow you, ride in your car,
   come into buildings and shoot at whoever is after you. Give them your gun, or
   use one gun a lot and they get the same. If you go down they help you up
 - **Weapon-Nation's dealer hates your friends**: take them into his shop and he
@@ -474,7 +488,7 @@ back; you can walk on meanwhile. On a controller use the D-pad.
 | CHEATS | The trainer, once it is unlocked |
 | THEMES | Seven wallpapers: the original five, Miami Traffic, and your last photo |
 | WEB | Opens a website in your browser, after asking |
-| FRIENDS | Call Binnibon, Gomez, or the hero you do not play; choose them again to send them home |
+| FRIENDS | Call Binnibon, Gomez, Eric or Franky, all but the one you play; choose them again to send them home |
 
 If a friend goes down, another one helps them once the fight is over, or you do:
 walk up and press `E`. If nobody does for 40 seconds they go to hospital, and can

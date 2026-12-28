@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use crate::crime::Crime;
-use crate::heroes::{Hero, Look, LEGS, SHOES, TORSO};
+use crate::heroes::{Hero, Look, LEGS, SHOES};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::Ped;
@@ -82,24 +82,20 @@ pub fn setup_grapple(mut commands: Commands, mut library: Library) {
     let metal = library.solid("s_sprite5096_0");
     commands.spawn((hidden(GrapplePart::Hook), Mesh3d(hook), MeshMaterial3d(metal)));
     let body = commands.spawn(hidden(GrapplePart::Body)).id();
-    let eric: &[_] = &[
-        ("bodygrappling0", TORSO),
-        ("bodygrappling1", TORSO),
-        ("bodygrappling2", TORSO),
-        ("bodygrappling3", TORSO),
-        ("legsgrappling", LEGS),
-    ];
-    let franky: &[_] =
-        &[("fk_grapple_body", TORSO), ("fk_grapple_legs", LEGS), ("fk_grapple_shoes", SHOES)];
-    for (hero, scale, parts) in [(Hero::Eric, 6.4, eric), (Hero::Franky, 1.0, franky)] {
+    let bodies = [0, 1, 2, 3].map(|part| format!("bodygrappling{part}"));
+    for hero in Hero::ALL {
         let look = commands.spawn((Look(hero), ChildOf(body))).id();
-        for (model, piece) in parts {
-            commands.spawn((
-                Mesh3d(library.part(model, [scale; 3], [0.0; 3])),
-                MeshMaterial3d(hero.first(&mut library, *piece)),
-                Transform::default(),
-                ChildOf(look),
-            ));
+        let mut shapes = hero.sitting(&mut library, "grapple", (&bodies, 6.4, [0.0; 3]));
+        let below: &[_] = match hero {
+            Hero::Franky => &[("fk_grapple_legs", 1.0, LEGS), ("fk_grapple_shoes", 1.0, SHOES)],
+            _ => &[("legsgrappling", 6.4, LEGS)],
+        };
+        for (model, scale, piece) in below {
+            shapes.push((library.part(model, [*scale; 3], [0.0; 3]), hero.first(&mut library, *piece)));
+        }
+        for (mesh, material) in shapes {
+            let shape = (Mesh3d(mesh), MeshMaterial3d(material));
+            commands.spawn((shape, Transform::default(), ChildOf(look)));
         }
     }
 }

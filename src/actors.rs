@@ -15,7 +15,7 @@ use crate::world::CollisionWorld;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// Whoever of the two is not played.
+    /// Eric or Franky, whichever is not played.
     Friend(Hero),
     GunDealer,
     Waitress,

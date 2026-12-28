@@ -58,6 +58,9 @@ const SPOT_ROUTE: [[f32; 2]; 21] = [
 ];
 const SPOT_SIZE: f32 = 128.0;
 const LOGO: [f32; 4] = [5.0, 8.0, 310.0, 81.0];
+/// The hidden button of the page of heroes: a dark corner, right of the way
+/// back, but too far from the cards to get there by accident.
+const SECRET: [f32; 4] = [586.0, 442.0, 28.0, 28.0];
 /// The middle of the round window, and the skyline that passes behind it at
 /// `background_hspeed = 0.4`.
 const WINDOW: Vec2 = Vec2::new(528.0, 64.0);
@@ -176,6 +179,8 @@ enum Ask {
 enum Deed {
     New,
     Play(Hero),
+    /// Between the heroes of Crimelife and those of Miami Traffic 3.
+    Miami,
     Go(City),
     Open(Page),
     Back,
@@ -221,6 +226,8 @@ enum What {
     File(Place),
     /// A picture of somebody, and one of a town.
     Hero(Hero),
+    /// Nothing is to be seen of it until it is chosen.
+    Secret,
     City(City),
     Choice(Choice),
     Slide(Slide),
@@ -304,6 +311,8 @@ pub struct MainMenu {
     slot: Option<usize>,
     /// Who has been chosen for the new game.
     hero: Hero,
+    /// The hidden button has been found: the two from Miami can be chosen.
+    miami: bool,
     /// Seconds since the page was opened.
     clock: f32,
     skyline: f32,
@@ -338,6 +347,7 @@ impl Default for MainMenu {
             shelf: Shelf::default(),
             slot: None,
             hero: Hero::default(),
+            miami: false,
             clock: 0.0,
             skyline: 0.0,
             pointer: None,
@@ -424,6 +434,11 @@ impl MainMenu {
         (self.ask, self.waiting, self.dragging) = (None, None, None);
     }
 
+    /// Whom one can choose from right now.
+    fn heroes(&self) -> [Hero; 2] {
+        if self.miami { Hero::MIAMI } else { Hero::CRIMELIFE }
+    }
+
     /// The page this one was opened from.
     fn back(&mut self) {
         let home = if self.in_game { Page::Pause } else { Page::Main };
@@ -431,7 +446,12 @@ impl MainMenu {
             Some(Page::Pause | Page::Save) => self.close(),
             Some(Page::City) => {
                 self.open(Page::Hero);
-                self.cursor = self.hero as usize;
+                self.cursor = self.heroes().iter().position(|hero| *hero == self.hero).unwrap_or(0);
+            }
+            // Back to the others first.
+            Some(Page::Hero) if self.miami => {
+                self.miami = false;
+                self.open(Page::Hero);
             }
             Some(page) => {
                 self.open(home);
@@ -487,10 +507,11 @@ impl MainMenu {
                 quit(348.0),
             ]),
             Page::Hero => {
-                for (number, hero) in Hero::ALL.into_iter().enumerate() {
+                for (number, hero) in self.heroes().into_iter().enumerate() {
                     items.push(item(card(number), What::Hero(hero)));
                 }
                 items.push(leave("RETURN"));
+                items.push(item(SECRET, What::Secret));
             }
             Page::City => {
                 for (number, city) in City::ALL.into_iter().enumerate() {
@@ -990,6 +1011,7 @@ fn work(
             Some(What::Tab(_, page)) => Some(Deed::Open(page)),
             Some(What::File(place)) => choose_file(menu, place, heard),
             Some(What::Hero(hero)) => Some(Deed::Play(hero)),
+            Some(What::Secret) => Some(Deed::Miami),
             Some(What::City(city)) => Some(Deed::Go(city)),
             Some(What::Choice(choice)) => {
                 turn(choice, 1, settings);
@@ -1062,7 +1084,14 @@ fn perform(
         Deed::New if menu.shelf.would_lose(None) => {
             perform(Deed::Ask(Ask::New), settings, menu, beginning, exit);
         }
-        Deed::New => menu.open(Page::Hero),
+        Deed::New => {
+            menu.miami = false;
+            menu.open(Page::Hero);
+        }
+        Deed::Miami => {
+            menu.miami ^= true;
+            menu.open(Page::Hero);
+        }
         Deed::Play(hero) => {
             menu.hero = hero;
             menu.open(Page::City);
@@ -1114,7 +1143,10 @@ fn perform(
                 exit.write(AppExit::Success);
             }
             Some(Ask::Leave) => menu.restart = true,
-            Some(Ask::New) => menu.open(Page::Hero),
+            Some(Ask::New) => {
+                menu.miami = false;
+                menu.open(Page::Hero);
+            }
             Some(Ask::Load(place)) => {
                 if let Found::Game(saved) = menu.shelf.at(place).clone() {
                     beginning.0 = Some(Begin::Load(saved));
@@ -1265,6 +1297,7 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
     }
     let mut shapes = vec![Shape::Picture { area: LOGO, name: "s_sprite011_0" }];
     let title = match page {
+        Page::Hero if menu.miami => "MIAMI TRAFFIC 3",
         Page::Hero => "CHOOSE YOUR CHARACTER",
         Page::City => "CHOOSE YOUR CITY",
         Page::Load => "SELECT A FILE TO LOAD YOUR PROGRESS",
@@ -1407,6 +1440,7 @@ fn blank(menu: &MainMenu) -> MainMenu {
     MainMenu {
         page: menu.page,
         hero: menu.hero,
+        miami: menu.miami,
         in_game: menu.in_game,
         scroll: menu.scroll,
         route: Route::new(&[[0.0; 2], [1.0; 2]]),
@@ -1469,10 +1503,23 @@ fn draw_item(
         }
         What::Hero(hero) => {
             let (name, size) = hero.portrait();
-            draw_card(shapes, area, chosen, hero.name(), "");
+            let (name_of, detail) = match hero {
+                Hero::Binnibon => ("Dominic Binnibon", "Miami Traffic 3"),
+                Hero::Gomez => ("Jango Gomez", "Miami Traffic 3"),
+                _ => (hero.name(), ""),
+            };
+            draw_card(shapes, area, chosen, name_of, detail);
             let size = size * (262.0 / size.y);
             let area = [left + (width - size.x) / 2.0, top + 10.0, size.x, size.y];
             shapes.push(Shape::Picture { area, name });
+        }
+        What::Secret => {
+            if chosen {
+                shapes.push(Shape::Block { area, fill: BLACK, line: PALE });
+                let name = if menu.miami { "friend_eric_photo" } else { "friend_gomez_photo" };
+                let inside = [left + 1.0, top + 1.0, width - 2.0, height - 2.0];
+                shapes.push(Shape::Picture { area: inside, name });
+            }
         }
         What::City(city) => {
             let (name, detail) = match city {
@@ -2041,6 +2088,73 @@ mod tests {
         let begun = Begin::New(Hero::Franky, City::Torina);
         assert_eq!(press(&mut menu, Deed::Go(City::Torina)), (None, Some(begun)));
         assert!(menu.in_game);
+    }
+
+    #[test]
+    fn a_hidden_button_brings_the_two_from_miami() {
+        let (mut settings, mut menu, mut beginning) =
+            (Settings::default(), at(Page::Main), Beginning::default());
+        let mut world = World::new();
+        world.init_resource::<Messages<AppExit>>();
+        let mut state = bevy::ecs::system::SystemState::<MessageWriter<AppExit>>::new(&mut world);
+        let mut exit = state.get_mut(&mut world).unwrap();
+        let mut press = |menu: &mut MainMenu, deed| {
+            perform(deed, &mut settings, menu, &mut beginning, &mut exit);
+            (menu.page, beginning.0.clone())
+        };
+        let offered = |menu: &MainMenu| -> Vec<Hero> {
+            let hero = |item: Item| match item.what {
+                What::Hero(hero) => Some(hero),
+                _ => None,
+            };
+            menu.items().into_iter().filter_map(hero).collect()
+        };
+        press(&mut menu, Deed::New);
+        assert_eq!(offered(&menu), Hero::CRIMELIFE);
+
+        // Nothing is drawn of it until it is chosen.
+        let items = menu.items();
+        let secret = items.iter().position(|item| item.what == What::Secret).unwrap();
+        let drawn = |menu: &MainMenu, chosen| {
+            let mut shapes = Vec::new();
+            draw_item(&mut shapes, menu, &Settings::default(), Page::Hero, &items[secret], chosen);
+            shapes.len()
+        };
+        assert_eq!(drawn(&menu, false), 0);
+        assert!(drawn(&menu, true) > 0);
+
+        // Keys and controllers get there from the way back, and not from the
+        // cards or around the ends of the page.
+        for card in 0..2 {
+            menu.cursor = card;
+            for way in [IVec2::X, IVec2::NEG_X, IVec2::Y, IVec2::NEG_Y] {
+                assert_ne!(menu.neighbour(&items, way), secret, "{card} {way}");
+            }
+        }
+        menu.cursor = 2;
+        assert_eq!(items[2].what, What::Button("RETURN".into(), Deed::Back));
+        assert_eq!(menu.neighbour(&items, IVec2::X), secret);
+        menu.cursor = secret;
+        assert_eq!(menu.neighbour(&items, IVec2::NEG_X), 2);
+
+        press(&mut menu, Deed::Miami);
+        assert_eq!(offered(&menu), Hero::MIAMI);
+        press(&mut menu, Deed::Play(Hero::Gomez));
+        // From the page of towns one comes back to them, and then to the others.
+        assert_eq!(press(&mut menu, Deed::Back).0, Some(Page::Hero));
+        assert_eq!((offered(&menu), menu.cursor), (Hero::MIAMI.to_vec(), 1));
+        assert_eq!(press(&mut menu, Deed::Back).0, Some(Page::Hero));
+        assert_eq!(offered(&menu), Hero::CRIMELIFE);
+        assert_eq!(press(&mut menu, Deed::Back).0, Some(Page::Main));
+
+        press(&mut menu, Deed::New);
+        press(&mut menu, Deed::Miami);
+        press(&mut menu, Deed::Play(Hero::Binnibon));
+        let begun = Begin::New(Hero::Binnibon, City::Seaside);
+        assert_eq!(press(&mut menu, Deed::Go(City::Seaside)), (None, Some(begun)));
+        // The next new game begins with the others again.
+        press(&mut menu, Deed::New);
+        assert_eq!(offered(&menu), Hero::CRIMELIFE);
     }
 
     #[test]

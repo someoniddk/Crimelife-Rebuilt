@@ -74,7 +74,7 @@ impl Scene<'_, '_> {
         spawn_actor(&mut self.commands, &mut self.library, role, at, direction)
     }
 
-    /// The one of the two who is not played.
+    /// The one the missions are for.
     pub fn cast_friend(&mut self, at: Vec2, direction: f32) -> Entity {
         self.cast(Role::Friend(self.progress.hero.friend()), at, direction)
     }

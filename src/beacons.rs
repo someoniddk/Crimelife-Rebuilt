@@ -46,9 +46,10 @@ pub enum Letter {
 impl Letter {
     fn texture(self) -> &'static str {
         match self {
-            Self::Friend(Hero::Franky) => "b_background1981",
             // Crimelife 3 has no E; this one is made of its F.
             Self::Friend(Hero::Eric) => "letter_e",
+            // Nobody else has missions.
+            Self::Friend(_) => "b_background1981",
             Self::Bruno => "b_background1987",
         }
     }

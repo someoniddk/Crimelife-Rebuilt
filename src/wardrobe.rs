@@ -174,15 +174,22 @@ fn label(hero: Hero, clothes: [usize; 3], piece: usize) -> (&'static str, String
     let part = |left: f32, top: f32, right: f32, bottom: f32| Rect::new(left, top, right, bottom);
     let cloth = |part: Rect| Some((hero.texture(piece, worn), part));
     match (hero, piece) {
-        (Hero::Eric, TORSO) => ("TORSO", count, cloth(part(129.0, 3.0, 191.0, 88.0))),
-        (Hero::Eric, LEGS) => ("LEGS", count, cloth(part(0.0, 6.0, 64.0, 94.0))),
-        (Hero::Eric, _) => {
-            let hat = worn.checked_sub(1).map(|hat| (format!("s_tex_hats_{hat}"), part(0.0, 0.0, 64.0, 64.0)));
-            ("HEADGEAR", HEADGEAR[worn].to_string(), hat)
-        }
         (Hero::Franky, TORSO) => ("TORSO", count, cloth(part(137.0, 2.0, 205.0, 94.0))),
         (Hero::Franky, LEGS) => ("LEGS", count, cloth(part(84.0, 2.0, 158.0, 78.0))),
         (Hero::Franky, SHOES..) => ("SHOES", count, cloth(part(0.0, 16.0, 48.0, 48.0))),
+        (_, TORSO | LEGS) => {
+            let (name, [left, top, right, bottom]) = match piece {
+                TORSO => ("TORSO", [129.0, 3.0, 191.0, 88.0]),
+                _ => ("LEGS", [0.0, 6.0, 64.0, 94.0]),
+            };
+            // The new ones are twice as large.
+            let large = if hero.texture(piece, worn).starts_with("s_tex_") { 1.0 } else { 2.0 };
+            (name, count, cloth(part(left * large, top * large, right * large, bottom * large)))
+        }
+        _ => {
+            let hat = worn.checked_sub(1).map(|hat| (format!("s_tex_hats_{hat}"), part(0.0, 0.0, 64.0, 64.0)));
+            ("HEADGEAR", HEADGEAR[worn].to_string(), hat)
+        }
     }
 }
 
@@ -614,7 +621,8 @@ mod tests {
                     clothes[piece] = worn;
                     let (_, _, picture) = label(hero, clothes, piece);
                     let Some((name, part)) = picture else {
-                        assert_eq!((hero, piece, worn), (Hero::Eric, 2, 0), "only a bare head has none");
+                        assert!(hero != Hero::Franky);
+                        assert_eq!((piece, worn), (2, 0), "only a bare head has none");
                         continue;
                     };
                     let file = textures.join(format!("{name}.png"));

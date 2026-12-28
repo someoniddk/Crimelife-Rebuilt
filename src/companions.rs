@@ -30,7 +30,7 @@ use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, solid_at, CameraRig, PlayerState, BODIES};
 use crate::progress::{Began, Progress};
 use crate::rig::{
-    figure_at, spawn_figure, BodyPart, Outfit, Pose, LEAN, LEFT_SHIN, LEFT_THIGH, PLAYER_RUN,
+    figure_at, spawn_figure, BodyPart, Pose, LEAN, LEFT_SHIN, LEFT_THIGH, PLAYER_RUN,
     PLAYER_WALK, RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::steps::{Presses, Stepped};
@@ -252,18 +252,33 @@ impl Says {
 impl Friend {
     pub const ALL: [Self; 4] = [Self::Binnibon, Self::Gomez, Self::Eric, Self::Franky];
 
-    /// Who is in the phone of whoever is played.
-    pub fn contacts(hero: Hero) -> [Self; 3] {
-        let other = if hero == Hero::Eric { Self::Franky } else { Self::Eric };
-        [Self::Binnibon, Self::Gomez, other]
+    /// Who is in the phone of whoever is played. The two from Miami find
+    /// themselves at the end of it, locked: nobody can call themselves.
+    pub fn contacts(hero: Hero) -> Vec<Self> {
+        let me = Self::of(hero);
+        let mut contacts: Vec<_> = Self::ALL.into_iter().filter(|friend| *friend != me).collect();
+        if hero.cheetah().is_some() {
+            contacts.push(me);
+        }
+        contacts
     }
 
-    /// Which of the two heroes this is, if any. The others are cheetahs.
-    pub fn hero(self) -> Option<Hero> {
+    /// Whom one plays as this friend.
+    pub fn hero(self) -> Hero {
         match self {
-            Self::Binnibon | Self::Gomez => None,
-            Self::Eric => Some(Hero::Eric),
-            Self::Franky => Some(Hero::Franky),
+            Self::Binnibon => Hero::Binnibon,
+            Self::Gomez => Hero::Gomez,
+            Self::Eric => Hero::Eric,
+            Self::Franky => Hero::Franky,
+        }
+    }
+
+    fn of(hero: Hero) -> Self {
+        match hero {
+            Hero::Binnibon => Self::Binnibon,
+            Hero::Gomez => Self::Gomez,
+            Hero::Eric => Self::Eric,
+            Hero::Franky => Self::Franky,
         }
     }
 
@@ -286,11 +301,7 @@ impl Friend {
     }
 
     pub fn photo(self) -> String {
-        self.picture("photo")
-    }
-
-    fn picture(self, of: &str) -> String {
-        format!("friend_{}_{of}", self.short().to_lowercase())
+        format!("friend_{}_photo", self.short().to_lowercase())
     }
 
     /// What they bring along themselves.
@@ -303,23 +314,27 @@ impl Friend {
         }
     }
 
+    /// The name of the player.
     fn calls(self, hero: Hero) -> Says {
-        match (self, hero) {
-            (Self::Binnibon, Hero::Eric) => Says::BinnibonEric,
-            (Self::Binnibon, Hero::Franky) => Says::BinnibonFranky,
-            (Self::Gomez, Hero::Eric) => Says::GomezEric,
-            (Self::Gomez, Hero::Franky) => Says::GomezFranky,
-            (Self::Eric, _) => Says::EricFranky,
-            (Self::Franky, _) => Says::FrankyEric,
-        }
+        // Binnibon only ever says it when he asks him something.
+        self.calls_friend(Self::of(hero)).unwrap_or(match self {
+            Self::Binnibon => Says::BinnibonAsksGomez,
+            _ => self.comes(),
+        })
     }
 
     /// The name of another friend, if they have recorded it.
     fn calls_friend(self, other: Self) -> Option<Says> {
         match (self, other) {
+            (Self::Binnibon, Self::Eric) => Some(Says::BinnibonEric),
+            (Self::Binnibon, Self::Franky) => Some(Says::BinnibonFranky),
+            (Self::Gomez, Self::Eric) => Some(Says::GomezEric),
+            (Self::Gomez, Self::Franky) => Some(Says::GomezFranky),
             (Self::Gomez, Self::Binnibon) => Some(Says::GomezBinnibon),
+            (Self::Eric, Self::Franky) => Some(Says::EricFranky),
             (Self::Eric, Self::Binnibon) => Some(Says::EricBinnibon),
             (Self::Eric, Self::Gomez) => Some(Says::EricGomez),
+            (Self::Franky, Self::Eric) => Some(Says::FrankyEric),
             (Self::Franky, Self::Binnibon) => Some(Says::FrankyBinnibon),
             (Self::Franky, Self::Gomez) => Some(Says::FrankyGomez),
             _ => None,
@@ -340,9 +355,9 @@ impl Friend {
         match (self, hero) {
             (Self::Binnibon, Hero::Eric) => vec![Says::BinnibonAnswers],
             (Self::Gomez, Hero::Eric) => vec![Says::GomezAnswers],
-            (Self::Eric, _) => vec![Says::EricFranky, Says::EricBeenAWhile],
+            (Self::Eric, _) => vec![self.calls(hero), Says::EricBeenAWhile],
             (Self::Franky, _) => vec![Says::FrankyIsFranky, Says::FrankyOldFriend],
-            (friend, Hero::Franky) => vec![friend.calls(hero), friend.comes()],
+            (friend, _) => vec![friend.calls(hero), friend.comes()],
         }
     }
 
@@ -350,8 +365,11 @@ impl Friend {
     fn fights(self, hero: Hero, law: bool) -> Says {
         match (self, law) {
             (Self::Binnibon, false) => Says::BinnibonWestGang,
-            (Self::Binnibon, true) if hero == Hero::Eric => Says::BinnibonForEric,
-            (Self::Binnibon, true) => Says::BinnibonForFranky,
+            (Self::Binnibon, true) => match hero {
+                Hero::Eric => Says::BinnibonForEric,
+                Hero::Franky => Says::BinnibonForFranky,
+                _ => Says::BinnibonDontHurtHim,
+            },
             (Self::Gomez, true) => Says::GomezFight,
             (Self::Gomez, false) => self.calls(hero),
             (Self::Eric, true) => Says::EricNoFear,
@@ -361,16 +379,15 @@ impl Friend {
         }
     }
 
-    fn cries(self, again: bool) -> Says {
+    fn cries(self, hero: Hero, again: bool) -> Says {
         match (self, again) {
             (Self::Binnibon, false) => Says::BinnibonHelp,
             (Self::Binnibon, true) => Says::BinnibonRevive,
             (Self::Gomez, false) => Says::GomezHelp,
             (Self::Gomez, true) => Says::GomezRevive,
             (Self::Eric, false) => Says::EricOof,
-            (Self::Eric, true) => Says::EricFranky,
             (Self::Franky, false) => Says::FrankyCurses,
-            (Self::Franky, true) => Says::FrankyEric,
+            (Self::Eric | Self::Franky, true) => self.calls(hero),
         }
     }
 
@@ -624,13 +641,17 @@ impl Companions {
 
     /// They pick up the phone, and are on their way.
     pub fn invite(&mut self, friend: Friend, hero: Hero) {
+        if friend.hero() == hero {
+            return;
+        }
         self.talk.clear();
         self.speaking = 0;
-        self.talk.extend(friend.answers(hero).into_iter().map(|line| (line, None)));
+        let answers = friend.answers(hero);
         self.dismissed[friend as usize] = false;
         self.chat = SMALL_TALK.start;
-        // Franky has heard it on the phone already.
-        self.greets[friend as usize] = hero == Hero::Eric || friend.hero().is_some();
+        // Unless the player has heard it on the phone already.
+        self.greets[friend as usize] = !answers.contains(&friend.comes());
+        self.talk.extend(answers.into_iter().map(|line| (line, None)));
         self.status[friend as usize] = Status::Comes(COMES as i32);
     }
 
@@ -804,27 +825,9 @@ pub(crate) struct CatHead(Entity);
 #[derive(Component)]
 pub(crate) struct Tail(Entity);
 
-fn outfit(library: &mut Library, friend: Friend) -> Outfit {
-    if let Some(hero) = friend.hero() {
-        return hero.outfit(library);
-    }
-    let body = library.solid(&friend.picture("body"));
-    let legs = library.solid(&friend.picture("legs"));
-    // Eric's, down to the last limb.
-    let mut outfit = Hero::Eric.outfit(library);
-    outfit.torso = vec![(library.part("friend_body", [SCALE; 3], [0.1, 0.0, 0.0]), body.clone())];
-    for shape in outfit.arms.iter_mut().chain(&mut outfit.forearms).flatten() {
-        shape.1 = body.clone();
-    }
-    let lower = outfit.thighs.iter_mut().chain(&mut outfit.shins).flatten();
-    for shape in lower.chain(&mut outfit.pelvis) {
-        shape.1 = legs.clone();
-    }
-    outfit
-}
-
 fn spawn(commands: &mut Commands, library: &mut Library, friend: Friend, at: Vec2, direction: f32) -> Entity {
-    let clothes = outfit(library, friend);
+    let hero = friend.hero();
+    let clothes = hero.outfit(library);
     let place = figure_at(at, 0.0, direction);
     let root = commands
         .spawn((
@@ -842,28 +845,20 @@ fn spawn(commands: &mut Commands, library: &mut Library, friend: Friend, at: Vec
         .entity(root)
         .entry::<Companion>()
         .and_modify(move |mut one| (one.body, one.hand) = (body, hand));
-    if let Some(hero) = friend.hero() {
-        hero.put_on_shoes(commands, library, &sockets);
-        return root;
-    }
+    hero.put_on_shoes(commands, library, &sockets);
+    let Some((tail, fur)) = hero.tail(library) else { return root };
     let still = Transform::default();
     let head = commands
         .spawn((CatHead(root), Stepped::new(still), still, Visibility::default(), ChildOf(sockets.body)))
         .id();
-    let face = library.solid(&friend.picture("face"));
-    for (model, material) in [("friend_head", face), ("friend_ears", library.solid("friend_ears"))] {
-        commands.spawn((
-            Mesh3d(library.part(model, [SCALE; 3], [0.0; 3])),
-            MeshMaterial3d(material),
-            Transform::default(),
-            ChildOf(head),
-        ));
+    for (mesh, material) in hero.head(library) {
+        commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default(), ChildOf(head)));
     }
     let at = tail_at(0.0, 0.0);
     commands.spawn((
         Tail(root),
-        Mesh3d(library.part("friend_tail", [SCALE; 3], [0.3, 0.0, 0.16])),
-        MeshMaterial3d(library.solid(&friend.picture("fur"))),
+        Mesh3d(tail),
+        MeshMaterial3d(fur),
         Stepped::new(at),
         at,
         ChildOf(sockets.body),
@@ -873,25 +868,9 @@ fn spawn(commands: &mut Commands, library: &mut Library, friend: Friend, at: Vec
 
 /// The upper body that aims with this gun, and its texture.
 fn aiming_shapes(library: &mut Library, friend: Friend, gun: WeaponKind) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
-    let place = ([SCALE; 3], [0.1, 0.0, 0.0]);
-    let mut shapes = vec![(library.part(gun.aimed_model(), place.0, place.1), library.solid(gun.texture()))];
-    match friend.hero() {
-        None => {
-            let body = if gun.two_handed() { "friend_aim_long" } else { "friend_aim_pistol" };
-            let skin = library.solid(&friend.picture("body"));
-            shapes.push((library.part(body, place.0, place.1), skin));
-        }
-        Some(Hero::Franky) => {
-            let clothes = Hero::Franky.first(library, crate::heroes::TORSO);
-            shapes.push((library.part(gun.franky_s_body(), [1.0; 3], [0.0; 3]), clothes));
-        }
-        Some(Hero::Eric) => {
-            let clothes = Hero::Eric.first(library, crate::heroes::TORSO);
-            for model in gun.aiming_body() {
-                shapes.push((library.part(model, place.0, place.1), clothes.clone()));
-            }
-        }
-    }
+    let held = library.part(gun.aimed_model(), [SCALE; 3], [0.1, 0.0, 0.0]);
+    let mut shapes = vec![(held, library.solid(gun.texture()))];
+    shapes.extend(friend.hero().aiming(library, gun));
     shapes
 }
 
@@ -930,7 +909,7 @@ fn arm(
 }
 
 /// The tail swings to the sides, and rises behind who runs.
-fn tail_at(swing: f32, lift: f32) -> Transform {
+pub fn tail_at(swing: f32, lift: f32) -> Transform {
     Transform::from_translation(gm_to_bevy((TAIL * SCALE).to_array())).with_rotation(
         Quat::from_rotation_y(swing.to_radians()) * Quat::from_rotation_z(-lift.to_radians()),
     )
@@ -1299,11 +1278,11 @@ pub fn accompany(
     // On foot, or in something that stands still.
     let calm = on_foot && !player.down() || car.is_some_and(|car| car.motion.speed() < 1.0 && !car.airborne());
 
-    // The other hero has a part in the mission right now.
-    let on_stage = actors.iter().any(|(_, actor)| matches!(actor.role, Role::Friend(_)));
+    // One of them may have a part in the mission right now.
+    let on_stage = |friend: Friend| actors.iter().any(|(_, actor)| actor.role == Role::Friend(friend.hero()));
     for friend in Friend::ALL {
         let Status::Comes(steps) = companions.status(friend) else { continue };
-        if on_stage && friend.hero().is_some() {
+        if on_stage(friend) {
             continue;
         }
         let steps = steps - 1;
@@ -1350,7 +1329,7 @@ pub fn accompany(
     for (entity, mut one, mut stepped, mut pose, mut visibility) in &mut friends {
         let one = &mut *one;
         let friend = one.friend;
-        if on_stage && friend.hero().is_some() {
+        if on_stage(friend) {
             commands.entity(entity).despawn();
             companions.status[friend as usize] = Status::Comes(COMES_BACK as i32);
             continue;
@@ -1417,7 +1396,7 @@ pub fn accompany(
                 if steps == 0 {
                     fell = Some(friend);
                     companions.talk.clear();
-                    companions.say(friend.cries(false), friend);
+                    companions.say(friend.cries(hero, false), friend);
                     if let Some((kind, _)) = progress.arms[friend as usize].given.take() {
                         // It lies there for whoever wants it.
                         one.lost_gun = true;
@@ -1425,7 +1404,7 @@ pub fn accompany(
                         spawn_pickup(&mut commands, &mut library, kind, to);
                     }
                 } else if steps % 240 == 120 && there {
-                    companions.say(friend.cries(true), friend);
+                    companions.say(friend.cries(hero, true), friend);
                 }
                 fall_dead(&mut pose, steps);
                 if steps > WAITS || distance > LOST {
@@ -1879,16 +1858,13 @@ pub fn dress_friends(
 /// So that nothing has to be loaded when somebody turns up.
 pub fn setup_companions(mut library: Library) {
     for friend in Friend::ALL {
-        outfit(&mut library, friend);
+        let hero = friend.hero();
+        hero.outfit(&mut library);
+        hero.head(&mut library);
+        hero.tail(&mut library);
         for gun in WeaponKind::ALL.into_iter().filter(|gun| gun.for_friends()) {
             aiming_shapes(&mut library, friend, gun);
         }
-        for picture in ["face", "fur"].into_iter().filter(|_| friend.hero().is_none()) {
-            library.solid(&friend.picture(picture));
-        }
-    }
-    for model in ["friend_head", "friend_ears"] {
-        library.part(model, [SCALE; 3], [0.0; 3]);
     }
 }
 
@@ -1909,9 +1885,9 @@ mod tests {
         }
         assert!(root.join("textures/friend_ears.png").exists());
         for friend in Friend::ALL {
-            let own: &[_] = if friend.hero().is_some() { &[] } else { &["face", "fur", "body", "legs"] };
-            for of in own.iter().chain(&["photo"]) {
-                let name = friend.picture(of);
+            let own = friend.hero().cheetah().into_iter();
+            let own = own.flat_map(|me| ["face", "fur", "body", "legs"].map(|of| format!("{me}_{of}")));
+            for name in own.chain([friend.photo()]) {
                 assert!(root.join(format!("textures/{name}.png")).exists(), "{name}");
             }
         }
@@ -1922,8 +1898,9 @@ mod tests {
     fn everybody_speaks_with_their_own_voice_and_every_word_is_used() {
         let mut used = Vec::new();
         for friend in Friend::ALL {
-            let mut lines = vec![friend.comes(), friend.cries(false), friend.cries(true)];
-            for hero in [Hero::Eric, Hero::Franky] {
+            let mut lines = vec![friend.comes()];
+            for hero in Hero::ALL.into_iter().filter(|hero| *hero != friend.hero()) {
+                lines.extend([friend.cries(hero, false), friend.cries(hero, true)]);
                 lines.extend(friend.answers(hero));
                 lines.extend([friend.calls(hero), friend.fights(hero, true), friend.fights(hero, false)]);
             }
@@ -1941,7 +1918,7 @@ mod tests {
         };
         let all = Friend::ALL;
         for friend in all {
-            for hero in [Hero::Eric, Hero::Franky] {
+            for hero in Hero::ALL.into_iter().filter(|hero| *hero != friend.hero()) {
                 check(friend, friend.thanks(hero));
                 check(friend, friend.is_up(hero));
                 check(friend, friend.is_shocked(hero));
@@ -1969,19 +1946,28 @@ mod tests {
         for number in 0..Says::FILES.len() {
             assert!(used.iter().any(|line| *line as usize == number), "{}", Says::FILES[number]);
         }
-        // Nobody calls Franky Eric.
-        for friend in Friend::contacts(Hero::Franky) {
-            let to_franky = friend.answers(Hero::Franky).into_iter().chain([
-                friend.calls(Hero::Franky),
-                friend.thanks(Hero::Franky),
-                friend.is_up(Hero::Franky),
-                friend.is_shocked(Hero::Franky),
-                friend.fights(Hero::Franky, true),
-                friend.fights(Hero::Franky, false),
-            ]);
-            for line in to_franky {
-                assert!(!Says::FILES[line as usize].ends_with("_eric"), "{line:?}");
-                assert!(!matches!(line, Says::BinnibonAnswers | Says::GomezAnswers));
+        // Nobody calls Franky Eric, or anybody else by a wrong name.
+        for hero in Hero::ALL {
+            for friend in Friend::contacts(hero).into_iter().filter(|friend| friend.hero() != hero) {
+                let to_them = friend.answers(hero).into_iter().chain([
+                    friend.calls(hero),
+                    friend.thanks(hero),
+                    friend.is_up(hero),
+                    friend.is_shocked(hero),
+                    friend.cries(hero, true),
+                    friend.fights(hero, true),
+                    friend.fights(hero, false),
+                ]);
+                for line in to_them {
+                    let file = Says::FILES[line as usize];
+                    for other in Hero::ALL.into_iter().filter(|other| ![hero, friend.hero()].contains(other)) {
+                        let name = other.name().to_lowercase();
+                        assert!(!file.ends_with(&format!("_{name}")), "{friend:?} to {hero:?}: {file}");
+                    }
+                    let for_eric = matches!(line, Says::BinnibonAnswers | Says::GomezAnswers);
+                    assert!(!for_eric || hero == Hero::Eric, "{file}");
+                }
+                assert!(Says::FILES[friend.calls(hero) as usize].ends_with(&hero.name().to_lowercase()));
             }
         }
     }
@@ -2200,6 +2186,19 @@ mod tests {
         assert!(!Friend::contacts(Hero::Eric).contains(&Friend::Eric));
         assert!(Friend::contacts(Hero::Eric).contains(&Friend::Franky));
         assert!(!Friend::contacts(Hero::Franky).contains(&Friend::Franky));
+    }
+
+    #[test]
+    fn those_from_miami_can_call_everybody_but_themselves() {
+        use Friend::{Binnibon, Eric, Franky, Gomez};
+        assert_eq!(Friend::contacts(Hero::Binnibon), [Gomez, Eric, Franky, Binnibon]);
+        assert_eq!(Friend::contacts(Hero::Gomez), [Binnibon, Eric, Franky, Gomez]);
+        let mut companions = Companions::default();
+        for friend in Friend::contacts(Hero::Gomez) {
+            companions.invite(friend, Hero::Gomez);
+            let comes = companions.status(friend) == Status::Comes(COMES as i32);
+            assert_eq!(comes, friend != Gomez, "{friend:?}");
+        }
     }
 
     /// In every room there is a place beside the player for all of them.

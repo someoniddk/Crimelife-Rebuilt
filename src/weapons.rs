@@ -696,13 +696,13 @@ pub(crate) struct Stance(WeaponKind);
 pub(crate) fn setup_weapons(mut commands: Commands, mut library: Library, body: Res<PlayerBody>) {
     commands.insert_resource(WeaponState::default());
     let forearm = [SCALE, SCALE, 5.6];
-    let grips = [
-        library.part("rlowarmgun", forearm, [-0.04, 0.81, 0.06]),
-        // Franky makes a fist anyway.
-        library.part("fk_forearm_r", [1.0; 3], [0.0; 3]),
-    ];
-    for ((hero, sockets), grip) in Hero::ALL.into_iter().zip(&body.sockets).zip(grips) {
+    for (hero, sockets) in Hero::ALL.into_iter().zip(&body.sockets) {
         let Some(hand) = sockets.hand else { continue };
+        let grip = match hero {
+            // He makes a fist anyway.
+            Hero::Franky => library.part("fk_forearm_r", [1.0; 3], [0.0; 3]),
+            _ => library.part("rlowarmgun", forearm, [-0.04, 0.81, 0.06]),
+        };
         commands.spawn((
             HandGun(None),
             Mesh3d(grip),
@@ -732,20 +732,11 @@ pub(crate) fn setup_weapons(mut commands: Commands, mut library: Library, body: 
             ))
             .insert(Visibility::Hidden)
             .id();
-        let clothes = hero.first(&mut library, TORSO);
         let mut shapes = vec![(
             library.part(kind.aimed_model(), [SCALE; 3], [0.1, 0.0, 0.0]),
             library.solid(kind.texture()),
         )];
-        if hero == Hero::Franky {
-            let body = library.part(kind.franky_s_body(), [1.0; 3], [0.0; 3]);
-            shapes.push((body, clothes));
-        } else {
-            for model in kind.aiming_body() {
-                let part = library.part(model, [SCALE; 3], [0.1, 0.0, 0.0]);
-                shapes.push((part, clothes.clone()));
-            }
-        }
+        shapes.extend(hero.aiming(&mut library, kind));
         for (mesh, material) in shapes {
             commands.spawn((
                 Mesh3d(mesh),
@@ -1231,7 +1222,7 @@ pub(crate) fn hold_weapon(
     mut parts: Query<(&BodyPart, &mut Visibility), (Without<HandGun>, Without<Stance>)>,
     mut guns: Query<(&HandGun, &mut Visibility), Without<Stance>>,
     mut stances: Query<(&Stance, &mut Visibility, &mut Stepped), Without<HandGun>>,
-    mut head: Query<&mut Stepped, (With<Head>, Without<Stance>)>,
+    mut heads: Query<&mut Stepped, (With<Head>, Without<Stance>)>,
 ) {
     let mut head_at = Transform::default();
     let show = |visible| {
@@ -1278,7 +1269,7 @@ pub(crate) fn hold_weapon(
         }
     }
     // Hats and glasses stay on the head that is shown.
-    if let Ok(mut head) = head.single_mut() {
+    for mut head in &mut heads {
         head.set(head_at);
     }
 }

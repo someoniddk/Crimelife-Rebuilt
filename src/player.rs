@@ -17,7 +17,8 @@ use crate::fists::Fists;
 use crate::effects::Effect;
 use crate::flight::roof;
 use crate::grapple::Grapple;
-use crate::heroes::{Hero, Look};
+use crate::companions::tail_at;
+use crate::heroes::{Hero, Look, PlayerTail};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{fall_dead, Ped};
@@ -550,8 +551,9 @@ pub struct Headgear(pub usize);
 /// Models and texture numbers of the hats and glasses, in wardrobe order.
 pub const HATS: [&str; 4] = ["hat1", "hat2", "glasses1", "spikes"];
 
-/// Carries what the player wears on the head. The head of an aiming body is
-/// part of that body, so this has to move along with it.
+/// Carries what the player wears on the head, and the head of a cheetah. That
+/// of Eric is part of his body, also of an aiming one, so this has to move
+/// along with it.
 #[derive(Component)]
 pub struct Head;
 
@@ -567,7 +569,7 @@ pub struct PlayerShadow;
 pub struct PlayerBody {
     pub root: Entity,
     /// Of each of `Hero::ALL`.
-    pub sockets: [Sockets; 2],
+    pub sockets: [Sockets; Hero::ALL.len()],
 }
 
 #[derive(Resource)]
@@ -656,19 +658,34 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         }
         sockets
     });
-    // Only Eric has anything for it.
-    let head = commands
-        .spawn((Head, Stepped::new(Transform::default()), ChildOf(sockets[Hero::Eric as usize].body)))
-        .id();
-    for (number, model) in HATS.into_iter().enumerate() {
-        commands.spawn((
-            Headgear(number + 1),
-            Mesh3d(library.part(model, [6.4; 3], [0.1, 0.0, -0.01])),
-            MeshMaterial3d(library.solid(&format!("s_tex_hats_{number}"))),
-            Transform::default(),
-            Visibility::Hidden,
-            ChildOf(head),
-        ));
+    for (hero, sockets) in Hero::ALL.into_iter().zip(&sockets) {
+        if hero == Hero::Franky {
+            // His hair leaves no room for anything.
+            continue;
+        }
+        let head = commands
+            .spawn((Head, Stepped::new(Transform::default()), ChildOf(sockets.body)))
+            .id();
+        for (mesh, material) in hero.head(&mut library) {
+            let shape = (Mesh3d(mesh), MeshMaterial3d(material));
+            commands.spawn((shape, Transform::default(), ChildOf(head)));
+        }
+        if let Some((mesh, fur)) = hero.tail(&mut library) {
+            let at = tail_at(0.0, 0.0);
+            let shape = (Mesh3d(mesh), MeshMaterial3d(fur));
+            commands.spawn((PlayerTail, shape, Stepped::new(at), at, ChildOf(sockets.body)));
+        }
+        for (number, model) in HATS.into_iter().enumerate() {
+            let [ahead, side, up] = hero.hat_offset(number + 1);
+            commands.spawn((
+                Headgear(number + 1),
+                Mesh3d(library.part(model, [6.4; 3], [0.1 + ahead, side, up - 0.01])),
+                MeshMaterial3d(library.solid(&format!("s_tex_hats_{number}"))),
+                Transform::default(),
+                Visibility::Hidden,
+                ChildOf(head),
+            ));
+        }
     }
     commands.spawn((
         PlayerShadow,

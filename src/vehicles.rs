@@ -12,7 +12,7 @@ use crate::crime::Crime;
 use crate::effects::Effect;
 use crate::cities::City;
 use crate::flight::{self, Flight, FlightKeys};
-use crate::heroes::{Hero, Look, LEGS, SHOES, TORSO};
+use crate::heroes::{Hero, Look, LEGS, SHOES};
 use crate::island;
 use crate::library::Library;
 use crate::modelfmt::{gm_to_bevy, ModelCache};
@@ -172,8 +172,8 @@ struct Ride {
     /// How far the whole rider sits from where the poses were made: forwards,
     /// to the left and up.
     seat: [f32; 3],
-    /// Which of Franky's poses of `make_franky.py` fits the bike.
-    franky: &'static str,
+    /// Which of the poses of `make_franky.py` and `make_playable.py` fits.
+    pose: &'static str,
 }
 
 #[derive(Clone, Copy)]
@@ -401,7 +401,7 @@ const CROSS_RIDE: Ride = Ride {
     head: ([-0.475, 1.581], 0.2),
     lean: 4.0,
     seat: [0.0; 3],
-    franky: "crossbike",
+    pose: "crossbike",
 };
 pub const CROSSBIKE: VehicleSpec = VehicleSpec {
     wheels: Some(Wheels {
@@ -432,7 +432,7 @@ pub const STREET_BIKE: VehicleSpec = VehicleSpec {
         head: ([-0.173, 0.826], -24.7),
         lean: 4.0,
         seat: [0.0; 3],
-        franky: "sbbike",
+        pose: "sbbike",
     }),
     ..car("Street bike", "sbbike", "sbbike", 3, 6.5, 11.0, None)
 };
@@ -453,7 +453,7 @@ pub const VESPA: VehicleSpec = VehicleSpec {
         head: ([-0.872, 1.001], -9.8),
         lean: 2.0,
         seat: [0.0; 3],
-        franky: "vespa",
+        pose: "vespa",
     }),
     ..car("Vespa", "vespa", "vespa", 5, 6.5, 12.0, None)
 };
@@ -479,7 +479,7 @@ pub const JETSKI: VehicleSpec = VehicleSpec {
         head: ([-2.068, 2.72], -15.0),
         lean: 1.0,
         seat: [0.0; 3],
-        franky: "jetski",
+        pose: "jetski",
     }),
     floats: true,
     // Drawn at the height of the ground; the hull reaches below the sea.
@@ -1132,8 +1132,8 @@ pub(crate) fn dress_riders(
     for (item, mut visibility) in &mut gear {
         let vehicle = vehicles.get(item.vehicle).ok();
         let player = vehicle.is_some_and(Vehicle::driven_by_player);
-        let eric = player && progress.hero == Hero::Eric;
-        let worn = if eric { progress.clothes[2] } else { 0 };
+        let hats = player && progress.hero != Hero::Franky;
+        let worn = if hats { progress.clothes[2] } else { 0 };
         // `object5581jetski` draws a hat, but never a helmet.
         let bare = vehicle.is_some_and(|vehicle| vehicle.spec.floats) && item.gear == 0;
         visibility.set_if_neq(if item.gear == worn && !bare {
@@ -1349,10 +1349,6 @@ pub fn spawn_vehicle(
         ));
     }
     if let Some(ride) = &spec.ride {
-        let [eric_body, eric_legs] =
-            [TORSO, LEGS].map(|piece| Hero::Eric.first(library, piece));
-        let [franky_body, franky_legs, franky_shoes] =
-            [TORSO, LEGS, SHOES].map(|piece| Hero::Franky.first(library, piece));
         let helmet = library.solid("s_sprite2560_0");
         // Townspeople wear what Eric does in the same places of the picture.
         let stranger_body = library.solid(&rider_kind.body_texture());
@@ -1366,8 +1362,6 @@ pub fn spawn_vehicle(
                 ChildOf(chassis),
             ))
             .id();
-        let [eric, franky] =
-            Hero::ALL.map(|hero| commands.spawn((Look(hero), ChildOf(rider))).id());
         let stranger = commands.spawn((Stranger, ChildOf(rider))).id();
         let mut add = |look, model: &str, scale, offset, material| {
             commands.spawn((
@@ -1377,20 +1371,10 @@ pub fn spawn_vehicle(
                 ChildOf(look),
             ));
         };
-        add(eric, ride.legs, spec.scale, ride.legs_offset, eric_legs);
         add(stranger, ride.legs, spec.scale, ride.legs_offset, stranger_legs);
-        for piece in 0..4 {
-            let model = format!("{}_{piece}", ride.body);
-            add(eric, &model, spec.scale, ride.body_offset, eric_body.clone());
-            add(stranger, &model, spec.scale, ride.body_offset, stranger_body.clone());
-        }
-        // Franky's hair leaves no room for hats, so he wears a helmet on bikes.
-        let sits = |part| format!("fk_{}_{part}", ride.franky);
-        add(franky, &sits("body"), 1.0, [0.0; 3], franky_body);
-        add(franky, &sits("legs"), 1.0, [0.0; 3], franky_legs);
-        add(franky, &sits("shoes"), 1.0, [0.0; 3], franky_shoes);
-        if !spec.floats {
-            add(franky, &sits("helmet"), 1.0, [0.0; 3], helmet.clone());
+        let bodies = [0, 1, 2, 3].map(|part| format!("{}_{part}", ride.body));
+        for model in &bodies {
+            add(stranger, model, spec.scale, ride.body_offset, stranger_body.clone());
         }
         let ([ahead, up], nose) = ride.head;
         let head = Transform::from_xyz(ahead * spec.scale, up * spec.scale, 0.0)
@@ -1401,18 +1385,47 @@ pub fn spawn_vehicle(
             head,
             ChildOf(stranger),
         ));
-        let hats = HATS.into_iter().enumerate();
-        let hats = hats.map(|(number, model)| (model, format!("s_tex_hats_{number}")));
-        let worn = std::iter::once(("helmet", "s_sprite2560_0".to_string())).chain(hats);
-        for (gear, (model, texture)) in worn.enumerate() {
-            commands.spawn((
-                RiderGear { vehicle: entity, gear },
-                Mesh3d(library.part(model, [spec.scale; 3], [0.0; 3])),
-                MeshMaterial3d(library.solid(&texture)),
-                head,
-                Visibility::Hidden,
-                ChildOf(eric),
-            ));
+        for hero in Hero::ALL {
+            let look = commands.spawn((Look(hero), ChildOf(rider))).id();
+            let mut shapes = hero.sitting(library, ride.pose, (&bodies, spec.scale, ride.body_offset));
+            if hero == Hero::Franky {
+                // His hair leaves no room for hats, so he wears a helmet on bikes.
+                let [legs, shoes] = [LEGS, SHOES].map(|piece| hero.first(library, piece));
+                let covers = library.solid("s_sprite2560_0");
+                let mut sits = |part, material| {
+                    let model = format!("fk_{}_{part}", ride.pose);
+                    shapes.push((library.part(&model, [1.0; 3], [0.0; 3]), material));
+                };
+                sits("legs", legs);
+                sits("shoes", shoes);
+                if !spec.floats {
+                    sits("helmet", covers);
+                }
+            } else {
+                let legs = library.part(ride.legs, [spec.scale; 3], ride.legs_offset);
+                shapes.push((legs, hero.first(library, LEGS)));
+            }
+            for (mesh, material) in shapes {
+                let shape = (Mesh3d(mesh), MeshMaterial3d(material));
+                commands.spawn((shape, Transform::default(), ChildOf(look)));
+            }
+            if hero == Hero::Franky {
+                continue;
+            }
+            let hats = HATS.into_iter().enumerate();
+            let hats = hats.map(|(number, model)| (model, format!("s_tex_hats_{number}")));
+            let worn = std::iter::once(("helmet", "s_sprite2560_0".to_string())).chain(hats).enumerate();
+            // There is no helmet for the head of a cheetah.
+            for (gear, (model, texture)) in worn.skip(hero.cheetah().is_some() as usize) {
+                commands.spawn((
+                    RiderGear { vehicle: entity, gear },
+                    Mesh3d(library.part(model, [spec.scale; 3], hero.hat_offset(gear))),
+                    MeshMaterial3d(library.solid(&texture)),
+                    head,
+                    Visibility::Hidden,
+                    ChildOf(look),
+                ));
+            }
         }
     }
     if let Some(wheels) = &spec.wheels {
@@ -2673,7 +2686,7 @@ pub(crate) mod tests {
                 models.push(ride.legs.to_string());
                 models.extend((0..4).map(|piece| format!("{}_{piece}", ride.body)));
                 let franky = ["body", "legs", "shoes", "helmet"];
-                models.extend(franky.map(|part| format!("fk_{}_{part}", ride.franky)));
+                models.extend(franky.map(|part| format!("fk_{}_{part}", ride.pose)));
             }
             for model in models {
                 assert!(cache.models.contains_key(&model), "{}: {model}", spec.name);

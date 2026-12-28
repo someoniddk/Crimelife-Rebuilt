@@ -1,39 +1,66 @@
 //! Who one can play: Eric, or Franky, who looks like the player of Crimelife 2.
+//! Behind a hidden button of the menu wait Dominic Binnibon and Jango Gomez of
+//! Miami Traffic 3, cheetahs on the body of Eric (`tools/make_friends.py` and
+//! `tools/make_playable.py`), who share their clothes with him.
 //!
-//! Both hang on the same joints, and only the one that was chosen is shown.
-//! Whoever is not played is the friend of the one who is, and the two change
-//! places in the story.
+//! All hang on the same joints, and only the one that was chosen is shown.
+//! Eric and Franky are friends, and change places in the story; to the other
+//! two Franky is what he is to Eric.
 
 use bevy::prelude::*;
 
+use crate::companions::tail_at;
 use crate::library::Library;
-use crate::player::Headgear;
+use crate::player::{Headgear, Player, PlayerState};
 use crate::progress::Progress;
 use crate::rig::{Outfit, Shape, Sockets};
+use crate::steps::Stepped;
 use crate::vehicles::{Rider, Stranger, Vehicle};
+use crate::weapons::WeaponKind;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Hero {
     #[default]
     Eric,
     Franky,
+    Binnibon,
+    Gomez,
 }
 
-/// The pieces in a wardrobe. The third is headgear for Eric and shoes for
-/// Franky, whose hair is a part of his body.
+/// The pieces in a wardrobe. The third is shoes for Franky, whose hair is a
+/// part of his body, and headgear for the others.
 pub const TORSO: usize = 0;
 pub const LEGS: usize = 1;
 pub const SHOES: usize = 2;
 
+/// How many shirts and trousers are Eric's own.
+const ERICS: [usize; 2] = [9, 6];
+/// Of Eric's body, and of everything that was made for it.
+const S: f32 = 6.4;
+
 pub const HEADGEAR: [&str; 5] = ["None", "Cap", "Hat", "Glasses", "Spikes"];
 
 impl Hero {
-    pub const ALL: [Self; 2] = [Self::Eric, Self::Franky];
+    pub const ALL: [Self; 4] = [Self::Eric, Self::Franky, Self::Binnibon, Self::Gomez];
+    /// Whom the menu offers, and whom behind its hidden button.
+    pub const CRIMELIFE: [Self; 2] = [Self::Eric, Self::Franky];
+    pub const MIAMI: [Self; 2] = [Self::Binnibon, Self::Gomez];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Eric => "Eric",
             Self::Franky => "Franky",
+            Self::Binnibon => "Binnibon",
+            Self::Gomez => "Gomez",
+        }
+    }
+
+    /// What the pictures of the cheetahs begin with; `None` for the others.
+    pub fn cheetah(self) -> Option<&'static str> {
+        match self {
+            Self::Eric | Self::Franky => None,
+            Self::Binnibon => Some("friend_binnibon"),
+            Self::Gomez => Some("friend_gomez"),
         }
     }
 
@@ -41,10 +68,11 @@ impl Hero {
         Self::ALL.into_iter().find(|hero| hero.name() == name)
     }
 
+    /// Whom the missions of the story are for.
     pub fn friend(self) -> Self {
         match self {
-            Self::Eric => Self::Franky,
             Self::Franky => Self::Eric,
+            _ => Self::Franky,
         }
     }
 
@@ -53,14 +81,17 @@ impl Hero {
         match self {
             Self::Eric => ("hero_eric", Vec2::new(498.0, 629.0)),
             Self::Franky => ("hero_franky", Vec2::new(160.0, 281.0)),
+            Self::Binnibon => ("hero_binnibon", Vec2::new(239.0, 630.0)),
+            Self::Gomez => ("hero_gomez", Vec2::new(239.0, 630.0)),
         }
     }
 
     /// How many of each piece of clothing there are.
     pub fn wardrobe(self) -> [usize; 3] {
         match self {
-            Self::Eric => [9, 6, HEADGEAR.len()],
             Self::Franky => [16, 12, 7],
+            // Eric's, then Binnibon's and Gomez's.
+            _ => [ERICS[TORSO] + 2, ERICS[LEGS] + 2, HEADGEAR.len()],
         }
     }
 
@@ -70,26 +101,41 @@ impl Hero {
             Self::Eric => [0; 3],
             // `upperclothes`, `lowerclothes` and `shoes` of Crimelife 2.
             Self::Franky => [11, 6, 1],
+            Self::Binnibon => [ERICS[TORSO], ERICS[LEGS], 0],
+            Self::Gomez => [ERICS[TORSO] + 1, ERICS[LEGS] + 1, 0],
         }
     }
 
     pub fn texture(self, piece: usize, number: usize) -> String {
-        let name = match (self, piece) {
-            (Self::Eric, TORSO) => "s_tex_plbody",
-            (Self::Eric, _) => "s_tex_pllegs",
-            (Self::Franky, TORSO) => "fk_body",
-            (Self::Franky, LEGS) => "fk_legs",
-            (Self::Franky, _) => "fk_shoes",
-        };
-        format!("{name}_{number}")
+        if self == Self::Franky {
+            let name = ["fk_body", "fk_legs", "fk_shoes"][piece.min(SHOES)];
+            return format!("{name}_{number}");
+        }
+        // Whose of the two it is, if it is not Eric's.
+        let theirs = ERICS.get(piece).and_then(|erics| number.checked_sub(*erics));
+        let owner = theirs.map(|theirs| Self::MIAMI[theirs.min(1)]);
+        if piece != TORSO {
+            return match owner.and_then(Self::cheetah) {
+                Some(owner) => format!("{owner}_legs"),
+                None => format!("s_tex_pllegs_{number}"),
+            };
+        }
+        // A shirt has the skin or the fur of who wears it on its picture.
+        match (self.cheetah(), owner) {
+            (None, None) => format!("s_tex_plbody_{number}"),
+            (None, Some(owner)) => format!("eric_body_{}", owner.name().to_lowercase()),
+            (Some(me), None) => format!("{me}_body_{number}"),
+            (Some(me), Some(owner)) if owner == self => format!("{me}_body"),
+            (Some(me), Some(owner)) => format!("{me}_body_{}", owner.name().to_lowercase()),
+        }
     }
 
     /// The story is written for Eric; in Franky's the two change places.
     pub fn tell(self, text: &str) -> String {
-        if self == Self::Eric {
-            return text.to_string();
+        let [eric, franky] = Self::CRIMELIFE.map(Self::name);
+        if self != Self::Franky {
+            return text.replace(eric, self.name());
         }
-        let [eric, franky] = Self::ALL.map(Self::name);
         let parts: Vec<String> =
             text.split(eric).map(|part| part.replace(franky, eric)).collect();
         parts.join(franky)
@@ -120,14 +166,14 @@ impl Hero {
                 shins: ["shin_r", "shin_l"].map(|model| Some(part(model, &legs))),
             };
         }
-        const S: f32 = 6.4;
         let mut part = |model: &str, height: f32, offset: [f32; 3], material: &Handle<_>| {
             (library.part(model, [S, S, height], offset), material.clone())
         };
+        // Those of the cheetahs are without his head.
+        let torso: &[_] =
+            if self == Self::Eric { &["body0", "body1", "body2"] } else { &["friend_body"] };
         Outfit {
-            torso: ["body0", "body1", "body2"]
-                .map(|model| part(model, S, [0.1, 0.0, 0.0], &body))
-                .to_vec(),
+            torso: torso.iter().map(|model| part(model, S, [0.1, 0.0, 0.0], &body)).collect(),
             head: Vec::new(),
             hat: None,
             pelvis: vec![part("lowbody", S, [0.1, 0.0, -0.04], &legs)],
@@ -152,9 +198,75 @@ impl Hero {
         }
     }
 
+    /// The upper body with its arms on this gun.
+    pub fn aiming(self, library: &mut Library, gun: WeaponKind) -> Vec<Shape> {
+        let clothes = self.first(library, TORSO);
+        let mut part = |model: &str, scale: f32, offset: [f32; 3]| {
+            (library.part(model, [scale; 3], offset), clothes.clone())
+        };
+        let franky = gun.franky_s_body();
+        match self {
+            Self::Franky => vec![part(franky, 1.0, [0.0; 3])],
+            Self::Eric => {
+                gun.aiming_body().iter().map(|model| part(model, S, [0.1, 0.0, 0.0])).collect()
+            }
+            _ => vec![part(&franky.replace("fk_", "friend_"), S, [0.1, 0.0, 0.0])],
+        }
+    }
+
+    /// The body and the head for something they do not stand up for: `pose` is
+    /// what the models of Franky are called, `erics` are those of Eric and
+    /// where they are drawn. Then what is not a piece of clothing.
+    pub fn sitting(
+        self,
+        library: &mut Library,
+        pose: &str,
+        (erics, scale, offset): (&[String], f32, [f32; 3]),
+    ) -> Vec<Shape> {
+        let clothes = self.first(library, TORSO);
+        let Some(me) = self.cheetah() else {
+            if self == Self::Franky {
+                let body = library.part(&format!("fk_{pose}_body"), [1.0; 3], [0.0; 3]);
+                return vec![(body, clothes)];
+            }
+            let part = |model: &String| (library.part(model, [scale; 3], offset), clothes.clone());
+            return erics.iter().map(part).collect();
+        };
+        let mut part = |part: &str| library.part(&format!("friend_{pose}_{part}"), [scale; 3], offset);
+        let [body, head, ears, tail] = ["body", "head", "ears", "tail"].map(&mut part);
+        vec![
+            (body, clothes),
+            (head, library.solid(&format!("{me}_face"))),
+            (ears, library.solid("friend_ears")),
+            (tail, library.solid(&format!("{me}_fur"))),
+        ]
+    }
+
+    /// The head of a cheetah, which is not a part of the body.
+    pub fn head(self, library: &mut Library) -> Vec<Shape> {
+        let Some(me) = self.cheetah() else { return Vec::new() };
+        [("friend_head", format!("{me}_face")), ("friend_ears", "friend_ears".into())]
+            .map(|(model, texture)| (library.part(model, [S; 3], [0.0; 3]), library.solid(&texture)))
+            .to_vec()
+    }
+
+    /// How much further forwards and up than on Eric's something from the
+    /// wardrobe sits on this head.
+    pub fn hat_offset(self, hat: usize) -> [f32; 3] {
+        // The eyes of the cheetahs are higher; hats fit them as they are.
+        let glasses = HEADGEAR[hat] == "Glasses";
+        if glasses && self.cheetah().is_some() { [0.03, 0.0, 0.085] } else { [0.0; 3] }
+    }
+
+    /// The tail of a cheetah, to be moved by `tail_at`.
+    pub fn tail(self, library: &mut Library) -> Option<Shape> {
+        let fur = library.solid(&format!("{}_fur", self.cheetah()?));
+        Some((library.part("friend_tail", [S; 3], [0.3, 0.0, 0.16]), fur))
+    }
+
     /// Shoes that are not a part of the shins.
     pub fn put_on_shoes(self, commands: &mut Commands, library: &mut Library, sockets: &Sockets) {
-        if self == Self::Eric {
+        if self != Self::Franky {
             return;
         }
         for (knee, model) in sockets.knees.iter().zip(["fk_shoe_r", "fk_shoe_l"]) {
@@ -169,7 +281,7 @@ impl Hero {
     }
 }
 
-/// Everything below this shows one of the two, and is only seen if that is the
+/// Everything below this shows one of them, and is only seen if that is the
 /// one who is played.
 #[derive(Component, Clone, Copy)]
 #[require(Transform, Visibility)]
@@ -181,6 +293,24 @@ pub struct Cloth {
     hero: Hero,
     piece: usize,
     worn: usize,
+}
+
+/// The tail of a cheetah on the body of the player.
+#[derive(Component)]
+pub struct PlayerTail;
+
+/// It swings all the time, and rises behind who runs.
+pub fn wag_tail(
+    mut beat: Local<f32>,
+    player: Res<PlayerState>,
+    mut tails: Query<&mut Stepped, (With<PlayerTail>, Without<Player>)>,
+) {
+    *beat += 1.0;
+    let speed = if player.down() { 0.0 } else { player.vel.length() };
+    let swing = (*beat * 0.1).sin() * 16.0 + (*beat * 0.45).sin() * speed * 2.0;
+    for mut tail in &mut tails {
+        tail.set(tail_at(swing, speed * 5.0));
+    }
 }
 
 /// Find the jackets, trousers and shoes of the player among everything new.
@@ -267,17 +397,23 @@ mod tests {
         let text = "Eric, go to Franky's house. Bruno knows Eric.";
         assert_eq!(Hero::Eric.tell(text), text);
         assert_eq!(Hero::Franky.tell(text), "Franky, go to Eric's house. Bruno knows Franky.");
-        for hero in Hero::ALL {
+        for hero in Hero::CRIMELIFE {
             assert_eq!(hero.friend().friend(), hero);
-            assert_eq!(Hero::named(hero.name()), Some(hero));
         }
+        for hero in Hero::ALL {
+            assert_eq!(Hero::named(hero.name()), Some(hero));
+            assert_ne!(hero.friend(), hero);
+        }
+        // To the two from Miami, Franky is who he is to Eric.
+        assert_eq!(Hero::Gomez.friend(), Hero::Franky);
+        assert_eq!(Hero::Gomez.tell(text), "Gomez, go to Franky's house. Bruno knows Gomez.");
     }
 
     #[test]
-    fn both_have_all_of_their_clothes() {
+    fn all_have_all_of_their_clothes() {
         let textures = crate::modelfmt::asset_root().join("textures");
         for hero in Hero::ALL {
-            let pieces = if hero == Hero::Eric { 2 } else { 3 };
+            let pieces = if hero == Hero::Franky { 3 } else { 2 };
             for piece in 0..pieces {
                 assert!(hero.first_clothes()[piece] < hero.wardrobe()[piece]);
                 for number in 0..hero.wardrobe()[piece] {
@@ -285,7 +421,54 @@ mod tests {
                     assert!(file.exists(), "{file:?}");
                 }
             }
-            assert!(textures.join(format!("{}.png", hero.portrait().0)).exists());
+            let (portrait, size) = hero.portrait();
+            let found = image::image_dimensions(textures.join(format!("{portrait}.png"))).unwrap();
+            assert_eq!((found.0 as f32, found.1 as f32), (size.x, size.y), "{portrait}");
+        }
+    }
+
+    #[test]
+    fn eric_and_the_two_from_miami_wear_the_same_things() {
+        let [eric, binnibon, gomez] = [Hero::Eric, Hero::Binnibon, Hero::Gomez];
+        assert!(eric.wardrobe() == binnibon.wardrobe() && eric.wardrobe() == gomez.wardrobe());
+        // The trousers are the very same, and shirts have their own fur on them.
+        for number in 0..eric.wardrobe()[LEGS] {
+            assert_eq!(eric.texture(LEGS, number), gomez.texture(LEGS, number));
+        }
+        let mut shirts: Vec<_> = [eric, binnibon, gomez]
+            .into_iter()
+            .flat_map(|hero| (0..hero.wardrobe()[TORSO]).map(move |number| hero.texture(TORSO, number)))
+            .collect();
+        shirts.sort();
+        shirts.dedup();
+        assert_eq!(shirts.len(), 3 * eric.wardrobe()[TORSO]);
+        // What a game saved before says is still what it was.
+        assert_eq!(eric.texture(TORSO, 8), "s_tex_plbody_8");
+        // They begin in their own.
+        let first = |hero: Hero, piece| hero.texture(piece, hero.first_clothes()[piece]);
+        assert_eq!(first(binnibon, TORSO), "friend_binnibon_body");
+        assert_eq!(first(gomez, LEGS), "friend_gomez_legs");
+        assert_eq!(eric.texture(TORSO, gomez.first_clothes()[TORSO]), "eric_body_gomez");
+    }
+
+    /// Nobody has two heads.
+    #[test]
+    fn the_cheetahs_have_a_body_for_everything_and_not_eric_s_head() {
+        let cache = crate::modelfmt::load_model_cache();
+        let mut bodies = vec!["friend_body".to_string()];
+        for gun in WeaponKind::ALL {
+            bodies.push(gun.franky_s_body().replace("fk_", "friend_"));
+        }
+        for pose in ["grapple", "crossbike", "sbbike", "vespa", "jetski"] {
+            bodies.push(format!("friend_{pose}_body"));
+            for part in ["head", "ears", "tail"] {
+                assert!(cache.models.contains_key(&format!("friend_{pose}_{part}")), "{pose} {part}");
+            }
+        }
+        for body in bodies {
+            let model = cache.models.get(&body).unwrap_or_else(|| panic!("{body}"));
+            assert!(model.verts.len() > 300, "{body}");
+            assert!(model.uvs.iter().all(|corner| corner[0] >= 0.49), "{body}");
         }
     }
 
