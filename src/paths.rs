@@ -64,13 +64,20 @@ impl Around<'_> {
         no_room(self.world, to, 1.0) || self.taken(here, to)
     }
 
+    /// A wall or a car stands at `to`; people make room.
+    pub fn walled(&self, here: Vec2, to: Vec2) -> bool {
+        no_room(self.world, to, 1.0) || self.parked(here, to)
+    }
+
     /// By a car or a person. Whoever is in it already may get out.
     fn taken(&self, here: Vec2, to: Vec2) -> bool {
-        self.somebody(here, to)
-            || self
-                .cars
-                .iter()
-                .any(|car| car.covers(to, WIDTH + 1.0) && !car.covers(here, WIDTH + 1.0))
+        self.somebody(here, to) || self.parked(here, to)
+    }
+
+    fn parked(&self, here: Vec2, to: Vec2) -> bool {
+        self.cars
+            .iter()
+            .any(|car| car.covers(to, WIDTH + 1.0) && !car.covers(here, WIDTH + 1.0))
     }
 
     /// Which way to go with this speed to get to `to`, a piece of `Ways` or,

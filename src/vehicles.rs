@@ -748,6 +748,8 @@ pub struct Vehicle {
     pub half: Vec2,
     /// Height of the roof.
     pub roof: f32,
+    /// Bonnet, cabin and boot.
+    pub shape: Shape,
     pub health: f32,
     /// Which of its paint jobs it wears.
     pub paint: usize,
@@ -780,6 +782,11 @@ pub struct Vehicle {
     pub flight: Flight,
 }
 
+/// How high somebody on a bike reaches.
+const RIDDEN: f32 = 30.0;
+/// No bodywork is lower than this.
+const LOWEST: f32 = 10.0;
+
 /// Higher than this a helicopter is out of reach of everything on the ground.
 const AIRBORNE: f32 = 10.0;
 
@@ -791,6 +798,26 @@ impl Vehicle {
     /// In the air, above people, cars and lamp posts.
     pub fn airborne(&self) -> bool {
         self.altitude > AIRBORNE
+    }
+
+    /// How high the bodywork reaches at a point on it: less over the bonnet
+    /// than over the cabin. Who sits on a bike or a jet ski counts as well.
+    pub fn top(&self, point: Vec2) -> f32 {
+        if !self.has_deck() {
+            return RIDDEN;
+        }
+        let along = (point - self.position).dot(direction_vector(self.motion.heading));
+        self.shape.at(along / self.half.x)
+    }
+
+    /// Something flat enough on top to stand on.
+    pub fn has_deck(&self) -> bool {
+        !self.spec.can_wheelie() && !self.spec.floats && !self.spec.flies
+    }
+
+    /// The bodywork is in the way of a point at this height.
+    pub fn blocks(&self, point: Vec2, z: f32) -> bool {
+        self.covers(point, 0.0) && z < self.top(point)
     }
 
     /// Whether a point lies within `margin` of the bodywork, on the ground.
@@ -1199,6 +1226,7 @@ pub fn spawn_vehicle(
         },
         half: half_size(cache, spec),
         roof: roof_height(cache, spec),
+        shape: Shape::of(cache, spec),
         health: FULL_HEALTH,
         paint,
         driver: Driver::Nobody,
@@ -1455,6 +1483,66 @@ pub fn wreck_parts(
         }
     }
     parts
+}
+
+/// How high a vehicle is, piece by piece from the back to the front.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape(pub [f32; Self::PIECES]);
+
+impl Shape {
+    const PIECES: usize = 16;
+
+    fn of(cache: &ModelCache, spec: &VehicleSpec) -> Self {
+        let half = half_size(cache, spec);
+        let mut shape = [0.0f32; Self::PIECES];
+        let turn = spec.model_rotation.to_radians();
+        if let Some(model) = cache.models.get(spec.model) {
+            for corners in model.verts.chunks_exact(3) {
+                // Along the vehicle, across it, and up.
+                let corners = [0, 1, 2].map(|number| {
+                    let [x, y, z] = corners[number];
+                    let along = (x * turn.cos() + y * turn.sin()) * spec.scale / half.x;
+                    let across = (y * turn.cos() - x * turn.sin()) * spec.scale / half.y;
+                    let piece = (along + 1.0) / 2.0 * Self::PIECES as f32;
+                    (piece, across, spec.body_height + z * spec.scale)
+                });
+                // Only the middle: the sides of a truck's bed are no floor.
+                if corners.iter().all(|corner| corner.1 > 0.6) || corners.iter().all(|corner| corner.1 < -0.6) {
+                    continue;
+                }
+                for (number, height) in shape.iter_mut().enumerate() {
+                    let (low, high) = (number as f32, number as f32 + 1.0);
+                    for side in 0..3 {
+                        let (a, b) = (corners[side], corners[(side + 1) % 3]);
+                        let at = |piece: f32| a.2 + (b.2 - a.2) * (piece - a.0) / (b.0 - a.0);
+                        if (low..=high).contains(&a.0) {
+                            *height = height.max(a.2);
+                        }
+                        for edge in [low, high] {
+                            if (a.0.min(b.0)..a.0.max(b.0)).contains(&edge) {
+                                *height = height.max(at(edge));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Lights and turrets are no part of it. A gap between bumper and wheels is no hole to walk into.
+        for number in 0..Self::PIECES {
+            if shape[number] < LOWEST {
+                let near = |other: &usize| other.abs_diff(number);
+                let next = (0..Self::PIECES).filter(|other| shape[*other] >= LOWEST).min_by_key(near);
+                shape[number] = next.map_or(LOWEST, |next| shape[next]);
+            }
+        }
+        Self(shape)
+    }
+
+    /// From -1 at the back to 1 at the front; beyond that as at the end.
+    fn at(&self, along: f32) -> f32 {
+        let piece = (along + 1.0) / 2.0 * Self::PIECES as f32;
+        self.0[(piece.max(0.0) as usize).min(Self::PIECES - 1)]
+    }
 }
 
 pub(crate) fn half_size(cache: &ModelCache, spec: &VehicleSpec) -> Vec2 {
@@ -2325,6 +2413,8 @@ pub fn parked(spec: &'static VehicleSpec, position: Vec2, heading: f32) -> Vehic
     Vehicle {
         spec,
         half: half_size(CACHE.get_or_init(crate::modelfmt::load_model_cache), spec),
+        roof: roof_height(CACHE.get_or_init(crate::modelfmt::load_model_cache), spec),
+        shape: Shape::of(CACHE.get_or_init(crate::modelfmt::load_model_cache), spec),
         motion: CarMotion { heading, ..default() },
         ..tests::test_car(position, Vec2::ZERO)
     }
@@ -2372,6 +2462,7 @@ pub(crate) mod tests {
             },
             half: Vec2::new(43.0, 17.0),
             roof: 25.0,
+            shape: Shape([25.0; Shape::PIECES]),
             health: FULL_HEALTH,
             paint: 0,
             driver: Driver::Nobody,
@@ -2842,5 +2933,25 @@ pub(crate) mod tests {
             car.advance(&world, heading);
         }
         assert!(car.position.distance(stuck) > 60.0, "cannot back out");
+    }
+
+    #[test]
+    fn bonnets_are_lower_than_cabins() {
+        let all = TRAFFIC_ROSTER.into_iter().chain(TORINA_TRAFFIC);
+        for spec in all.chain([&POLICE_CAR, &CRUISER, &FBI_TRUCK, &TANK, &FATHER_RAM]) {
+            let car = parked(spec, Vec2::ZERO, 0.0);
+            if !car.has_deck() {
+                continue;
+            }
+            let along = |part: f32| car.top(Vec2::new(car.half.x * part, 0.0));
+            assert!(car.shape.0.iter().all(|top| (LOWEST..car.roof + 0.1).contains(top)), "{}", spec.name);
+            assert!(car.shape.0.iter().any(|top| *top > car.roof - 4.0), "{}", spec.name);
+            if spec.name != TANK.name {
+                assert!(along(0.95) < along(0.1), "{}", spec.name);
+            }
+            // A bullet flies over the bonnet and not through the cabin.
+            let nose = Vec2::new(car.half.x * 0.95, 0.0);
+            assert!(!car.blocks(nose, along(0.95) + 1.0) && car.blocks(nose, along(0.95) - 1.0));
+        }
     }
 }

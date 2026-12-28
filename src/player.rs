@@ -78,6 +78,13 @@ const SPARED: u32 = 150;
 const FALL_HARM: f32 = 0.1;
 /// Whoever jumps higher than this clears the bonnet.
 const KNOCK_REACH: f32 = 14.0;
+/// This much higher than the feet one gets onto a car, and so much in a step.
+const STEP_UP: f32 = 9.0;
+const STEP_LIFT: f32 = 4.5;
+/// Lower than this one walks down, further one falls.
+const STEP_DOWN: f32 = 9.0;
+/// How far the feet may stand over the edge.
+const DECK_EDGE: f32 = 1.5;
 /// Water is softer.
 const SPLASH_HARM: f32 = 0.04;
 /// How far from the crash one comes down, at least and at most: not under the
@@ -158,24 +165,99 @@ pub struct PlayerState {
     shifting: u32,
     /// How much lower than standing the body is.
     lowered: f32,
+    /// The car the player stands on.
+    deck: Option<Deck>,
+}
+
+/// Where on a car somebody stands, however it moves.
+#[derive(Clone, Copy, Debug)]
+struct Deck {
+    car: Entity,
+    /// Along the car and across it.
+    spot: Vec2,
+    heading: f32,
+}
+
+impl Deck {
+    fn on(car: Entity, vehicle: &Vehicle, at: Vec2) -> Self {
+        let heading = vehicle.motion.heading;
+        let ahead = direction_vector(heading);
+        let offset = at - vehicle.position;
+        Self { car, spot: Vec2::new(offset.dot(ahead), offset.perp_dot(ahead)), heading }
+    }
+
+    fn place(&self, vehicle: &Vehicle) -> Vec2 {
+        let ahead = direction_vector(vehicle.motion.heading);
+        vehicle.position + ahead * self.spot.x - ahead.perp() * self.spot.y
+    }
+}
+
+/// The car under somebody at a height, and how high it is there.
+fn deck_under<'a>(
+    vehicles: impl IntoIterator<Item = (Entity, &'a Vehicle)>,
+    at: Vec2,
+    reaches: f32,
+) -> Option<(Entity, &'a Vehicle, f32)> {
+    vehicles
+        .into_iter()
+        .filter(|(_, vehicle)| vehicle.has_deck() && !vehicle.sinking() && vehicle.covers(at, DECK_EDGE))
+        .map(|(entity, vehicle)| (entity, vehicle, vehicle.top(at)))
+        .filter(|(_, _, top)| *top <= reaches)
+        .max_by(|one, other| one.2.total_cmp(&other.2))
+}
+
+/// Whether a car is in the way of a step at height `z`. One can step from the
+/// bonnet onto the roof, and jump onto either.
+fn bars(vehicle: &Vehicle, here: Vec2, to: Vec2, z: f32) -> bool {
+    if !vehicle.covers(to, WIDTH) {
+        return false;
+    }
+    if !vehicle.has_deck() {
+        return !vehicle.covers(here, WIDTH);
+    }
+    if vehicle.top(to) <= z + STEP_UP {
+        return false;
+    }
+    // Whoever is in it already may get out.
+    let stuck = vehicle.covers(here, WIDTH) && vehicle.top(here) > z + STEP_UP;
+    !stuck && (!vehicle.covers(here, WIDTH) || vehicle.covers(to, 0.0))
 }
 
 /// A dodge roll, head over heels.
 #[derive(Clone, Copy, Debug)]
-struct Roll {
+pub struct Roll {
     way: Vec2,
     /// For how many steps now.
     steps: u32,
 }
 
 impl Roll {
+    pub fn new(way: Vec2) -> Self {
+        Self { way, steps: 1 }
+    }
+
+    /// Another step; false once it is over.
+    pub fn go_on(&mut self) -> bool {
+        self.steps += 1;
+        self.steps <= ROLL_STEPS
+    }
+
+    /// About to land on the feet.
+    pub fn opens(self) -> bool {
+        self.steps + 4 > ROLL_STEPS
+    }
+
+    pub fn velocity(self) -> Vec2 {
+        self.way * self.speed()
+    }
+
     fn speed(self) -> f32 {
         let done = self.steps as f32 / ROLL_STEPS as f32;
         ROLL_SPEED[0] + (ROLL_SPEED[1] - ROLL_SPEED[0]) * done
     }
 
     /// Turns the figure about its middle and keeps it on the ground.
-    fn turned(self, pose: &Pose) -> Transform {
+    pub fn turned(self, pose: &Pose) -> Transform {
         let done = self.steps as f32 / ROLL_STEPS as f32;
         let angle = 360.0 * done * done * (3.0 - 2.0 * done);
         let middle = Vec3::new(ROLL_MIDDLE.x, ROLL_MIDDLE.y, 0.0);
@@ -302,6 +384,7 @@ impl Default for PlayerState {
             winded: 0,
             shifting: 0,
             lowered: 0.0,
+            deck: None,
         }
     }
 }
@@ -362,7 +445,12 @@ impl PlayerState {
 
     /// Too high up to get into anything.
     pub fn out_of_reach(&self) -> bool {
-        self.z > REACHES_UP
+        self.z > REACHES_UP && !self.on_deck()
+    }
+
+    /// Stands on a car.
+    pub fn on_deck(&self) -> bool {
+        self.deck.is_some()
     }
 
     /// Stand somewhere after having died.
@@ -400,7 +488,7 @@ impl PlayerState {
 
     /// On their feet, and not run down just now.
     pub fn fair_game(&self) -> bool {
-        self.spared == 0 && self.tumble.is_none() && self.z < KNOCK_REACH && !self.swimming()
+        self.spared == 0 && self.tumble.is_none() && !self.on_deck() && self.z < KNOCK_REACH && !self.swimming()
     }
 
     /// Fall out of the sky, away from what is ahead.
@@ -746,13 +834,14 @@ pub fn walk(
     grapple: Res<Grapple>,
     mut progress: ResMut<Progress>,
     collision: Res<CollisionWorld>,
-    vehicles: Query<&Vehicle>,
+    vehicles: Query<(Entity, &Vehicle)>,
     (peds, actors): (Query<&Ped>, Query<&Actor>),
     mut state: ResMut<PlayerState>,
     mut body: Query<(&mut Stepped, &mut Pose), With<Player>>,
 ) {
     // On the rope the hook decides where the player goes.
     if grapple.towing() {
+        state.deck = None;
         return;
     }
     let jump = std::mem::take(&mut presses.jump);
@@ -778,6 +867,7 @@ pub fn walk(
         return;
     }
     if !crime.alive() {
+        state.deck = None;
         // Whoever dies in the sea floats on it.
         state.swim = None;
         state.z = 0.0;
@@ -805,6 +895,7 @@ pub fn walk(
     };
     let running = doing.pressed(Action::Run) && !weapons.aiming();
     if state.flying && state.x < INDOORS {
+        state.deck = None;
         (state.crouched, state.roll) = (false, None);
         fly(&mut state, &doing, input * pace, running);
         move_limbs(&state, &mut pose, false, false);
@@ -830,7 +921,7 @@ pub fn walk(
     state.crouched =
         doing.pressed(Action::Crouch) && grounded && !striking && state.roll.is_none();
     if let Some(roll) = state.roll {
-        state.vel = roll.way * roll.speed();
+        state.vel = roll.velocity();
     } else if swimming {
         // Each key adds 1 to the motion, and letting go of them stops it.
         let top = if running { SWIM_RUN_SPEED } else { SWIM_SPEED * pace };
@@ -880,11 +971,12 @@ pub fn walk(
     // Only the player may cross the shorelines, into the sea and out again.
     let here = state.position();
     let stuck = solid_at(&collision, here.x, here.y, WIDTH);
+    let z = state.z;
     let free = |to: Vec2| {
         (stuck || !solid_at(&collision, to.x, to.y, WIDTH))
             && !vehicles
                 .iter()
-                .any(|vehicle| vehicle.covers(to, WIDTH) && !vehicle.covers(here, WIDTH))
+                .any(|(_, vehicle)| bars(vehicle, here, to, z))
     };
     let (dx, dy) = (Vec2::new(state.vel.x, 0.0), Vec2::new(0.0, state.vel.y));
     let standing = peds.iter().filter(|ped| ped.alive()).map(|ped| ped.position);
@@ -917,9 +1009,9 @@ pub fn walk(
     }
 
     // A slow vehicle shoves the player aside; `knock_down` is for the others.
-    for vehicle in &vehicles {
+    for (_, vehicle) in &vehicles {
         let here = state.position();
-        if !vehicle.covers(here, WIDTH) {
+        if !vehicle.covers(here, WIDTH) || vehicle.has_deck() && vehicle.top(here) <= state.z + STEP_UP {
             continue;
         }
         let side = direction_vector(vehicle.motion.heading - 90.0);
@@ -929,6 +1021,10 @@ pub fn walk(
         if !solid_at(&collision, to.x, to.y, WIDTH) {
             (state.x, state.y) = to.into();
         }
+    }
+
+    if !swimming {
+        stand_on_cars(&mut state, &vehicles);
     }
 
     // `sea_par` makes a swimmer of the player, the beach a walker again.
@@ -954,6 +1050,53 @@ pub fn walk(
     }
     state.lowered = if state.shifting > 0 { (STANDING_WAIST - pose.waist).max(0.0) } else { 0.0 };
     stepped.set(state.root());
+}
+
+/// Onto the bonnet or the roof below the player's feet, or off the edge.
+fn stand_on_cars(state: &mut PlayerState, vehicles: &Query<(Entity, &Vehicle)>) {
+    let at = state.position();
+    // Whoever falls fast still does not fall through.
+    let reaches = state.z + STEP_UP.max(-state.vertical_vel + 1.0);
+    let below = deck_under(vehicles, at, reaches);
+    let floor = below.map_or(0.0, |(_, _, top)| top);
+    if state.on_ground {
+        if floor < state.z - STEP_DOWN {
+            (state.on_ground, state.vertical_vel) = (false, 0.0);
+        } else {
+            state.z += (floor - state.z).min(STEP_LIFT);
+        }
+    } else if state.vertical_vel <= 0.0 && state.z <= floor {
+        state.z += (floor - state.z).min(STEP_LIFT);
+        (state.on_ground, state.vertical_vel) = (true, 0.0);
+    }
+    state.deck = below
+        .filter(|_| state.on_ground)
+        .map(|(car, vehicle, _)| Deck::on(car, vehicle, at));
+}
+
+/// Whoever stands on a car goes where it goes. Runs after the cars have moved.
+pub fn ride_along(
+    collision: Res<CollisionWorld>,
+    vehicles: Query<&Vehicle>,
+    mut state: ResMut<PlayerState>,
+    mut body: Query<&mut Stepped, With<Player>>,
+) {
+    let Some(deck) = state.deck else { return };
+    let Ok(vehicle) = vehicles.get(deck.car) else {
+        // It has blown up, or somebody took it away.
+        state.deck = None;
+        return;
+    };
+    let to = deck.place(vehicle);
+    if to.distance(state.position()) < 0.01 || solid_at(&collision, to.x, to.y, 2.0) {
+        return;
+    }
+    (state.x, state.y) = to.into();
+    state.dir += turn_between(deck.heading, vehicle.motion.heading);
+    state.deck = Some(Deck { heading: vehicle.motion.heading, ..deck });
+    if let Ok(mut stepped) = body.single_mut() {
+        stepped.set(state.root());
+    }
 }
 
 /// Shows the dodge roll on the figure, and not on its shadow.
@@ -1069,7 +1212,7 @@ pub fn run_down(
 ) {
     state.spared = state.spared.saturating_sub(1);
     let here = state.position();
-    let busy = driving.active.is_some() || grapple.towing() || state.held || state.flying;
+    let busy = driving.active.is_some() || grapple.towing() || state.held || state.flying || state.on_deck();
     if busy || state.down() || state.z >= KNOCK_REACH || state.swimming() || !crime.alive() || here.x >= INDOORS {
         return;
     }
@@ -1182,7 +1325,7 @@ fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool, aiming: bool)
     if state.rolling() {
         pose.stand();
         // Out of the ball again to land on the feet.
-        let opens = state.roll.is_some_and(|roll| roll.steps + 4 > ROLL_STEPS);
+        let opens = state.roll.is_some_and(Roll::opens);
         pose.goal = if opens { CROUCH } else { TUCKED };
     } else if state.crouched {
         if moving {
@@ -1754,5 +1897,110 @@ mod tests {
         assert!(last.translation.length() < 0.01);
         // Standing and walking, the feet are where the ground is.
         assert!(Pose::default().lowest(Transform::IDENTITY).abs() < 0.1);
+    }
+
+    /// A Mustang across the way of a player who walks along y, its bonnet to
+    /// the right.
+    fn beside_a_car() -> (App, Entity) {
+        let mut app = walker(OPEN, 90.0);
+        let car = crate::vehicles::parked(&crate::vehicles::MUSTANG, OPEN - Vec2::new(0.0, 40.0), 0.0);
+        let car = app.world_mut().spawn(car).id();
+        app.add_systems(Update, ride_along.after(walk));
+        (app, car)
+    }
+
+    #[test]
+    fn a_car_is_in_the_way_until_one_jumps() {
+        let (mut app, _) = beside_a_car();
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        let state = steps(&mut app, 60);
+        assert!(state.y > OPEN.y - 26.0 && state.z == 0.0, "walked to {}", state.y);
+        assert!(!state.on_deck());
+        // Up onto the roof, and there to stay.
+        app.world_mut().resource_mut::<Presses>().jump = true;
+        let mut stood = 0;
+        for _ in 0..30 {
+            let state = steps(&mut app, 1);
+            if state.on_deck() {
+                stood += 1;
+                if stood > 2 {
+                    assert!(state.z > 20.0, "{}", state.z);
+                    app.world_mut().resource_mut::<Doing>().release(Action::Forward);
+                }
+            }
+        }
+        let state = steps(&mut app, 60);
+        assert!(state.on_deck() && state.on_ground && state.z > 20.0 && !state.out_of_reach());
+        // And down again on the other side.
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        let state = steps(&mut app, 40);
+        assert!(!state.on_deck() && state.z == 0.0 && state.y < OPEN.y - 60.0, "{} {}", state.y, state.z);
+    }
+
+    #[test]
+    fn one_walks_from_the_bonnet_onto_the_roof_and_off_the_boot() {
+        let (mut app, car) = beside_a_car();
+        let (half, at) = {
+            let car = app.world().get::<Vehicle>(car).unwrap();
+            (car.half.x, car.position)
+        };
+        let mut state = app.world_mut().resource_mut::<PlayerState>();
+        state.place(at + Vec2::new(half - 6.0, 0.0), 180.0);
+        state.z = 17.0;
+        app.world_mut().resource_mut::<CameraRig>().yaw = 180.0;
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        let mut highest = 0.0f32;
+        for _ in 0..90 {
+            let state = steps(&mut app, 1);
+            highest = highest.max(state.z);
+            let inside = state.x > at.x - half && state.x < at.x + half;
+            assert!(!inside || state.z > 11.0, "{} at {}", state.z, state.x - at.x);
+        }
+        assert!((22.0..26.0).contains(&highest), "{highest}");
+        let state = steps(&mut app, 1);
+        assert!(state.z == 0.0 && state.x < at.x - half);
+    }
+
+    #[test]
+    fn who_stands_on_a_car_rides_along() {
+        let (mut app, car) = beside_a_car();
+        let at = app.world().get::<Vehicle>(car).unwrap().position;
+        let mut state = app.world_mut().resource_mut::<PlayerState>();
+        state.place(at + Vec2::new(-5.0, 3.0), 0.0);
+        state.z = 23.0;
+        steps(&mut app, 3);
+        let drive = |mut cars: Query<&mut Vehicle>| {
+            for mut car in &mut cars {
+                car.position.x += 3.0;
+                car.motion.heading += 1.0;
+                car.motion.velocity = Vec2::new(3.0, 0.0);
+            }
+        };
+        app.add_systems(Update, drive.after(walk).before(ride_along));
+        for step in 1..=40 {
+            steps(&mut app, 1);
+            let far = app.world().get::<Vehicle>(car).unwrap().position;
+            let state = app.world().resource::<PlayerState>();
+            assert!(state.on_deck() && !state.fair_game(), "step {step}");
+            assert!((state.position().distance(far) - 34f32.sqrt()).abs() < 0.2);
+        }
+        assert!((app.world().resource::<PlayerState>().dir - 40.0).abs() < 0.5);
+        // The car is gone from under the player.
+        app.world_mut().entity_mut(car).despawn();
+        let state = steps(&mut app, 25);
+        assert!(!state.on_deck() && state.z == 0.0);
+    }
+
+    #[test]
+    fn a_bike_is_no_place_to_stand_and_a_van_is_too_high() {
+        for spec in [&crate::vehicles::CROSSBIKE, &crate::vehicles::BOX_TRUCK] {
+            let mut app = walker(OPEN, 90.0);
+            app.world_mut().spawn(crate::vehicles::parked(spec, OPEN - Vec2::new(0.0, 50.0), 0.0));
+            app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+            for step in 0..90 {
+                app.world_mut().resource_mut::<Presses>().jump = step % 40 == 20;
+                assert!(!steps(&mut app, 1).on_deck(), "{}", spec.name);
+            }
+        }
     }
 }

@@ -34,6 +34,7 @@ use crate::rig::{
     PLAYER_WALK, RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::steps::{Presses, Stepped};
+use crate::tactics::shielded;
 use crate::vehicles::{DrivingState, Vehicle};
 use crate::weapons::{spawn_pickup, Shot, WeaponKind, WeaponState, KINDS};
 use crate::world::{CollisionWorld, INDOORS};
@@ -699,6 +700,11 @@ pub struct Companion {
 }
 
 impl Companion {
+    #[cfg(test)]
+    pub fn for_tests(position: Vec2) -> Self {
+        Self::new(Friend::Binnibon, position, 0.0)
+    }
+
     fn new(friend: Friend, position: Vec2, direction: f32) -> Self {
         Self {
             friend,
@@ -1288,7 +1294,7 @@ pub fn accompany(
     let car = driving.active.and_then(|active| vehicles.get(active).ok()).map(|(_, vehicle)| vehicle);
     let fallen = crime.is_down();
     let there = crime.alive() || fallen;
-    let on_foot = car.is_none() && there && !player.swimming() && player.z < 20.0;
+    let on_foot = car.is_none() && there && !player.swimming() && (player.z < 20.0 || player.on_deck());
     companions.ways.renew(here, &collision, &cars, &[], PACE);
     // On foot, or in something that stands still.
     let calm = on_foot && !player.down() || car.is_some_and(|car| car.motion.speed() < 1.0 && !car.airborne());
@@ -1498,7 +1504,7 @@ pub fn accompany(
                     }
                 } else {
                     one.helps = 0;
-                    fights |= fight(one, entity, gun, &foes, &collision, car, &mut shots, &mut rng, || {
+                    fights |= fight(one, entity, gun, &foes, &collision, &cars, car, &mut shots, &mut rng, || {
                         if progress.arms[friend as usize].fire() {
                             notices.answer(format!("{} IS OUT OF AMMO", friend.short()));
                             if let Some(line) = friend.no_ammo() {
@@ -1770,6 +1776,7 @@ fn fight(
     gun: WeaponKind,
     foes: &[(Entity, &Ped)],
     world: &CollisionWorld,
+    cars: &[&Vehicle],
     car: Option<&Vehicle>,
     shots: &mut MessageWriter<Shot>,
     rng: &mut impl Rng,
@@ -1797,6 +1804,11 @@ fn fight(
     if one.trigger > 0 {
         return true;
     }
+    if ped.lies_low() && shielded(cars, here, ped.position) {
+        // They wait until the head comes up again.
+        one.burst = 0;
+        return true;
+    }
     let (pause, burst) = rhythm(gun);
     if one.burst == 0 {
         one.burst = burst;
@@ -1808,7 +1820,8 @@ fn fight(
     let ahead = car.filter(|_| one.rides).map_or(17.0, |car| car.half.y + 12.0);
     let miss = way.perp() * rng.gen_range(-6.0..6.0);
     let target = (ped.position + miss).extend(20.0);
-    shots.write(Shot::by_friend(me, gun, here + way * ahead, target));
+    let shot = Shot::by_friend(me, gun, here + way * ahead, target);
+    shots.write(if one.rides { shot } else { shot.leaning_on(here, target, cars) });
     fired();
     true
 }

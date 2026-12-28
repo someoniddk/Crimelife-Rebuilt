@@ -389,7 +389,7 @@ pub fn show_effects(
 
                 for (entity, ped) in &peds {
                     let distance = far(ped.position, ped.z);
-                    if distance < BLAST_RADIUS {
+                    if distance < BLAST_RADIUS * ped.exposed() {
                         harm.write(Harm {
                             target: entity,
                             cause: Cause::Blast,

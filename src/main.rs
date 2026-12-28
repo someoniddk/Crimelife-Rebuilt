@@ -59,6 +59,7 @@ mod settings;
 mod steps;
 mod squads;
 mod street;
+mod tactics;
 mod tanks;
 mod textures;
 mod thrown;
@@ -301,7 +302,7 @@ fn main() {
                         mods::tune_vehicles,
                         vehicles::move_vehicles,
                         vehicles::sink_vehicles,
-                        player::run_down,
+                        (player::ride_along, player::run_down).chain(),
                         tyres::kick_up,
                         tyres::wear_off,
                     )
@@ -331,7 +332,7 @@ fn main() {
                 (
                     (npcs::populate, island::welcome_guests).chain().run_if(interiors::in_town),
                     npcs::spawn_arrivals,
-                    npcs::hear_shots,
+                    (npcs::hear_shots, npcs::watch_out).chain(),
                     npcs::run_over,
                     vehicles::spill_rider,
                     achievements::keep_count,

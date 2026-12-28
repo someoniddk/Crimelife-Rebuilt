@@ -67,6 +67,11 @@ pub enum WeaponKind {
 pub const KINDS: usize = 12;
 
 impl WeaponKind {
+    /// Enough to make anybody take cover.
+    pub fn blows_up(self) -> bool {
+        matches!(self, Self::Rpg | Self::Grenade)
+    }
+
     pub(crate) const ALL: [Self; 11] = [
         Self::Pistol,
         Self::Mk23,
@@ -453,6 +458,11 @@ impl WeaponState {
     }
 }
 
+/// Whoever stands this close to a car can shoot over it, if it is no higher.
+const LEANS: f32 = 14.0;
+const LEANS_OVER: f32 = 32.0;
+/// A rocket that comes this close makes them jump aside.
+const BLAST_NEAR: f32 = 60.0;
 /// Bullets that pass this close make people feel shot at.
 const NEAR_MISS: f32 = 20.0;
 
@@ -467,6 +477,8 @@ pub struct Shot {
     shooter: Option<Entity>,
     /// What the West Gang fires sounds like the gun it comes from.
     gun: Option<WeaponKind>,
+    /// Where somebody stands who shoots over the car right in front of them.
+    leans: Option<Vec2>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -499,6 +511,7 @@ impl Shot {
             load: Load::Cannonball,
             shooter: None,
             gun: None,
+            leans: None,
         }
     }
 
@@ -514,6 +527,7 @@ impl Shot {
             load: Load::Cannonball,
             shooter: Some(tank),
             gun: None,
+            leans: None,
         }
     }
 
@@ -533,7 +547,55 @@ impl Shot {
         }
     }
 
-    fn explodes(&self) -> bool {
+    /// Passes over a car right beside whoever fires from their feet at `goal`,
+    /// unless it is too high.
+    pub fn leaning_on(mut self, feet: Vec2, goal: Vec3, cars: &[&Vehicle]) -> Self {
+        let muzzle = self.from.truncate();
+        let top = cars
+            .iter()
+            .filter(|car| car.covers(feet, LEANS))
+            .flat_map(|car| {
+                let way = self.way.truncate();
+                (0..8).map(move |step| muzzle + way * step as f32 * 6.0).map(|at| if car.covers(at, 0.0) { car.top(at) } else { 0.0 })
+            })
+            .fold(0.0, f32::max);
+        if top > 0.0 && top <= LEANS_OVER {
+            // The gun is held over the roof.
+            self.from.z = self.from.z.max(top + 1.0);
+            self.way = (goal - self.from).normalize_or(self.way);
+        }
+        self.leans = Some(feet);
+        self
+    }
+
+    /// Whether the shot flies on over a vehicle.
+    fn passes_over(&self, vehicle: &Vehicle, at: Vec2) -> bool {
+        !vehicle.driven_by_player()
+            && self.leans.is_some_and(|feet| {
+                // On its roof, or beside it.
+                vehicle.covers(feet, LEANS) && (vehicle.top(at) <= LEANS_OVER || self.from.z > vehicle.top(feet))
+            })
+    }
+
+    #[cfg(test)]
+    pub fn rocket_for_tests(from: Vec2, way: Vec2) -> Self {
+        let shot = Self::by_tank(from, 0.0, crate::physics::vector_direction(way));
+        Self { load: Load::Rocket, ..shot }
+    }
+
+    /// Which way it goes.
+    pub fn towards(&self) -> Vec2 {
+        self.way.truncate().normalize_or(Vec2::X)
+    }
+
+    /// Whether what blows up goes off or passes near somebody.
+    pub fn comes_near(&self, position: Vec2) -> bool {
+        let offset = position - self.from.truncate();
+        (0.0..self.range.min(700.0)).contains(&offset.dot(self.towards()))
+            && offset.perp_dot(self.towards()).abs() < BLAST_NEAR
+    }
+
+    pub fn explodes(&self) -> bool {
         matches!(self.load, Load::Rocket | Load::Cannonball)
     }
 
@@ -561,6 +623,7 @@ impl Shot {
             load: Load::Law(damage),
             shooter: Some(shooter),
             gun: crew.is_none().then_some(gun),
+            leans: None,
         }
     }
 
@@ -580,6 +643,7 @@ impl Shot {
             load,
             shooter: Some(shooter),
             gun: Some(gun),
+            leans: None,
         }
     }
 
@@ -856,6 +920,11 @@ pub(crate) fn use_weapon(
         audio.play(sound);
     }
     let way = (target - from).normalize_or(direction_vector(camera.yaw).extend(0.0));
+    // Over the car right in front of the player, unless that is what they aim
+    // at, or they keep their head down behind it.
+    let here = player.position();
+    let at_car = vehicles.iter().any(|car| car.covers(here, LEANS) && car.covers(target.truncate(), 6.0));
+    let leans = (player.on_deck() || !player.crouching() && !at_car).then_some(here);
     match kind {
         WeaponKind::Grappler => {
             grapple.fire(from, way);
@@ -907,6 +976,7 @@ pub(crate) fn use_weapon(
         state.ammo[kind.id()] -= 1;
         let side = direction_vector(camera.yaw - 90.0).extend(0.0) * number as f32 * 1.5;
         shots.write(Shot {
+            leans,
             from: from + side,
             way,
             speed,
@@ -945,7 +1015,11 @@ fn aim_point(
         let hit = point.z < 0.0
             || world.blocked(flat.x, flat.y) && point.z < world.height_at(flat)
             || peds.iter().any(|ped| ped.covers(flat, point.z))
-            || point.z < 30.0 && vehicles.iter().any(|vehicle| vehicle.covers(flat, 0.0));
+            || vehicles.iter().any(|vehicle| {
+                // The roof one stands on is not what one aims at.
+                let below = player.on_deck() && vehicle.covers(player.position(), 1.0);
+                !below && vehicle.blocks(flat, point.z)
+            });
         if hit {
             return point;
         }
@@ -1078,7 +1152,11 @@ pub(crate) fn fly_bullets(
                 .filter(|(other, _)| {
                     shot.shooter != Some(*other) && (!(by_player || friendly) || driving.active != Some(*other))
                 })
-                .find(|(_, vehicle)| z < 30.0 && vehicle.covers(flat, 0.0));
+                .find(|(_, vehicle)| {
+                    // Whoever sits in a car is hit through the windows.
+                    let hit = if vehicle.driven_by_player() { z < 30.0 && vehicle.covers(flat, 0.0) } else { vehicle.blocks(flat, z) };
+                    hit && !shot.passes_over(vehicle, flat)
+                });
             if let Some((_, mut vehicle)) = struck.filter(|_| !spent) {
                 spent = true;
                 vehicle.hit_by_player |= by_player;
@@ -1288,5 +1366,27 @@ mod tests {
         let steps = (target - shot.from).length();
         assert!((shot.from + shot.way * steps).distance(target) < 0.01);
         assert!(!shot.by_player());
+    }
+
+    #[test]
+    fn one_shoots_over_the_car_one_stands_behind_but_not_through_another() {
+        use crate::vehicles::{parked, MUSTANG, VAN};
+        let feet = Vec2::ZERO;
+        let goal = Vec3::new(200.0, 0.0, 20.0);
+        let fire = |cars: &[&Vehicle]| {
+            Shot::by_enemy(Entity::PLACEHOLDER, Some(Crew::Cop), WeaponKind::Pistol, Vec2::new(17.0, 0.0), goal)
+                .leaning_on(feet, goal, cars)
+        };
+        // Across the way of the bullet, the cabin in the middle.
+        let near = parked(&MUSTANG, Vec2::new(24.0, 0.0), 90.0);
+        let far = parked(&MUSTANG, Vec2::new(120.0, 0.0), 90.0);
+        let shot = fire(&[&near, &far]);
+        assert!(shot.from.z > near.top(Vec2::new(24.0, 0.0)));
+        assert!(shot.passes_over(&near, Vec2::new(24.0, 0.0)));
+        assert!(!shot.passes_over(&far, Vec2::new(120.0, 0.0)));
+        // A van is too high.
+        let van = parked(&VAN, Vec2::new(28.0, 0.0), 90.0);
+        let shot = fire(&[&van]);
+        assert!(shot.from.z == 23.0 && !shot.passes_over(&van, Vec2::new(28.0, 0.0)));
     }
 }

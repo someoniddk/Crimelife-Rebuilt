@@ -37,7 +37,7 @@ pub struct Throw {
 }
 
 #[derive(Component)]
-pub(crate) struct Thrown {
+pub struct Thrown {
     at: Vec3,
     way: Vec2,
     speed: f32,
@@ -57,6 +57,16 @@ impl Thrown {
             turn: 0.0,
             burns: throw.burns,
         }
+    }
+
+    /// About where it comes down, or where it is once it rolls.
+    pub fn lands(&self) -> Vec2 {
+        let steps = if self.at.z > 4.0 {
+            (self.climb + (self.climb * self.climb + 2.0 * GRAVITY * self.at.z).sqrt()) / GRAVITY
+        } else {
+            0.0
+        };
+        self.at.truncate() + self.way * (self.speed - FRICTION * steps / 2.0).max(0.0) * steps
     }
 
     /// Fly one step; true when it touched the ground or a wall.

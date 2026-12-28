@@ -90,6 +90,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![Eric rolls away from the shots of the police](docs/new_roll.jpg) | ![Franky crouches and aims at the police](docs/new_crouch.jpg) |
 
+| They take cover behind cars and shoot over them | They dive out of the way of rockets |
+| --- | --- |
+| ![Officers and soldiers behind a yellow car, two of them crouching](docs/new_cover.jpg) | ![Soldiers roll aside as a rocket flies past](docs/new_enemies_roll.jpg) |
+
+| Jump onto cars, and shoot or ride from the roof | They shoot at your friends, too |
+| --- | --- |
+| ![Eric stands on the roof of a car and aims](docs/new_car_roof.jpg) | ![The West Gang goes for Binnibon and Gomez](docs/new_friends_shot_at.jpg) |
+
 | The Horizon phone is back | Friends you can call: Binnibon and Gomez |
 | --- | --- |
 | ![The Horizon phone with its nine icons](docs/new_phone.jpg) | ![Eric with both friends, and the phone's list of friends](docs/new_friends.jpg) |
@@ -266,6 +274,19 @@ None of this was in the original games, or not like this.
 - **Crouching** from Crimelife 2: you move slowly, but are harder to hit
 - **Dodge rolls**: for most of a roll no bullet and no fist hits you. Fire, cars
   and explosions still do
+- **Cover and flanking**: police, soldiers, the West Gang and armed townspeople
+  crouch behind parked cars and corners, get up to shoot over the car or step
+  out beside it, and go down again. Some of them run around to your side
+  meanwhile. Shoot their car until it blows up, or go around it yourself
+- **They fear rockets**: point a rocket launcher at them and they look for cover;
+  fire it, or throw a grenade, and many roll away like you do. Soldiers are
+  quicker than gangsters, and not everybody sees it in time
+- **Your friends are targets**: some go for the friends you called, more so if
+  those are closer or have shot at them
+- **Cars as they are**: bullets fly over a bonnet and stop at the cabin, so
+  crouching behind a car works for you as well, and you can shoot over the one
+  you stand behind. Jump onto the bonnet or the roof, walk about up there, fight
+  from it or ride along when somebody drives off
 - **Hunted by squads**: police and FBI, the army and the West Gang each move as a
   group, wait for each other and come by different streets. If you block the
   street, their cars ram their way through or go around, and other traffic drives
@@ -326,7 +347,7 @@ Every key can be changed under **Settings > Controls**.
 | --- | --- | --- | --- |
 | Walk | `W` `A` `S` `D` | Drive and steer | `W` `A` `S` `D` or arrows |
 | Run | `Shift` | Handbrake | `Space` |
-| Jump | `Space` | Wheelie (bikes) | `Down` |
+| Jump, also onto cars | `Space` | Wheelie (bikes) | `Down` |
 | Crouch (hold) | `Left Ctrl` | Helicopter: climb / descend | `Space` / `Left Ctrl` |
 | Dodge roll | `C`, or `Space` while crouching | | |
 | Shoot / aim | Left / right mouse | Horn | `H` |

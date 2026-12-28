@@ -315,7 +315,7 @@ pub fn steer_traffic(
         player: false,
     }));
     // Nobody brakes for a player flying over the street.
-    if driving.active.is_none() && player.z < 20.0 {
+    if driving.active.is_none() && player.z < 20.0 && !player.on_deck() {
         obstacles.push(Obstacle {
             position: here,
             size: 8.0,

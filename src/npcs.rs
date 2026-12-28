@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::aim::{self, Marksman};
 use crate::audio::{GameAudio, Sfx};
 use crate::chatter::{Occasion, Provoked};
+use crate::companions::Companion;
 use crate::cities::City;
 use crate::clock::Clock;
 use crate::crime::Crime;
@@ -21,7 +22,7 @@ use crate::paths::{Around, Waypoint, Ways, WIDTH};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, CameraRig, PlayerState, BODIES};
 use crate::rig::{
-    figure_at, spawn_figure, BodyPart, Outfit, Pose, LEAN, LEFT_SHIN, LEFT_THIGH,
+    CROUCH, TUCKED, figure_at, spawn_figure, BodyPart, Outfit, Pose, LEAN, LEFT_SHIN, LEFT_THIGH,
     PED_RUN, PED_WALK, RIGHT_SHIN, RIGHT_THIGH,
 };
 use crate::roads::Lane;
@@ -29,6 +30,8 @@ use crate::settings::Settings;
 use crate::squads::{self, Squad, Squads, SQUADS};
 use crate::steps::Stepped;
 use crate::street::Struck;
+use crate::tactics::{self, Comrades, Danger, Move, Tactics, Target};
+use crate::thrown::Thrown;
 use crate::vehicles::{Driver, Spill, Theft, Vehicle};
 use crate::weapons::{Shot, WeaponKind, WeaponState};
 use crate::world::{room_objects, CollisionWorld, INDOORS};
@@ -323,9 +326,18 @@ pub struct Ped {
     punch: u32,
     /// On holiday, and where.
     stay: Option<Stay>,
+    /// How they fight.
+    tactics: Tactics,
     /// Figure below the root, replaced when run over.
     figure: Entity,
 }
+
+/// Squatting behind something, the head down.
+const SQUAT: [f32; 9] = [112.0, -128.0, 96.0, -124.0, 30.0, 60.0, 20.0, 60.0, -18.0];
+/// This close to where a grenade comes down they get away from it.
+const GRENADES_SCARE: f32 = 110.0;
+/// From this far they see that somebody points a rocket launcher at them.
+const ROCKETS_SCARE: f32 = 480.0;
 
 /// The holiday of somebody on the vacation island, who never leaves it.
 #[derive(Clone, Copy, Debug)]
@@ -498,7 +510,31 @@ impl Ped {
 
     /// Whether a point lies inside the body.
     pub fn covers(&self, point: Vec2, z: f32) -> bool {
-        self.can_be_hit() && self.position.distance(point) < 8.0 && (0.0..36.0).contains(&z)
+        self.can_be_hit() && self.position.distance(point) < 8.0 && (0.0..self.height()).contains(&z)
+    }
+
+    /// Less for whoever keeps their head down.
+    fn height(&self) -> f32 {
+        if self.alive() && self.tactics.low() { tactics::LOW } else { 36.0 }
+    }
+
+    /// The part of the reach of a blast in which it gets them. Who throws
+    /// themselves to the ground in time may live.
+    pub fn exposed(&self) -> f32 {
+        if self.lies_low() { 0.5 } else { 1.0 }
+    }
+
+    /// Behind something, or rolling out of the way of something.
+    pub fn lies_low(&self) -> bool {
+        self.alive() && self.tactics.low()
+    }
+
+    fn marksman(&self) -> Marksman {
+        match (self.kind.crew(), self.kind) {
+            (Some(crew), _) => Marksman::Law(crew),
+            (None, PedKind::Gang(_) | PedKind::Clerk(_)) => Marksman::Gang,
+            _ => Marksman::Townsman,
+        }
     }
 }
 
@@ -1034,7 +1070,12 @@ pub fn spawn_arrivals(
         let at = figure_at(new.position, height, new.direction);
         let root = commands.spawn_empty().id();
         let figure = commands
-            .spawn((Transform::default(), Visibility::default(), ChildOf(root)))
+            .spawn((
+                Transform::default(),
+                Stepped::new(Transform::default()),
+                Visibility::default(),
+                ChildOf(root),
+            ))
             .id();
         let sockets = spawn_figure(&mut commands, figure, &clothes);
         commands.entity(figure).insert(Pose::default());
@@ -1073,6 +1114,7 @@ pub fn spawn_arrivals(
                 brawl: 0,
                 punch: 0,
                 stay: new.stay,
+                tactics: Tactics::default(),
                 figure,
             },
             Stepped::new(at),
@@ -1171,7 +1213,7 @@ pub fn swap_bodies(
         }
     };
     let flinches = |ped: &Ped| ped.alive() && ped.flinch > 0;
-    let aims = |ped: &Ped| ped.aims(crime.wanted);
+    let aims = |ped: &Ped| ped.aims(crime.wanted) && ped.tactics.rolling().is_none();
     let owners: HashMap<Entity, &Ped> = peds.iter().map(|ped| (ped.figure, ped)).collect();
     for (part, mut visibility) in &mut parts {
         let Some(ped) = owners.get(&part.owner) else {
@@ -1357,6 +1399,10 @@ pub fn suffer(
         }
         ped.by_player |= harm.by_player;
         ped.panic = PANIC_STEPS;
+        if !harm.by_player && matches!(harm.cause, Cause::Bullet | Cause::Shotgun) {
+            // Only the friends of the player hit any of them.
+            ped.tactics.shot_at_by_friend();
+        }
         if ped.kind == PedKind::Clerk(Clerk::GunDealer) {
             ped.turn_on_player();
         }
@@ -1595,7 +1641,7 @@ fn lie_down(
     at: Transform,
 ) {
     commands.entity(ped.figure).despawn_related::<Children>();
-    commands.entity(ped.figure).remove::<Pose>().insert(at);
+    commands.entity(ped.figure).remove::<(Pose, Stepped)>().insert(at);
     let (legs, body) = if ped.charred {
         (CHARRED.to_string(), CHARRED.to_string())
     } else {
@@ -1646,14 +1692,27 @@ pub fn live(
     collision: Res<CollisionWorld>,
     (mut crime, escape): (ResMut<Crime>, Res<Escape>),
     (player, audio): (Res<PlayerState>, Res<GameAudio>),
+    weapons: Res<WeaponState>,
     mut effects: MessageWriter<Effect>,
     mut shots: MessageWriter<Shot>,
     vehicles: Query<&Vehicle>,
+    friends: Query<(Entity, &Companion)>,
     mut peds: Query<(Entity, &mut Ped, &mut Stepped)>,
-    mut poses: Query<&mut Pose>,
+    mut poses: Query<(&mut Pose, Option<&mut Stepped>), Without<Ped>>,
 ) {
     let mut rng = rand::thread_rng();
-    let driving = vehicles.iter().any(Vehicle::driven_by_player);
+    let ridden = vehicles.iter().find(|vehicle| vehicle.driven_by_player());
+    let driving = ridden.is_some();
+    // What the player has in their hands blows up.
+    let heavy = match ridden {
+        Some(vehicle) => vehicle.spec.has_cannon(),
+        None => weapons.loaded().is_some_and(|(kind, ammo)| ammo > 0 && kind.blows_up()),
+    };
+    let friends: Vec<(Entity, Vec2)> = friends
+        .iter()
+        .filter(|(_, friend)| friend.stands())
+        .map(|(entity, friend)| (entity, friend.position))
+        .collect();
     let on_foot = (crime.alive() && !driving).then(|| player.position());
     let cars: Vec<&Vehicle> = vehicles.iter().collect();
     // Those who are thrown through the air or lie dead are in nobody's way.
@@ -1678,6 +1737,13 @@ pub fn live(
             members[ped.squad() as usize].push(ped.position);
         }
     }
+    let mut comrades: [Comrades; SQUADS] = Default::default();
+    for (_, ped, _) in peds.iter().filter(|(_, ped, _)| ped.aims(crime.wanted) && here(ped)) {
+        let comrades = &mut comrades[ped.squad() as usize];
+        comrades.fighting += 1;
+        comrades.flanking += ped.tactics.flanking() as usize;
+        comrades.spots.extend(ped.tactics.spot());
+    }
     for (entity, mut ped, mut stepped) in &mut peds {
         let ped = &mut *ped;
         // The town stands still while the player is in a building.
@@ -1698,6 +1764,10 @@ pub fn live(
         let lost = escape.lost() && !indoors && !ped.posted && ped.hunts(&crime);
         ped.searching &= lost;
         let mut tumble = 0.0;
+        let mut aimed_at = player.position();
+        if !ped.aims(crime.wanted) || !crime.alive() || lost {
+            ped.tactics.stand_down();
+        }
         ped.aflame = ped.aflame.saturating_sub(1);
         match ped.state {
             State::Alive => {
@@ -1749,9 +1819,16 @@ pub fn live(
                         }
                     }
                 } else if hunting {
-                    hunt(
-                        ped, speed, &player, &around, ways, &mut shots, &mut rng,
-                    );
+                    let mut target = Target { at: player.position(), chest: player.chest(), low: player.crouching() };
+                    ped.tactics.choose_foe(ped.position, player.position(), &friends, &collision, &mut rng);
+                    let foe = ped.tactics.foe.and_then(|foe| friends.iter().find(|(who, _)| *who == foe));
+                    if let Some((_, at)) = foe {
+                        target = Target { at: *at, chest: at.extend(20.0), low: false };
+                    }
+                    let comrades = &mut comrades[ped.squad() as usize];
+                    let heavy = heavy && foe.is_none();
+                    hunt(ped, speed, target, heavy, &around, ways, comrades, &mut shots, &mut rng);
+                    aimed_at = target.at;
                 } else if ped.posted {
                     ped.velocity = Vec2::ZERO;
                 } else if ped.lying() {
@@ -1768,9 +1845,24 @@ pub fn live(
                 if !ped.lying() {
                     step_on_foot(ped, &around, on_foot, keeps_on, &mut rng);
                 }
-                if let Ok(mut pose) = poses.get_mut(ped.figure) {
+                if let Ok((mut pose, _)) = poses.get_mut(ped.figure) {
                     let speed = ped.velocity.length();
-                    if ped.lying() {
+                    let rolling = ped.tactics.rolling();
+                    let shifting = ped.tactics.shifting > 0 || ped.tactics.ducking();
+                    ped.tactics.shifting = ped.tactics.shifting.saturating_sub(1);
+                    (pose.max_change, pose.waist_change) = match () {
+                        _ if rolling.is_some() => (26.0, 2.2),
+                        _ if shifting => (13.0, 1.5),
+                        _ => (5.0, 1.0),
+                    };
+                    if let Some(roll) = rolling {
+                        ped.tactics.shifting = 14;
+                        pose.stand();
+                        pose.goal = if roll.opens() { CROUCH } else { TUCKED };
+                    } else if ped.tactics.ducking() {
+                        pose.phase = 0.0;
+                        pose.goal = SQUAT;
+                    } else if ped.lying() {
                         pose.goal = SUNBATHING;
                     } else if speed < 0.1 || ped.stagger > 0 {
                         pose.stand();
@@ -1817,7 +1909,7 @@ pub fn live(
             }
             State::Dying { steps } => {
                 // Who lay in the sun just stays there.
-                if let Some(mut pose) = poses.get_mut(ped.figure).ok().filter(|_| !ped.lying()) {
+                if let Some((mut pose, _)) = poses.get_mut(ped.figure).ok().filter(|_| !ped.lying()) {
                     fall_dead(&mut pose, steps);
                 }
                 ped.state = State::Dying { steps: steps + 1 };
@@ -1836,7 +1928,7 @@ pub fn live(
                 };
                 // Off walls and cars as off a wall in the original.
                 step_on_foot(ped, &around, on_foot, false, &mut rng);
-                if let Ok(mut pose) = poses.get_mut(ped.figure) {
+                if let Ok((mut pose, _)) = poses.get_mut(ped.figure) {
                     if falling {
                         fall_dead(&mut pose, steps - BURN_STEPS);
                     } else {
@@ -1864,12 +1956,18 @@ pub fn live(
             entry.1 = ped.position;
         }
 
+        if let Ok((pose, Some(mut figure))) = poses.get_mut(ped.figure) {
+            let roll = ped.tactics.rolling().filter(|_| ped.alive());
+            figure.set(roll.map_or(Transform::IDENTITY, |roll| roll.turned(&pose)));
+        }
+        let runs = ped.tactics.runs() || ped.tactics.rolling().is_some();
         let facing = if ped.alive()
+            && !(runs && ped.velocity != Vec2::ZERO)
             && ped.hostile(crime.wanted)
             && !lost
             && (!gangster || distance < GANG_SIGHT)
         {
-            vector_direction(player.position() - ped.position)
+            vector_direction(aimed_at - ped.position)
         } else {
             ped.direction
         };
@@ -2011,21 +2109,67 @@ fn brawl(ped: &mut Ped, player: &PlayerState, around: &Around) -> bool {
     ped.punch == blow.lands() && in_reach
 }
 
-/// Officers and gangsters close in on the player and open fire.
+/// Officers and gangsters close in on the player, or on a friend of theirs,
+/// and open fire; or whatever else they think of, see `tactics.rs`.
 #[allow(clippy::too_many_arguments)]
 fn hunt(
     ped: &mut Ped,
     speed: f32,
-    player: &PlayerState,
+    target: Target,
+    heavy: bool,
     around: &Around,
     ways: &Ways,
+    comrades: &mut Comrades,
     shots: &mut MessageWriter<Shot>,
     rng: &mut impl Rng,
 ) {
-    let to_player = player.position() - ped.position;
-    let distance = to_player.length();
-    let heading = vector_direction(to_player);
-    close_in(ped, player.position(), aim::CLOSE, speed, around, ways);
+    let marksman = ped.marksman();
+    // A shopkeeper stays at the counter.
+    let fights = !matches!(ped.kind, PedKind::Clerk(_));
+    let next = if fights {
+        ped.tactics.step(ped.position, target, marksman, heavy, around, comrades, rng)
+    } else {
+        Move::CloseIn
+    };
+    let run = |ped: &mut Ped, to: Vec2| {
+        let way = to - ped.position;
+        if way.length() > speed {
+            ped.direction = around.heading(ped.position, to, speed, false);
+            ped.velocity = direction_vector(ped.direction) * speed;
+        } else {
+            ped.velocity = way;
+        }
+    };
+    match next {
+        Move::Roll(velocity) => {
+            ped.velocity = velocity;
+            ped.direction = vector_direction(velocity);
+            return;
+        }
+        Move::Run(to) => {
+            run(ped, to);
+            return;
+        }
+        Move::Duck => {
+            if let Some(spot) = ped.tactics.spot() {
+                run(ped, spot);
+            }
+            return;
+        }
+        Move::Shoot(from) => run(ped, from),
+        Move::CloseIn if ped.tactics.foe.is_some() => {
+            // The ways lead to the player only, but this one is in sight.
+            if ped.position.distance(target.at) > aim::CLOSE {
+                run(ped, target.at);
+            } else {
+                ped.velocity = Vec2::ZERO;
+            }
+        }
+        Move::CloseIn => close_in(ped, target.at, aim::CLOSE, speed, around, ways),
+    }
+    let to_target = target.at - ped.position;
+    let distance = to_target.length();
+    let heading = vector_direction(to_target);
 
     let crew = ped.kind.crew();
     let gun = ped.gun.unwrap_or(WeaponKind::Pistol);
@@ -2037,20 +2181,20 @@ fn hunt(
         Some(Crew::Army) => (58.0, 1.0),
     };
     ped.trigger += gain;
+    if ped.tactics.just_up() {
+        // They have made up their mind behind the car.
+        ped.trigger = ped.trigger.max(patience - 11.0 * gain);
+    }
     if ped.trigger <= patience || distance > aim::RANGE {
         return;
     }
-    if !around.world.sees(ped.position, player.position()) {
+    if !around.world.sees(ped.position, target.at) {
         return;
     }
     let muzzle = ped.position + direction_vector(heading) * 17.0;
-    let marksman = match (crew, ped.kind) {
-        (Some(crew), _) => Marksman::Law(crew),
-        (None, PedKind::Man(_)) => Marksman::Townsman,
-        _ => Marksman::Gang,
-    };
-    let target = marksman.aim(player.chest(), heading, distance, player.crouching(), rng);
-    shots.write(Shot::by_enemy(around.me, crew, gun, muzzle, target));
+    let goal = marksman.aim(target.chest, heading, distance, target.low, rng);
+    let shot = Shot::by_enemy(around.me, crew, gun, muzzle, goal);
+    shots.write(shot.leaning_on(ped.position, goal, around.cars));
     ped.burst += 1;
     let keeps_firing =
         crew == Some(Crew::Army) || crew.is_none() && matches!(gun, WeaponKind::Ak47 | WeaponKind::Uzi);
@@ -2060,6 +2204,7 @@ fn hunt(
     } else {
         ped.burst = 0;
         ped.trigger = rng.gen_range(0.0..22.0);
+        ped.tactics.fired();
     }
 }
 
@@ -2121,7 +2266,7 @@ fn step_on_foot(
                 && vehicle.covers(next, WIDTH)
                 && !vehicle.covers(ped.position, WIDTH)
         })
-        || around.somebody(ped.position, next)
+        || ped.tactics.rolling().is_none() && around.somebody(ped.position, next)
         || player.is_some_and(|at| {
             at.distance(next) < BODIES && at.distance(next) < at.distance(ped.position)
         });
@@ -2177,6 +2322,44 @@ pub fn hear_shots(
         }
     }
     rouse_gang(&attacked, peds.iter_mut().map(|(_, ped)| ped));
+}
+
+/// Those with guns look out for what the player blows up.
+#[allow(clippy::too_many_arguments)]
+pub fn watch_out(
+    mut shots: MessageReader<Shot>,
+    thrown: Query<&Thrown>,
+    (weapons, player, camera): (Res<WeaponState>, Res<PlayerState>, Res<CameraRig>),
+    world: Res<CollisionWorld>,
+    crime: Res<Crime>,
+    mut peds: Query<&mut Ped>,
+) {
+    let mut rng = rand::thread_rng();
+    let here = player.position();
+    let rockets: Vec<Shot> = shots.read().filter(|shot| shot.by_player() && shot.explodes()).copied().collect();
+    let aimed = weapons.threatening() && weapons.loaded().is_some_and(|(kind, _)| kind.blows_up());
+    if rockets.is_empty() && thrown.is_empty() && !aimed {
+        return;
+    }
+    for mut ped in &mut peds {
+        if !ped.aims(crime.wanted) || matches!(ped.kind, PedKind::Clerk(_)) {
+            continue;
+        }
+        let (at, who) = (ped.position, ped.marksman());
+        let rocket = rockets.iter().find(|shot| shot.comes_near(at) && world.sees(shot.from.truncate(), at));
+        let grenade = thrown.iter().map(Thrown::lands).find(|spot| spot.distance(at) < GRENADES_SCARE);
+        if let Some(shot) = rocket {
+            ped.tactics.warn(Danger::Rocket, shot.towards(), at - shot.from.truncate(), who, &mut rng);
+        } else if let Some(spot) = grenade {
+            ped.tactics.warn(Danger::Grenade, (at - spot).normalize_or(Vec2::X), at - spot, who, &mut rng);
+        } else if aimed
+            && at.distance(here) < ROCKETS_SCARE
+            && tactics::points_at(here, camera.yaw, at, 12.0)
+            && world.sees(here, at)
+        {
+            ped.tactics.warn(Danger::Aimed, direction_vector(camera.yaw), at - here, who, &mut rng);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2299,6 +2482,7 @@ mod tests {
             brawl: 0,
             punch: 0,
             stay: None,
+            tactics: Tactics::default(),
             figure: Entity::PLACEHOLDER,
         }
     }
@@ -2322,6 +2506,8 @@ mod tests {
             .insert_resource(GameAudio::silent())
             .insert_resource(player)
             .init_resource::<Crime>()
+            .init_resource::<WeaponState>()
+            .init_resource::<CameraRig>()
             .init_resource::<Escape>()
             .init_resource::<Squads>()
             .add_message::<Harm>()
@@ -2329,7 +2515,7 @@ mod tests {
             .add_message::<Shot>()
             .add_message::<Provoked>()
             .add_message::<Slain>()
-            .add_systems(Update, (suffer, live).chain());
+            .add_systems(Update, (watch_out, suffer, live).chain());
         let people = people
             .into_iter()
             .map(|ped| {
@@ -2479,7 +2665,8 @@ mod tests {
             app.update();
         }
         assert_eq!(app.world().resource::<Messages<Shot>>().len(), 0);
-        for _ in 0..150 {
+        // First he may look for cover.
+        for _ in 0..500 {
             app.update();
             if !app.world().resource::<Messages<Shot>>().is_empty() {
                 return;
@@ -2870,5 +3057,118 @@ mod tests {
             stars.push(app.world().resource::<Crime>().wanted);
         }
         assert_eq!(stars, [0, 0, 1, 1, 1, 2]);
+    }
+
+    /// The beach: nothing but open ground.
+    const BEACH: Vec2 = Vec2::new(4500.0, 9400.0);
+
+    /// Officers so far from a player on the beach, at three stars.
+    fn shootout(offsets: &[Vec2], cars: &[(Vec2, f32)]) -> (App, Vec<Entity>) {
+        let cops = offsets.iter().map(|offset| {
+            Ped { health: 5000.0, ..Ped::for_tests(PedKind::Law(Crew::Cop), BEACH + *offset) }
+        });
+        let (mut app, people) = fight(cops);
+        app.world_mut().resource_mut::<PlayerState>().place(BEACH, 0.0);
+        app.world_mut().resource_mut::<Crime>().set_wanted(3);
+        app.world_mut().resource_mut::<Crime>().god = true;
+        for (offset, heading) in cars {
+            let car = crate::vehicles::parked(&crate::vehicles::MUSTANG, BEACH + *offset, *heading);
+            app.world_mut().spawn(car);
+        }
+        (app, people)
+    }
+
+    #[test]
+    fn officers_crouch_behind_cars_and_get_up_to_shoot() {
+        let offsets = [Vec2::new(230.0, -30.0), Vec2::new(240.0, 0.0), Vec2::new(230.0, 30.0)];
+        let (mut app, cops) = shootout(&offsets, &[(Vec2::new(170.0, 0.0), 90.0)]);
+        let (mut ducked, mut fired_over) = (0, 0);
+        let mut seen = app.world().resource::<Messages<Shot>>().get_cursor_current();
+        for _ in 0..1500 {
+            app.update();
+            let shots: Vec<Shot> = seen.read(app.world().resource::<Messages<Shot>>()).copied().collect();
+            fired_over += shots.iter().filter(|shot| shot.from.z > 23.5).count();
+            for cop in &cops {
+                let cop = ped(&app, *cop);
+                if cop.lies_low() && cop.tactics.rolling().is_none() {
+                    ducked += 1;
+                    let corner = !app.world().resource::<CollisionWorld>().sees(cop.tactics.spot().unwrap(), BEACH);
+                    assert!(corner || cop.position.x > BEACH.x + 170.0, "{}", cop.position - BEACH);
+                    assert!(!cop.covers(cop.position, 26.0) && cop.covers(cop.position, 12.0));
+                }
+            }
+        }
+        assert!(ducked > 200 && fired_over > 3, "{ducked} steps down, {fired_over} shots over the car");
+    }
+
+    #[test]
+    fn some_go_around_the_player() {
+        let offsets: Vec<Vec2> = (0..6).map(|n| Vec2::new(210.0, n as f32 * 30.0 - 75.0)).collect();
+        let (mut app, cops) = shootout(&offsets, &[]);
+        let mut most = 0;
+        for _ in 0..900 {
+            app.update();
+            most = most.max(cops.iter().filter(|cop| ped(&app, **cop).tactics.flanking()).count());
+        }
+        assert!((1..=3).contains(&most), "{most} at once");
+        let sides: Vec<f32> = cops
+            .iter()
+            .map(|cop| vector_direction(ped(&app, *cop).position - BEACH))
+            .collect();
+        let widest = sides
+            .iter()
+            .flat_map(|one| sides.iter().map(|other| turn_between(*one, *other).abs()))
+            .fold(0.0, f32::max);
+        assert!(widest > 70.0, "from all sides: {sides:?}");
+    }
+
+    #[test]
+    fn a_rocket_sends_them_rolling() {
+        let (mut rolled, tries) = (0, 40);
+        let (mut app, cops) = shootout(&[Vec2::new(260.0, 0.0)], &[]);
+        for _ in 0..tries {
+            let mut cop = app.world_mut().get_mut::<Ped>(cops[0]).unwrap();
+            (cop.position, cop.tactics) = (BEACH + Vec2::new(260.0, 0.0), Tactics::default());
+            app.update();
+            app.world_mut().write_message(Shot::rocket_for_tests(BEACH, Vec2::X));
+            let before = ped(&app, cops[0]).position;
+            let mut rolls = false;
+            for _ in 0..20 {
+                app.update();
+                rolls |= ped(&app, cops[0]).tactics.rolling().is_some();
+            }
+            assert_eq!(ped(&app, cops[0]).exposed() < 1.0, ped(&app, cops[0]).lies_low());
+            if rolls {
+                rolled += 1;
+                let aside = (ped(&app, cops[0]).position - before).y.abs();
+                assert!(aside > 60.0, "{aside}");
+            }
+        }
+        assert!((12..36).contains(&rolled), "{rolled} of {tries}");
+    }
+
+    #[test]
+    fn some_go_for_a_friend_of_the_player() {
+        let offsets: Vec<Vec2> = (0..5).map(|n| Vec2::new(180.0, n as f32 * 30.0 - 60.0)).collect();
+        let (mut app, cops) = shootout(&offsets, &[]);
+        let friend = app.world_mut().spawn(Companion::for_tests(BEACH + Vec2::new(20.0, 110.0))).id();
+        let (mut at_friend, mut at_player) = (0, 0);
+        for _ in 0..900 {
+            app.update();
+            for cop in &cops {
+                match ped(&app, *cop).tactics.foe {
+                    Some(foe) => {
+                        assert_eq!(foe, friend);
+                        at_friend += 1;
+                    }
+                    None => at_player += 1,
+                }
+            }
+        }
+        assert!(at_friend > 300 && at_player > 1000, "{at_friend} and {at_player}");
+        // Somebody on the ground is left alone.
+        app.world_mut().get_mut::<Companion>(friend).unwrap().hurt(1000.0);
+        app.update();
+        assert!(cops.iter().all(|cop| ped(&app, *cop).tactics.foe.is_none()));
     }
 }
