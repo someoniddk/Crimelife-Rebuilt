@@ -172,6 +172,9 @@ impl PadButton {
     }
 }
 
+/// Jumping while aiming is a dodge roll.
+const ROLL: u16 = 1 << PadButton::LeftTrigger as u16 | 1 << PadButton::West as u16;
+
 /// The buttons that do something, on foot or at the wheel.
 pub fn buttons(action: Action, driving: bool) -> &'static [PadButton] {
     use Action as A;
@@ -218,6 +221,8 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
             ("Look around", "RIGHT STICK".into()),
             ("Run", format!("{} / CLICK STICK", foot(Action::Run))),
             ("Jump", foot(Action::Jump)),
+            ("Crouch / get up", "CLICK RIGHT STICK".into()),
+            ("Dodge roll", format!("{} + {}", foot(Action::Aim), foot(Action::Jump))),
             ("Shoot / punch", foot(Action::Fire)),
             ("Aim", foot(Action::Aim)),
             ("Change weapon", both.join(" / ")),
@@ -305,6 +310,8 @@ pub struct Pad {
     pub right: Vec2,
     /// Clicking the stick makes the player run until it is let go.
     running: bool,
+    /// Clicking the other one makes the player crouch until it is clicked again.
+    crouching: bool,
     /// Weapons to go on, or back.
     pub next_weapon: i32,
     /// Names of what is connected, and whose buttons it has.
@@ -332,6 +339,13 @@ pub struct Typing {
 impl Pad {
     pub fn doing(&self, action: Action, driving: bool) -> bool {
         let active = self.held & !self.spent;
+        let rolls = !driving && active & ROLL == ROLL;
+        match action {
+            Action::Dodge => return rolls,
+            Action::Jump if rolls => return false,
+            Action::Crouch => return self.crouching && !driving,
+            _ => {}
+        }
         action == Action::Run && self.running && !driving
             || buttons(action, driving).iter().any(|button| active & button.bit() != 0)
     }
@@ -627,6 +641,12 @@ pub fn read_pad(
         && !sits
         && scene == Scene::Game
         && pad.left.length() > 0.3;
+    // Whoever runs has got up.
+    let runs = pad.doing(Action::Run, sits);
+    pad.crouching = (pad.crouching != fresh(PadButton::RightStick))
+        && !sits
+        && !runs
+        && matches!(scene, Scene::Game | Scene::Phone);
 
     let cross = |plus: PadButton, minus: PadButton| {
         (pad.held & plus.bit() != 0) as i32 - (pad.held & minus.bit() != 0) as i32

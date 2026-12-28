@@ -200,7 +200,8 @@ fn help(settings: &Settings) -> [String; 4] {
             .to_string(),
         settings.fill(
             "Get in and out with {enter}, pay with {pay}, start a side job with {job} \
-             and look at the map with {map}. {phone} opens this phone, and answers it.",
+             and look at the map with {map}. {phone} opens this phone, and answers it.\n\
+             {crouch} makes you harder to hit, and {dodge} rolls out of the way of bullets.",
         ),
         settings.fill(
             "FRIENDS come when you call them: they follow you, ride with you, go into \

@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use rand::Rng;
 use std::collections::HashMap;
 
+use crate::aim::{self, Marksman};
 use crate::audio::{GameAudio, Sfx};
 use crate::chatter::{Occasion, Provoked};
 use crate::cities::City;
@@ -2001,6 +2002,7 @@ fn brawl(ped: &mut Ped, player: &PlayerState, around: &Around) -> bool {
     let in_reach = distance <= blow.reach()
         && player.z < 20.0
         && !player.down()
+        && !player.dodging()
         && around.world.sees(here, there);
     if ped.punch == 0 && !in_reach {
         return false;
@@ -2023,7 +2025,7 @@ fn hunt(
     let to_player = player.position() - ped.position;
     let distance = to_player.length();
     let heading = vector_direction(to_player);
-    close_in(ped, player.position(), 90.0, speed, around, ways);
+    close_in(ped, player.position(), aim::CLOSE, speed, around, ways);
 
     let crew = ped.kind.crew();
     let gun = ped.gun.unwrap_or(WeaponKind::Pistol);
@@ -2035,19 +2037,19 @@ fn hunt(
         Some(Crew::Army) => (58.0, 1.0),
     };
     ped.trigger += gain;
-    if ped.trigger <= patience || distance > 200.0 {
+    if ped.trigger <= patience || distance > aim::RANGE {
         return;
     }
     if !around.world.sees(ped.position, player.position()) {
         return;
     }
     let muzzle = ped.position + direction_vector(heading) * 17.0;
-    let mut target = player.chest();
-    if crew.is_none() {
-        // Gangsters are no trained marksmen.
-        let side = direction_vector(heading + 90.0) * rng.gen_range(-16.0..16.0);
-        target += side.extend(0.0);
-    }
+    let marksman = match (crew, ped.kind) {
+        (Some(crew), _) => Marksman::Law(crew),
+        (None, PedKind::Man(_)) => Marksman::Townsman,
+        _ => Marksman::Gang,
+    };
+    let target = marksman.aim(player.chest(), heading, distance, player.crouching(), rng);
     shots.write(Shot::by_enemy(around.me, crew, gun, muzzle, target));
     ped.burst += 1;
     let keeps_firing =

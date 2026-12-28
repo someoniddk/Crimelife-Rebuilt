@@ -25,8 +25,9 @@ use crate::pad::Pad;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::progress::Progress;
 use crate::rig::{
-    approach, figure_at, spawn_look, Pose, Sockets, LEAN, LEFT_ARM, LEFT_FOREARM, LEFT_SHIN,
+    approach, figure_at, spawn_look, Pose, Sockets, CROUCH, CROUCH_WALK, LEAN, LEFT_ARM, LEFT_FOREARM, LEFT_SHIN,
     LEFT_THIGH, PLAYER_RUN, PLAYER_WALK, RIGHT_ARM, RIGHT_FOREARM, RIGHT_SHIN, RIGHT_THIGH,
+    STANDING_WAIST, TUCKED,
 };
 use crate::settings::Settings;
 use crate::steps::{Presses, Stepped};
@@ -99,6 +100,22 @@ const MOUSE_TURN: f32 = 1.0 / 12.0;
 /// Degrees per second with the stick of a controller pushed all the way.
 const STICK_TURN: f32 = 190.0;
 const EYE_HEIGHT: f32 = 32.0;
+
+/// `if crouch=1 { if speed>2 then speed=1.98; }` in Crimelife 2.
+const CROUCH_SPEED: f32 = 1.98;
+/// `crouch*16`: leaning forwards.
+const CROUCH_LEAN: f32 = -16.0;
+pub const CROUCHING_HEIGHT: f32 = 31.0;
+/// A dodge roll: its length, its speed at first and at last, and the steps in
+/// which nothing hits the player. Then the player has to get their breath back.
+const ROLL_STEPS: u32 = 15;
+const ROLL_SPEED: [f32; 2] = [8.5, 5.0];
+const DODGE_STEPS: u32 = 11;
+const ROLL_PAUSE: u32 = 14;
+/// The middle of the rolled up figure, forwards and up.
+const ROLL_MIDDLE: Vec2 = Vec2::new(4.0, 15.0);
+/// It takes about this long to stand upright again.
+const SHIFT_STEPS: u32 = 14;
 const EYE_DISTANCE: f32 = 64.0;
 const AIM_SHOULDER: f32 = 10.0;
 const NORMAL_VIEW: f32 = 50.0;
@@ -133,6 +150,42 @@ pub struct PlayerState {
     swim: Option<Swim>,
     /// The trainer lets the player fly about, outdoors.
     pub flying: bool,
+    crouched: bool,
+    roll: Option<Roll>,
+    /// Steps until the next roll.
+    winded: u32,
+    /// Steps in which the limbs still move faster, to get down or up again.
+    shifting: u32,
+    /// How much lower than standing the body is.
+    lowered: f32,
+}
+
+/// A dodge roll, head over heels.
+#[derive(Clone, Copy, Debug)]
+struct Roll {
+    way: Vec2,
+    /// For how many steps now.
+    steps: u32,
+}
+
+impl Roll {
+    fn speed(self) -> f32 {
+        let done = self.steps as f32 / ROLL_STEPS as f32;
+        ROLL_SPEED[0] + (ROLL_SPEED[1] - ROLL_SPEED[0]) * done
+    }
+
+    /// Turns the figure about its middle and keeps it on the ground.
+    fn turned(self, pose: &Pose) -> Transform {
+        let done = self.steps as f32 / ROLL_STEPS as f32;
+        let angle = 360.0 * done * done * (3.0 - 2.0 * done);
+        let middle = Vec3::new(ROLL_MIDDLE.x, ROLL_MIDDLE.y, 0.0);
+        let turn = Quat::from_rotation_z(-angle.to_radians());
+        let mut at = Transform::from_translation(middle - turn * middle).with_rotation(turn);
+        // On the feet at first and at last, as everywhere else.
+        let share = (4.0 * done.min(1.0 - done)).min(1.0);
+        at.translation.y -= pose.lowest(at) * share;
+        at
+    }
 }
 
 /// A fall, from where to where.
@@ -244,6 +297,11 @@ impl Default for PlayerState {
             held: false,
             swim: None,
             flying: false,
+            crouched: false,
+            roll: None,
+            winded: 0,
+            shifting: 0,
+            lowered: 0.0,
         }
     }
 }
@@ -255,8 +313,36 @@ impl PlayerState {
 
     /// Where the police aim, in room coordinates.
     pub fn chest(&self) -> Vec3 {
-        let height = if self.driving { 14.0 } else { 20.0 };
+        let height = match () {
+            _ if self.driving => 14.0,
+            _ if self.crouched || self.rolling() => 15.0,
+            _ => 20.0,
+        };
         Vec3::new(self.x, self.y, self.z + height)
+    }
+
+    /// Bullets above this fly over the player's head.
+    pub fn height(&self) -> f32 {
+        if self.crouched || self.rolling() { CROUCHING_HEIGHT } else { 36.0 }
+    }
+
+    /// Hard to hit.
+    pub fn crouching(&self) -> bool {
+        self.crouched
+    }
+
+    pub fn rolling(&self) -> bool {
+        self.roll.is_some()
+    }
+
+    /// No bullet and no fist hits the player right now.
+    pub fn dodging(&self) -> bool {
+        self.roll.is_some_and(|roll| roll.steps <= DODGE_STEPS)
+    }
+
+    /// How much lower than standing the upper body is.
+    pub fn lowered(&self) -> f32 {
+        self.lowered
     }
 
     pub fn root(&self) -> Transform {
@@ -412,6 +498,8 @@ pub struct CameraRig {
     pub scoped: bool,
     /// How far the eye is over the right (1) or left (-1) shoulder.
     shoulder: f32,
+    /// How far the eye has come down with a player who crouches.
+    lowered: f32,
 }
 
 impl Default for CameraRig {
@@ -426,6 +514,7 @@ impl Default for CameraRig {
             drive_room: 1.0,
             scoped: false,
             shoulder: 0.0,
+            lowered: 0.0,
         }
     }
 }
@@ -436,7 +525,7 @@ impl CameraRig {
         let (sin, cos) = self.pitch.to_radians().sin_cos();
         let way = (direction_vector(self.yaw) * cos).extend(sin);
         let right = direction_vector(self.yaw - 90.0) * AIM_SHOULDER * self.shoulder;
-        let mut eye = at + Vec3::Z * EYE_HEIGHT - way * self.distance + right.extend(0.0);
+        let mut eye = at + Vec3::Z * (EYE_HEIGHT - self.lowered) - way * self.distance + right.extend(0.0);
         eye.z = eye.z.max(1.5);
         (eye, way)
     }
@@ -469,7 +558,8 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         commands.entity(root).insert(Visibility::Hidden);
     }
     let sockets = Hero::ALL.map(|hero| {
-        let look = commands.spawn((Look(hero), ChildOf(root))).id();
+        let still = Stepped::new(Transform::IDENTITY);
+        let look = commands.spawn((Look(hero), still, ChildOf(root))).id();
         let outfit = hero.outfit(&mut library);
         let sockets = spawn_look(&mut commands, root, look, &outfit);
         hero.put_on_shoes(&mut commands, &mut library, &sockets);
@@ -666,6 +756,7 @@ pub fn walk(
         return;
     }
     let jump = std::mem::take(&mut presses.jump);
+    let dodge = std::mem::take(&mut presses.dodge);
     if state.let_go() || frozen() || driving.active.is_some() {
         return;
     }
@@ -676,6 +767,9 @@ pub fn walk(
         tumble(&mut state, &mut pose, Tumble { steps: fall.steps + 1, ..fall }, crime.alive());
         stepped.set(state.root());
         return;
+    }
+    if !crime.alive() {
+        (state.crouched, state.roll, state.lowered) = (false, None, 0.0);
     }
     if !crime.alive() && state.waking {
         pose.stand();
@@ -711,13 +805,33 @@ pub fn walk(
     };
     let running = doing.pressed(Action::Run) && !weapons.aiming();
     if state.flying && state.x < INDOORS {
+        (state.crouched, state.roll) = (false, None);
         fly(&mut state, &doing, input * pace, running);
-        move_limbs(&state, &mut pose, false);
+        move_limbs(&state, &mut pose, false, false);
         stepped.set(state.root());
         return;
     }
     let swimming = state.swimming();
-    if swimming {
+    let grounded = state.on_ground && !swimming;
+    let striking = fists.facing().is_some();
+    state.winded = state.winded.saturating_sub(1);
+    // Nobody jumps out of a crouch; as in Crimelife 2, one has to get up.
+    let begins = dodge || jump && state.crouched;
+    if begins && grounded && !striking && state.roll.is_none() && state.winded == 0 {
+        // Without a direction to go, to where the player looks.
+        let way = if input == Vec2::ZERO { direction_vector(state.dir) } else { input };
+        state.roll = Some(Roll { way, steps: 0 });
+    }
+    state.roll = state.roll.filter(|roll| grounded && roll.steps < ROLL_STEPS);
+    if let Some(roll) = &mut state.roll {
+        roll.steps += 1;
+        state.winded = ROLL_PAUSE;
+    }
+    state.crouched =
+        doing.pressed(Action::Crouch) && grounded && !striking && state.roll.is_none();
+    if let Some(roll) = state.roll {
+        state.vel = roll.way * roll.speed();
+    } else if swimming {
         // Each key adds 1 to the motion, and letting go of them stops it.
         let top = if running { SWIM_RUN_SPEED } else { SWIM_SPEED * pace };
         state.vel = if input == Vec2::ZERO {
@@ -726,7 +840,11 @@ pub fn walk(
             (state.vel + input).clamp_length_max(top)
         };
     } else {
-        let top = if running { RUN_SPEED } else { WALK_SPEED * pace };
+        let top = match running {
+            _ if state.crouched => CROUCH_SPEED * pace,
+            true => RUN_SPEED,
+            false => WALK_SPEED * pace,
+        };
         state.vel += input;
         state.vel *= if input == Vec2::ZERO { 0.8 } else { 0.97 };
         state.vel = state.vel.clamp_length_max(top);
@@ -735,7 +853,7 @@ pub fn walk(
         }
     }
 
-    if jump && state.on_ground && !swimming {
+    if jump && grounded && !state.crouched && state.roll.is_none() {
         state.vertical_vel = JUMP_SPEED;
         state.on_ground = false;
     }
@@ -749,7 +867,9 @@ pub fn walk(
         }
     }
 
-    if weapons.aiming() {
+    if let Some(roll) = state.roll {
+        state.dir = vector_direction(roll.way);
+    } else if weapons.aiming() {
         state.dir = rig.yaw;
     } else if let Some(facing) = fists.facing() {
         state.dir = facing;
@@ -786,7 +906,7 @@ pub fn walk(
     // `global.playersteps`, which only counts on land.
     progress.walked += match state.vel.length() {
         _ if swimming => 0.0,
-        speed if running && speed > 5.0 => 0.4,
+        speed if running && speed > 5.0 && !state.rolling() => 0.4,
         speed if speed > 0.5 => 0.2,
         _ => 0.0,
     };
@@ -819,13 +939,40 @@ pub fn walk(
     } else if !swimming && wet && state.on_ground {
         state.swim = Some(Swim::default());
     }
+    let low = state.crouched || state.rolling();
+    state.shifting = if low { SHIFT_STEPS } else { state.shifting.saturating_sub(1) };
+    (pose.max_change, pose.waist_change) = match () {
+        _ if state.rolling() => (26.0, 2.2),
+        _ if state.shifting > 0 => (10.0, 1.2),
+        _ => (5.0, 0.5),
+    };
     if state.swimming() {
         swim_limbs(&mut state, &mut pose, running);
     } else {
-        move_limbs(&state, &mut pose, running);
+        move_limbs(&state, &mut pose, running, weapons.aiming());
         fists.show(&mut pose);
     }
+    state.lowered = if state.shifting > 0 { (STANDING_WAIST - pose.waist).max(0.0) } else { 0.0 };
     stepped.set(state.root());
+}
+
+/// Shows the dodge roll on the figure, and not on its shadow.
+pub fn roll_over(
+    audio: Res<GameAudio>,
+    state: Res<PlayerState>,
+    poses: Query<&Pose, With<Player>>,
+    mut looks: Query<&mut Stepped, With<Look>>,
+) {
+    if state.roll.is_some_and(|roll| roll.steps == 1) {
+        audio.play(Sfx::Swing);
+    }
+    let at = match (state.roll, poses.single()) {
+        (Some(roll), Ok(pose)) => roll.turned(pose),
+        _ => Transform::IDENTITY,
+    };
+    for mut look in &mut looks {
+        look.set(at);
+    }
 }
 
 /// The trainer's flight: no walls, no gravity, never into the sea.
@@ -1025,14 +1172,31 @@ pub fn stroll(state: &mut PlayerState, pose: &mut Pose, stepped: &mut Stepped, g
         state.dir = vector_direction(state.vel);
     }
     (state.x, state.y) = (state.position() + state.vel).into();
-    move_limbs(state, pose, false);
+    move_limbs(state, pose, false, false);
     stepped.set(state.root());
 }
 
-fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool) {
+fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool, aiming: bool) {
     let speed = state.vel.length();
     let moving = speed > 0.08;
-    if moving && running {
+    if state.rolling() {
+        pose.stand();
+        // Out of the ball again to land on the feet.
+        let opens = state.roll.is_some_and(|roll| roll.steps + 4 > ROLL_STEPS);
+        pose.goal = if opens { CROUCH } else { TUCKED };
+    } else if state.crouched {
+        if moving {
+            pose.stride(&CROUCH_WALK, speed / 10.0, CROUCH_LEAN - speed);
+        } else {
+            pose.phase = 0.5;
+            pose.goal = CROUCH;
+            pose.goal[LEAN] = CROUCH_LEAN;
+        }
+        if aiming {
+            // The gun is held level.
+            pose.goal[LEAN] = 0.0;
+        }
+    } else if moving && running {
         pose.stride(&PLAYER_RUN, speed / 17.0, -speed);
     } else if moving {
         pose.stride(&PLAYER_WALK, speed / 10.0, -speed);
@@ -1056,8 +1220,9 @@ fn move_limbs(state: &PlayerState, pose: &mut Pose, running: bool) {
     pose.step();
     // `fkxrot`: the forearms roll with the lean of the body.
     let roll = -pose.rot[LEAN] * 1.25;
-    pose.forearm_roll = if moving && roll <= 24.0 { roll } else { 0.0 };
-    pose.leg_spread = if moving && running { 3.0 } else { 0.0 };
+    let upright = state.shifting == 0;
+    pose.forearm_roll = if moving && upright && roll <= 24.0 { roll } else { 0.0 };
+    pose.leg_spread = if moving && running && upright { 3.0 } else { 0.0 };
 }
 
 pub(crate) fn blocked_at(collision: &CollisionWorld, x: f32, y: f32, radius: f32) -> bool {
@@ -1092,7 +1257,7 @@ pub fn camera_follow(
     time: Res<Time>,
     mut rig: ResMut<CameraRig>,
     driving: Res<DrivingState>,
-    weapons: Res<WeaponState>,
+    (weapons, state): (Res<WeaponState>, Res<PlayerState>),
     collision: Res<CollisionWorld>,
     vehicles: Query<(&Vehicle, &Transform), (Without<FollowCamera>, Without<Player>)>,
     player: Query<&Transform, (With<Player>, Without<FollowCamera>)>,
@@ -1104,6 +1269,8 @@ pub fn camera_follow(
     let ease = 1.0 - (-12.0 * time.delta_secs()).exp();
     let aiming = weapons.sighting() && driving.active.is_none();
     rig.aim += (aiming as i32 as f32 - rig.aim) * ease;
+    let lowered = if driving.active.is_some() { 0.0 } else { state.lowered() };
+    rig.lowered += (lowered - rig.lowered) * ease;
 
     rig.scoped = false;
     let mut view = NORMAL_VIEW + (AIM_VIEW - NORMAL_VIEW) * rig.aim;
@@ -1143,7 +1310,7 @@ pub fn camera_follow(
         rig.distance = EYE_DISTANCE;
         rig.shoulder = 0.0;
         let (eye, _) = rig.sight(at);
-        let pivot = at + Vec3::Z * EYE_HEIGHT;
+        let pivot = at + Vec3::Z * (EYE_HEIGHT - rig.lowered);
         let hidden = |point: Vec3| {
             collision.hides(point)
                 || vehicles.iter().any(|(vehicle, _)| {
@@ -1471,5 +1638,121 @@ mod tests {
         let near = wall + Vec2::new(0.0, 40.0);
         let to = thrown_to(&world, near, Vec2::NEG_Y, 170.0, |_| false);
         assert!(to.is_none_or(|to| to.y > wall.y && !solid_at(&world, to.x, to.y, 7.0)));
+    }
+
+    /// Open ground in Seaside City with nobody about.
+    const OPEN: Vec2 = Vec2::new(SPAWN_X, SPAWN_Y);
+
+    fn pose(app: &mut App) -> [f32; 2] {
+        let mut poses = app.world_mut().query_filtered::<&Pose, With<Player>>();
+        let pose = poses.single(app.world()).unwrap();
+        [pose.waist, pose.rot[LEAN]]
+    }
+
+    #[test]
+    fn crouching_is_low_and_slow_and_ends_with_the_key() {
+        let mut app = walker(OPEN, 0.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Crouch);
+        let state = steps(&mut app, 20);
+        assert!(state.crouching() && state.height() < 36.0 && state.chest().z < 20.0);
+        assert!(state.lowered() > 3.0, "{}", state.lowered());
+        let [waist, lean] = pose(&mut app);
+        assert!(waist < STANDING_WAIST - 3.0 && lean == CROUCH_LEAN, "{waist} {lean}");
+        // Neither running nor jumping while down there.
+        for action in [Action::Forward, Action::Run] {
+            app.world_mut().resource_mut::<Doing>().press(action);
+        }
+        let state = steps(&mut app, 20);
+        assert!((1.8..2.0).contains(&state.vel.length()), "{}", state.vel);
+        app.world_mut().resource_mut::<Doing>().release(Action::Crouch);
+        let state = steps(&mut app, 25);
+        assert!(!state.crouching() && state.lowered() == 0.0 && state.vel.length() > 5.0);
+        assert!(pose(&mut app)[0] > 10.0);
+    }
+
+    #[test]
+    fn a_roll_goes_where_the_keys_say_and_nothing_hits_meanwhile() {
+        let mut app = walker(OPEN, 0.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Left);
+        app.world_mut().resource_mut::<Presses>().dodge = true;
+        let state = steps(&mut app, 1);
+        assert!(state.rolling() && state.dodging() && state.dir == 90.0);
+        // A second press during it does nothing.
+        app.world_mut().resource_mut::<Presses>().dodge = true;
+        let state = steps(&mut app, DODGE_STEPS as usize);
+        assert!(state.rolling() && !state.dodging());
+        app.world_mut().resource_mut::<Doing>().release(Action::Left);
+        let state = steps(&mut app, (ROLL_STEPS - DODGE_STEPS) as usize);
+        assert!(!state.rolling() && state.z == 0.0);
+        let far = OPEN.y - state.y;
+        assert!((85.0..130.0).contains(&far) && (state.x - OPEN.x).abs() < 1.0, "{far}");
+        // Not again at once, but after a moment.
+        app.world_mut().resource_mut::<Presses>().dodge = true;
+        assert!(!steps(&mut app, 1).rolling());
+        steps(&mut app, ROLL_PAUSE as usize);
+        app.world_mut().resource_mut::<Presses>().dodge = true;
+        assert!(steps(&mut app, 1).rolling());
+    }
+
+    #[test]
+    fn jumping_out_of_a_crouch_is_a_roll() {
+        let mut app = walker(OPEN, 0.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Crouch);
+        steps(&mut app, 5);
+        app.world_mut().resource_mut::<Presses>().jump = true;
+        let state = steps(&mut app, 1);
+        assert!(state.rolling() && state.z == 0.0);
+        // Still held, one is down again afterwards.
+        assert!(steps(&mut app, ROLL_STEPS as usize).crouching());
+    }
+
+    #[test]
+    fn nobody_rolls_through_a_wall_or_after_death() {
+        let world = crate::world::town_collision();
+        for yaw in (0..360).step_by(45) {
+            let mut app = walker(OPEN, yaw as f32);
+            for _ in 0..12 {
+                app.world_mut().resource_mut::<Presses>().dodge = true;
+                app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+                for _ in 0..ROLL_STEPS + ROLL_PAUSE {
+                    let state = steps(&mut app, 1);
+                    assert!(!solid_at(&world, state.x, state.y, WIDTH), "{}", state.position());
+                }
+            }
+        }
+        let mut app = walker(OPEN, 0.0);
+        app.world_mut().resource_mut::<Presses>().dodge = true;
+        steps(&mut app, 3);
+        app.world_mut().resource_mut::<Crime>().hurt(500.0);
+        let state = steps(&mut app, 1);
+        assert!(!state.rolling() && !state.crouching() && state.lowered() == 0.0);
+    }
+
+    #[test]
+    fn the_figure_turns_once_and_stays_on_the_ground() {
+        let mut app = walker(OPEN, 0.0);
+        app.world_mut().resource_mut::<Doing>().press(Action::Forward);
+        app.world_mut().resource_mut::<Presses>().dodge = true;
+        let (mut turned, mut last) = (0.0, Transform::IDENTITY);
+        for step in 1..=ROLL_STEPS {
+            steps(&mut app, 1);
+            let roll = app.world().resource::<PlayerState>().roll.unwrap();
+            let mut poses = app.world_mut().query_filtered::<&Pose, With<Player>>();
+            let pose = poses.single(app.world()).unwrap();
+            let at = roll.turned(pose);
+            let low = pose.lowest(at);
+            // Crimelife 2's crouch puts the toes of one foot down that far.
+            let most = if (4..12).contains(&step) { 0.01 } else { 4.0 };
+            assert!(low.abs() <= most, "{low} in step {step}");
+            let turn = last.rotation.angle_between(at.rotation);
+            assert!(turn < 0.8, "it would be shown the wrong way round");
+            assert!((at.translation - last.translation).length() < 13.0, "{step}");
+            turned += turn;
+            last = at;
+        }
+        assert!((turned - 2.0 * PI).abs() < 0.01, "{turned}");
+        assert!(last.translation.length() < 0.01);
+        // Standing and walking, the feet are where the ground is.
+        assert!(Pose::default().lowest(Transform::IDENTITY).abs() < 0.1);
     }
 }

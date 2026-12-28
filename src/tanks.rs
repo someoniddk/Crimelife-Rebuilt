@@ -7,6 +7,7 @@
 use bevy::prelude::*;
 use rand::Rng;
 
+use crate::aim::stray_shell;
 use crate::crime::Crime;
 use crate::physics::{turn_between, vector_direction};
 use crate::player::PlayerState;
@@ -114,7 +115,8 @@ pub fn fire_at_player(
         let target = hostile.then(|| {
             // Some shells go where the player is, others where they will be.
             let flight = distance / Shot::SHELL_SPEED;
-            here + player.vel * flight * rng.gen_range(0.0..1.0)
+            let ahead = here + player.vel * flight * rng.gen_range(0.0..1.0);
+            stray_shell(ahead, distance, &mut rng)
         });
         // The gun follows the player and not its own guesses.
         let bearing = hostile.then(|| turn_between(tank.motion.heading, vector_direction(way)));

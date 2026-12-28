@@ -60,6 +60,7 @@ pub fn show_steps(time: Res<Time<Fixed>>, mut all: Query<(&Stepped, &mut Transfo
 pub struct Presses {
     pub enter: bool,
     pub jump: bool,
+    pub dodge: bool,
     pub fire: bool,
     pub pay: bool,
     pub phone: bool,
@@ -70,6 +71,7 @@ pub struct Presses {
 pub fn collect_presses(doing: Res<Doing>, mut presses: ResMut<Presses>) {
     presses.enter |= doing.just_pressed(Action::Enter);
     presses.jump |= doing.just_pressed(Action::Jump);
+    presses.dodge |= doing.just_pressed(Action::Dodge);
     presses.pay |= doing.just_pressed(Action::Pay);
     presses.phone |= doing.just_pressed(Action::Phone);
     presses.job |= doing.just_pressed(Action::Job);

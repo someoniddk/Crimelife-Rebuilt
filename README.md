@@ -86,6 +86,10 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![The dealer fires at the player and three friends](docs/new_feud.jpg) | ![The flag over a race and the floppy where you save](docs/new_icons.jpg) |
 
+| Roll out of the way of bullets | Crouch: slower, but harder to hit |
+| --- | --- |
+| ![Eric rolls away from the shots of the police](docs/new_roll.jpg) | ![Franky crouches and aims at the police](docs/new_crouch.jpg) |
+
 | The Horizon phone is back | Friends you can call: Binnibon and Gomez |
 | --- | --- |
 | ![The Horizon phone with its nine icons](docs/new_phone.jpg) | ![Eric with both friends, and the phone's list of friends](docs/new_friends.jpg) |
@@ -256,6 +260,12 @@ None of this was in the original games, or not like this.
   You have to stay inside a box of blue light, which moves on to another place
   every few waves; outside of it you have ten seconds to come back. The police
   keep out of it
+- **Distance counts**: police, soldiers, the West Gang and townspeople hit you
+  from close by, but the further away they are, the more they miss. They open
+  fire from further off than before. Tank shells stray from afar as well
+- **Crouching** from Crimelife 2: you move slowly, but are harder to hit
+- **Dodge rolls**: for most of a roll no bullet and no fist hits you. Fire, cars
+  and explosions still do
 - **Hunted by squads**: police and FBI, the army and the West Gang each move as a
   group, wait for each other and come by different streets. If you block the
   street, their cars ram their way through or go around, and other traffic drives
@@ -317,7 +327,8 @@ Every key can be changed under **Settings > Controls**.
 | Walk | `W` `A` `S` `D` | Drive and steer | `W` `A` `S` `D` or arrows |
 | Run | `Shift` | Handbrake | `Space` |
 | Jump | `Space` | Wheelie (bikes) | `Down` |
-| | | Helicopter: climb / descend | `Space` / `Left Ctrl` |
+| Crouch (hold) | `Left Ctrl` | Helicopter: climb / descend | `Space` / `Left Ctrl` |
+| Dodge roll | `C`, or `Space` while crouching | | |
 | Shoot / aim | Left / right mouse | Horn | `H` |
 | | | Next / previous song | `R` / `T` |
 | | | Radio on or off | `G` |
@@ -347,6 +358,8 @@ controller you are using, and **Settings > Controller** lists them all.
 | Walk, steer / look | Left / right stick | Left / right stick | Left / right stick |
 | Run, handbrake | `A` | `Cross` | `B` |
 | Jump | `X` | `Square` | `Y` |
+| Crouch, get up again | Click right stick | Click right stick | Click right stick |
+| Dodge roll | `LT` + `X` | `L2` + `Square` | `ZL` + `Y` |
 | Get in or out | `Y` | `Triangle` | `X` |
 | Buy or pay | `B` | `Circle` | `A` |
 | Shoot, accelerate | `RT` | `R2` | `ZR` |

@@ -65,6 +65,15 @@ pub const PED_RUN: Stride = Stride {
     rest: [0.0, -40.0, 0.0, -40.0, 0.0, 40.0, 0.0, 40.0],
 };
 
+/// Crimelife 2's `set_crouch_walking` and `set_crouching`.
+pub const CROUCH_WALK: Stride = Stride {
+    swing: [25.0, 25.0, -50.0, 20.0, -15.0, -10.0, 30.0, 10.0],
+    rest: [70.0, -90.0, 35.0, -80.0, 10.0, 70.0, -20.0, 50.0],
+};
+pub const CROUCH: [f32; 9] = [80.0, -90.0, 10.0, -80.0, 10.0, 70.0, -35.0, 50.0, 0.0];
+/// Rolled up like a ball.
+pub const TUCKED: [f32; 9] = [115.0, -130.0, 105.0, -125.0, 60.0, 85.0, 60.0, 85.0, -40.0];
+
 #[derive(Component)]
 pub struct Pose {
     pub rot: [f32; 9],
@@ -113,6 +122,33 @@ impl Pose {
             self.goal[joint] = sin * stride.swing[joint] + stride.rest[joint];
         }
         self.goal[LEAN] = lean;
+    }
+
+    /// The outermost points of the figure, each with how thick it is there.
+    fn outline(&self) -> [(Vec3, f32); 9] {
+        let turn = |degrees: f32| Quat::from_rotation_z(degrees.to_radians());
+        let body = Vec3::Y * (BODY_HEIGHT + self.waist);
+        let up = |forwards: f32, height: f32| {
+            body + turn(self.rot[LEAN]) * Vec3::new(forwards, height, 0.0)
+        };
+        let hip = joined(self, HIP_HEIGHT);
+        let leg = |thigh: usize, shin: usize| {
+            let knee = hip + turn(self.rot[thigh]) * Vec3::NEG_Y * LIMB_LENGTH;
+            let ankle = turn(self.rot[thigh] + self.rot[shin]);
+            let foot = knee + ankle * Vec3::NEG_Y * LIMB_LENGTH;
+            [(knee, 2.0), (foot, 1.0), (foot + ankle * Vec3::X * 4.0, 1.0)]
+        };
+        let [a, b, c] = leg(RIGHT_THIGH, RIGHT_SHIN);
+        let [d, e, f] = leg(LEFT_THIGH, LEFT_SHIN);
+        [(up(0.5, 14.5), 3.5), (up(-0.5, 8.0), 3.0), (up(-0.5, 0.0), 3.0), a, b, c, d, e, f]
+    }
+
+    /// How high above the ground the figure is once it has been moved so.
+    pub fn lowest(&self, moved: Transform) -> f32 {
+        self.outline()
+            .into_iter()
+            .map(|(point, thick)| (moved * point).y - thick)
+            .fold(f32::MAX, f32::min)
     }
 
     /// Ease every joint towards its goal and stand on the lower foot.

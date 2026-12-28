@@ -215,6 +215,11 @@ impl Settings {
                 .replace("{phone}", &format!("'{}'", name(Action::Phone, false)))
                 // Only the fire engine tells how to use it.
                 .replace("{fire}", name(Action::Fire, true))
+                .replace("{crouch}", "Clicking the RIGHT STICK")
+                .replace(
+                    "{dodge}",
+                    &format!("{} + {}", name(Action::Aim, false), name(Action::Jump, false)),
+                )
                 .replace("{next_song}", name(Action::NextSong, true))
                 .replace("{last_song}", name(Action::LastSong, true))
                 .replace("{radio}", name(Action::RadioSwitch, true))
@@ -243,6 +248,8 @@ impl Settings {
             .replace("{last_song}", self.key_label(Action::LastSong))
             .replace("{radio}", self.key_label(Action::RadioSwitch))
             .replace("{phone}", &phone)
+            .replace("{crouch}", &format!("Holding {}", self.key_label(Action::Crouch)))
+            .replace("{dodge}", self.key_label(Action::Dodge))
             .replace("{fire}", &fire)
             .replace("{yes}", "Y / ENTER")
             .replace("{ok}", "ENTER")

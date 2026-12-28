@@ -3,6 +3,7 @@
 
 mod achievements;
 mod actors;
+mod aim;
 mod ambience;
 mod arrival;
 mod audio;
@@ -376,6 +377,7 @@ fn main() {
                 (
                     vehicles::tilt_vehicles,
                     weapons::hold_weapon,
+                    player::roll_over,
                     (npcs::swap_bodies, companions::dress_friends),
                     rig::pose_joints,
                 )

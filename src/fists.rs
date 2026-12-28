@@ -223,6 +223,7 @@ pub fn fight(
         && driving.active.is_none()
         && crime.alive()
         && !player.down()
+        && !player.rolling()
         && !player.swimming()
         && !player.flying
         && !grapple.towing();

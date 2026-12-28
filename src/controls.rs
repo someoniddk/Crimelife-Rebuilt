@@ -21,6 +21,8 @@ pub enum Action {
     Right,
     Run,
     Jump,
+    Crouch,
+    Dodge,
     Accelerate,
     Reverse,
     SteerLeft,
@@ -70,13 +72,15 @@ pub type Pair = [Option<Input>; 2];
 
 impl Action {
     /// In the order of the settings page.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::Forward,
         Self::Back,
         Self::Left,
         Self::Right,
         Self::Run,
         Self::Jump,
+        Self::Crouch,
+        Self::Dodge,
         Self::Accelerate,
         Self::Reverse,
         Self::SteerLeft,
@@ -118,6 +122,8 @@ impl Action {
             Self::Right => "Walk right",
             Self::Run => "Run",
             Self::Jump => "Jump",
+            Self::Crouch => "Crouch",
+            Self::Dodge => "Dodge roll",
             Self::Accelerate => "Accelerate",
             Self::Reverse => "Brake / reverse",
             Self::SteerLeft => "Steer left",
@@ -165,6 +171,8 @@ impl Action {
             Self::Right => one(Key(KeyD)),
             Self::Run => two(ShiftLeft, ShiftRight),
             Self::Jump | Self::Handbrake => one(Key(Space)),
+            Self::Crouch => one(Key(ControlLeft)),
+            Self::Dodge => one(Key(KeyC)),
             Self::Accelerate => two(KeyW, ArrowUp),
             Self::Reverse => two(KeyS, ArrowDown),
             Self::SteerLeft => two(KeyA, ArrowLeft),
@@ -201,7 +209,7 @@ impl Action {
 
     fn on_foot_only(self) -> bool {
         use Action::*;
-        matches!(self, Forward | Back | Left | Right | Run | Jump)
+        matches!(self, Forward | Back | Left | Right | Run | Jump | Crouch | Dodge)
     }
 
     fn at_the_wheel_only(self) -> bool {

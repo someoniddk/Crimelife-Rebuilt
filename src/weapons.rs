@@ -827,7 +827,8 @@ pub(crate) fn use_weapon(
     state.reload = state.reload.saturating_sub(1);
     state.shooting = state.shooting.saturating_sub(1);
     state.kick = (state.kick - 0.25).max(0.0);
-    let ready = driving.active.is_none() && crime.alive() && !player.down();
+    let ready =
+        driving.active.is_none() && crime.alive() && !player.down() && !player.rolling();
     let Some(kind) = state.selected.filter(|_| ready) else {
         state.targeting = false;
         state.shooting = 0;
@@ -922,7 +923,7 @@ fn muzzle(player: &PlayerState, yaw: f32, kind: WeaponKind) -> Vec3 {
     let flat = player.position()
         + direction_vector(yaw) * tip.x
         + direction_vector(yaw - 90.0) * tip.y;
-    flat.extend(player.z + BODY_HEIGHT + STANDING_WAIST + tip.z)
+    flat.extend(player.z - player.lowered() + BODY_HEIGHT + STANDING_WAIST + tip.z)
 }
 
 /// What the middle of the screen points at.
@@ -1027,7 +1028,8 @@ pub(crate) fn fly_bullets(
             bullet.at += shot.way * shot.speed / pieces;
             let (flat, z) = (bullet.at.truncate(), bullet.at.z);
 
-            let actor = actors.iter_mut().find(|(_, actor)| !friendly && actor.covers(flat, z));
+            // What misses the player must not end a mission.
+            let actor = actors.iter_mut().find(|(_, actor)| by_player && actor.covers(flat, z));
             if let Some((who, mut actor)) = actor {
                 spent = true;
                 actor.harm();
@@ -1050,8 +1052,9 @@ pub(crate) fn fly_bullets(
                     harm.write(shot.harms(target, bullet.at));
                 }
             } else if driving.active.is_none()
+                && !player.dodging()
                 && flat.distance(player.position()) < 7.0
-                && (player.z..player.z + 36.0).contains(&z)
+                && (player.z..player.z + player.height()).contains(&z)
             {
                 spent = true;
                 if let Load::Law(damage) = shot.load {
