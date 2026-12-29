@@ -9,7 +9,26 @@ Extract the whole folder and start `crimelife-rebuilt` in it. `README.txt` has t
 details. Windows may warn about an unknown program because the build is not
 signed: choose **More info**, then **Run anyway**.
 
-**New since `v1.0.0-test.3`**
+**New since `v1.0.0-test.4`**
+
+- **A new name**: the program is now called `crimelife-rebuilt`, with a new logo
+  and icon. Your saved games are found as before
+- **Smarter enemies** take cover behind cars and corners, run around your side and
+  dive away from rockets and grenades. They hit less the further away they are
+- **Crouch and dodge roll**, on the keyboard and on controllers
+- **Stand on cars**: jump onto the bonnet or the roof and ride along. Bullets now
+  pass over the low parts of a car
+- **The trainer is a page of the Horizon phone**, also at the wheel and while you
+  lie on the ground
+- **Spawn people** with the trainer: companions who fight for you, normal people, or
+  ones who just stand there
+- **Friends and companions**: some of them join in when you shoot at people, and
+  friends wait in the hall while you bowl
+- Smoother flying, and people in a fist fight circle you and attack in turns
+- An **Android** version is in the works. It is not in this release; the source has
+  what is needed to build it
+
+**New in `v1.0.0-test.4`**
 
 - **The Horizon phone** (`Up` on foot): map, trophies, camera, wallpapers, help,
   and friends to call
