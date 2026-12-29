@@ -4,10 +4,10 @@ CRIMELIFE: REBUILT - TEST BUILD
 This is an early build for testing. Things may be broken.
 
 START
-  Windows   Extract the whole folder, then open crimelife3.exe.
+  Windows   Extract the whole folder, then open crimelife-rebuilt.exe.
             Windows may say it does not know the program, because the build is
             not signed. "More info" and then "Run anyway" starts it.
-  Linux     Extract the folder, then run ./crimelife3 in it.
+  Linux     Extract the folder, then run ./crimelife-rebuilt in it.
             Needs ALSA and udev (nearly every system has them) and X11 or
             XWayland.
 

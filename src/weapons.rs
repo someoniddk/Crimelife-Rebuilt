@@ -467,7 +467,7 @@ const BLAST_NEAR: f32 = 60.0;
 const NEAR_MISS: f32 = 20.0;
 
 /// Somebody pulls a trigger. Room coordinates.
-#[derive(Message, Clone, Copy)]
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
     pub from: Vec3,
     way: Vec3,
@@ -645,6 +645,11 @@ impl Shot {
             gun: Some(gun),
             leans: None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn shooter(&self) -> Option<Entity> {
+        self.shooter
     }
 
     /// Meant for whoever is after the player, and hits nobody else.
@@ -1005,7 +1010,7 @@ fn aim_point(
         let flat = point.truncate();
         let hit = point.z < 0.0
             || world.blocked(flat.x, flat.y) && point.z < world.height_at(flat)
-            || peds.iter().any(|ped| ped.covers(flat, point.z))
+            || peds.iter().any(|ped| !ped.is_companion() && ped.covers(flat, point.z))
             || vehicles.iter().any(|vehicle| {
                 // The roof one stands on is not what one aims at.
                 let below = player.on_deck() && vehicle.covers(player.position(), 1.0);
@@ -1104,7 +1109,8 @@ pub(crate) fn fly_bullets(
                 effects.write(Effect::Blood { at: flat, z, drops: 9 });
             }
             if by_player && !spent {
-                if let Some((target, _)) = peds.iter().find(|(_, ped)| ped.covers(flat, z)) {
+                let hit = |ped: &Ped| !ped.is_companion() && ped.covers(flat, z);
+                if let Some((target, _)) = peds.iter().find(|(_, ped)| hit(ped)) {
                     spent = true;
                     if !rocket {
                         harm.write(shot.harms(target, bullet.at));
@@ -1135,6 +1141,15 @@ pub(crate) fn fly_bullets(
                     friend.hurt(damage);
                 }
                 effects.write(Effect::Blood { at: flat, z, drops: 9 });
+            }
+
+            // The companions of the trainer stand by the player as well.
+            let guard = peds.iter().find(|(_, ped)| ped.is_companion() && ped.covers(flat, z));
+            if let Some((guard, _)) = guard.filter(|_| !spent && !by_player && !friendly) {
+                spent = true;
+                if !rocket {
+                    harm.write(shot.harms(guard, bullet.at));
+                }
             }
 
             let struck = vehicles

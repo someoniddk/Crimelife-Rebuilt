@@ -1,6 +1,7 @@
-//! The trainer, opened as CHEATS on the phone, with the key under Escape or with
-//! the numpad's `*`. In Seaside City it has to be earned with the whole story:
-//! vehicles, flying, the time, money, health, the police, weapons and places.
+//! The trainer: a page of the phone, which the key under Escape and the
+//! numpad's `*` open as well. At the wheel they open the same as a panel. In
+//! Seaside City it has to be earned with the whole story: vehicles, people,
+//! flying, the time, money, health, the police, weapons and places.
 
 use bevy::prelude::*;
 use rand::Rng;
@@ -8,17 +9,19 @@ use rand::Rng;
 use crate::audio::{GameAudio, Sfx};
 use crate::cities::City;
 use crate::clock::Clock;
-use crate::controls::Input;
+use crate::controls::{Action, Input};
 use crate::crime::Crime;
 use crate::dialog::{self, Choice, Dialogs, Menu, MenuKind, Row};
 use crate::interiors::Place;
 use crate::intro::Intro;
 use crate::hud::Notices;
 use crate::library::Library;
-use crate::missions::MISSIONS;
+use crate::missions::{Story, MISSIONS};
 use crate::modelfmt::ModelCache;
+use crate::npcs::{Crew, Mind, NewPed, Ped, PedKind};
+use crate::phone::{Hands, Phone};
 use crate::physics::direction_vector;
-use crate::player::{solid_at, CameraRig, Player, PlayerState, SPAWN_X, SPAWN_Y};
+use crate::player::{solid_at, CameraRig, Player, PlayerState, BODIES, SPAWN_X, SPAWN_Y};
 use crate::progress::Progress;
 use crate::settings::Settings;
 use crate::steps::Stepped;
@@ -33,6 +36,9 @@ use crate::world::CollisionWorld;
 const KEYS: [KeyCode; 2] = [KeyCode::Backquote, KeyCode::NumpadMultiply];
 /// More spawned vehicles than this, and the oldest one goes.
 pub const MOST_SUMMONED: usize = 10;
+/// The same for people, those who lie there dead among them.
+const MOST_PEOPLE: usize = 16;
+const PEOPLE: [&str; 7] = ["TOWNSPERSON", "MAN", "WOMAN", "COP", "FBI AGENT", "SOLDIER", "WEST GANG"];
 const MONEY: [u32; 2] = [1_000, 10_000];
 const PLACES: [&str; 3] = ["HOME", "HOSPITAL", "HELICOPTER"];
 /// How far around the player the jet ski looks for water.
@@ -41,6 +47,9 @@ const WATER_SEARCH: f32 = 700.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Line {
     Spawn,
+    Ped,
+    Mind,
+    Clear,
     Fly,
     Time,
     StopClock,
@@ -52,8 +61,11 @@ enum Line {
     Teleport,
 }
 
-const LINES: [Line; 10] = [
+const LINES: [Line; 13] = [
     Line::Spawn,
+    Line::Ped,
+    Line::Mind,
+    Line::Clear,
     Line::Fly,
     Line::Time,
     Line::StopClock,
@@ -69,18 +81,41 @@ const LINES: [Line; 10] = [
 #[derive(Resource, Default)]
 pub struct Trainer {
     vehicle: usize,
+    person: usize,
+    mind: usize,
     money: usize,
     place: usize,
     /// Spawned so far, to tell the oldest.
     summoned: u64,
+    /// People who come as soon as the town goes on, and where.
+    coming: Vec<(NewPed, Vec2)>,
+    /// What was chosen on the phone: rows, and left, right or neither.
+    asked: Vec<(usize, i32)>,
+    /// What the phone shows.
+    pub entries: Vec<Entry>,
     /// What the last thing done says, on its row.
     note: Option<(Line, String)>,
+}
+
+impl Trainer {
+    pub fn count() -> usize {
+        LINES.len()
+    }
+
+    /// Chosen on the phone. `way` is 0 to do what the row says.
+    pub fn ask(&mut self, row: usize, way: i32) {
+        self.asked.push((row, way));
+    }
+
+    /// The page is opened anew.
+    pub fn forget_note(&mut self) {
+        self.note = None;
+    }
 }
 
 /// Whether one of the trainer's keys was pressed, unless the player has given
 /// it to an action.
 fn trainer_key(keys: &ButtonInput<KeyCode>, settings: &Settings) -> bool {
-    use crate::controls::Action;
     KEYS.into_iter().any(|key| {
         let taken = Action::ALL
             .into_iter()
@@ -106,51 +141,90 @@ struct Shown<'a> {
     trainer: &'a Trainer,
     clock: &'a Clock,
     crime: &'a Crime,
+    settings: &'a Settings,
     flying: bool,
+    /// Of the people spawned so far, those who live.
+    people: usize,
 }
 
-fn rows(shown: &Shown) -> Vec<Row> {
-    let Shown { trainer, clock, crime, flying } = shown;
+/// A row, as the phone and the panel show it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub title: &'static str,
+    pub value: String,
+    /// Left and right change the value.
+    pub turns: bool,
+    pub detail: String,
+}
+
+fn entries(shown: &Shown) -> Vec<Entry> {
+    let Shown { trainer, clock, crime, settings, flying, people } = shown;
     LINES
         .iter()
         .map(|line| {
-            let (title, detail) = match line {
-                Line::Spawn => (
-                    format!("SPAWN  < {} >", SPAWNABLE[trainer.vehicle].label().to_uppercase()),
-                    "Left / right to choose".into(),
-                ),
-                Line::Fly => (
-                    format!("FLY  {}", on_off(*flying)),
-                    "On foot: SPACE up, LEFT CTRL down, SHIFT faster".into(),
-                ),
-                Line::Time => (
-                    format!("TIME  < {:02}:{:02} >", clock.hours, clock.minutes),
-                    "Left / right: an hour back or on".into(),
-                ),
-                Line::StopClock => (format!("STOP THE CLOCK  {}", on_off(clock.stopped)), String::new()),
-                Line::Money => (
-                    format!("MONEY  < +${} >", thousands(MONEY[trainer.money])),
-                    format!("You have ${}", thousands(crime.money)),
-                ),
-                Line::Health => ("HEALTH AND ARMOR".into(), "Both full".into()),
-                Line::Wanted => (
-                    format!("WANTED LEVEL  < {} >", stars(crime.wanted)),
-                    "Left / right to change".into(),
-                ),
-                Line::Weapons => ("ALL WEAPONS".into(), "Every weapon, with plenty of ammo".into()),
-                Line::God => (format!("GOD MODE  {}", on_off(crime.god)), "Nothing hurts you".into()),
-                Line::Teleport => (
-                    format!("TELEPORT  < {} >", PLACES[trainer.place]),
-                    "On foot and outdoors".into(),
-                ),
+            let set = |title, value: String, detail: &str| Entry { title, value, turns: true, detail: detail.into() };
+            let does = |title, value: &str, detail: &str| Entry {
+                title,
+                value: value.into(),
+                turns: false,
+                detail: detail.into(),
             };
-            let detail = match &trainer.note {
-                Some((noted, note)) if noted == line => note.clone(),
-                _ => detail,
+            let entry = match line {
+                Line::Spawn => {
+                    set("SPAWN", SPAWNABLE[trainer.vehicle].label().to_uppercase(), "Puts it beside you")
+                }
+                Line::Ped => set("SPAWN PED", PEOPLE[trainer.person].into(), "Puts them in front of you"),
+                Line::Mind => match Mind::ALL[trainer.mind] {
+                    Mind::Companion => {
+                        set("PED IS", "COMPANION".into(), "Follows you and fights whoever is after you")
+                    }
+                    Mind::Own => set("PED IS", "NORMAL".into(), "Lives like everybody else in town"),
+                    Mind::Blank => set("PED IS", "NO BRAIN".into(), "Just stands there. Nobody minds what you do"),
+                },
+                Line::Clear => does("REMOVE PEDS", &people.to_string(), "Everybody you spawned goes"),
+                Line::Fly => does("FLY", on_off(*flying), &how_to_fly(settings)),
+                Line::Time => {
+                    set("TIME", format!("{:02}:{:02}", clock.hours, clock.minutes), "An hour back or on")
+                }
+                Line::StopClock => does("STOP THE CLOCK", on_off(clock.stopped), "The time stands still"),
+                Line::Money => {
+                    let has = format!("You have ${}", thousands(crime.money));
+                    set("MONEY", format!("+${}", thousands(MONEY[trainer.money])), &has)
+                }
+                Line::Health => does("HEALTH AND ARMOR", "FILL UP", "Both full"),
+                Line::Wanted => set("WANTED LEVEL", stars(crime.wanted), "Left / right to change"),
+                Line::Weapons => does("ALL WEAPONS", "GET THEM", "Every weapon, with plenty of ammo"),
+                Line::God => does("GOD MODE", on_off(crime.god), "Nothing hurts you"),
+                Line::Teleport => set("TELEPORT", PLACES[trainer.place].into(), "On foot and outdoors"),
             };
-            Row { picture: None, title, detail }
+            match &trainer.note {
+                Some((noted, note)) if noted == line => Entry { detail: note.clone(), ..entry },
+                _ => entry,
+            }
         })
         .collect()
+}
+
+fn how_to_fly(settings: &Settings) -> String {
+    match settings.pad {
+        Some(brand) => {
+            let name = |action| crate::pad::buttons(action, false).first().map_or("?", |button| button.label(brand));
+            format!("{} up, click RIGHT STICK down, {} faster", name(Action::Jump), name(Action::Run))
+        }
+        None => {
+            let name = |action| settings.key_label(action);
+            format!("{} up, {} down, {} faster", name(Action::Jump), name(Action::Descend), name(Action::Run))
+        }
+    }
+}
+
+/// The rows of the panel.
+fn rows(entries: &[Entry]) -> Vec<Row> {
+    let title = |entry: &Entry| match entry.turns {
+        true => format!("{}  < {} >", entry.title, entry.value),
+        false => format!("{}  {}", entry.title, entry.value),
+    };
+    entries.iter().map(|entry| Row { picture: None, title: title(entry), detail: entry.detail.clone() }).collect()
 }
 
 fn thousands(amount: u32) -> String {
@@ -170,23 +244,17 @@ pub fn unlocked(progress: &Progress) -> bool {
     progress.city == City::Torina || progress.missions >= MISSIONS
 }
 
-pub fn show(trainer: &mut Trainer, clock: &Clock, crime: &Crime, flying: bool, dialogs: &mut Dialogs) {
-    trainer.note = None;
-    let rows = rows(&Shown { trainer, clock, crime, flying });
-    dialogs.open(Menu { kind: MenuKind::Trainer, title: "TRAINER".into(), rows, cursor: 0 });
-}
-
-/// Opens and closes the trainer.
+/// Opens and closes the trainer with its keys: in the phone, or as a panel
+/// where nobody has a hand free for that.
 #[allow(clippy::too_many_arguments)]
 pub fn open_trainer(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<Settings>,
     audio: Res<GameAudio>,
-    intro: Res<Intro>,
-    clock: Res<Clock>,
+    (intro, story, hands): (Res<Intro>, Res<Story>, Hands),
     crime: Res<Crime>,
     (player, progress): (Res<PlayerState>, Res<Progress>),
-    mut trainer: ResMut<Trainer>,
+    (mut trainer, mut phone): (ResMut<Trainer>, ResMut<Phone>),
     (mut dialogs, mut notices): (ResMut<Dialogs>, ResMut<Notices>),
 ) {
     if !trainer_key(&keys, &settings) {
@@ -205,9 +273,42 @@ pub fn open_trainer(
         audio.play(Sfx::MenuLeave);
         return;
     }
-    show(&mut trainer, &clock, &crime, player.flying, &mut dialogs);
-    dialogs.phone = false;
+    if dialogs.phone && phone.shows_trainer() {
+        dialogs.phone = false;
+        audio.play(Sfx::MenuLeave);
+        return;
+    }
+    trainer.note = None;
+    if hands.free() && !player.down() && !story.ringing {
+        phone.open_trainer();
+        dialogs.phone = true;
+    } else {
+        // `use_trainer` fills it.
+        dialogs.open(Menu { kind: MenuKind::Trainer, title: "TRAINER".into(), rows: Vec::new(), cursor: 0 });
+        dialogs.phone = false;
+    }
     audio.play(Sfx::MenuPick);
+}
+
+/// Open ground for somebody in front of the player, who looks `facing`, or
+/// around them.
+fn standing_room(
+    world: &CollisionWorld,
+    here: Vec2,
+    facing: f32,
+    nearest: f32,
+    taken: impl Fn(Vec2) -> bool,
+) -> Option<Vec2> {
+    (0..5)
+        .flat_map(|ring| (0..16).map(move |turn| (ring, turn)))
+        .map(|(ring, turn)| {
+            // To the left and the right in turn, from the front to the back.
+            let aside = (turn + 1) / 2 * if turn % 2 == 0 { 1 } else { -1 };
+            here + direction_vector(facing + aside as f32 * 22.5) * (nearest + ring as f32 * 24.0)
+        })
+        .find(|at| {
+            !solid_at(world, at.x, at.y, 7.0) && !world.in_sea(*at) && world.sees(here, *at) && !taken(*at)
+        })
 }
 
 /// A place for a vehicle near `around`, facing `facing`: on open ground, or on
@@ -273,16 +374,20 @@ pub fn use_trainer(
     (mut clock, mut crime, mut weapons): (ResMut<Clock>, ResMut<Crime>, ResMut<WeaponState>),
     (mut player, mut camera, driving): (ResMut<PlayerState>, ResMut<CameraRig>, Res<DrivingState>),
     mut trainer: ResMut<Trainer>,
-    mut dialogs: ResMut<Dialogs>,
+    (mut dialogs, settings): (ResMut<Dialogs>, Res<Settings>),
     vehicles: Query<(Entity, &Vehicle, Option<&Summoned>)>,
+    (peds, mut arrivals): (Query<(Entity, &Ped)>, MessageWriter<NewPed>),
     mut body: Query<&mut Stepped, With<Player>>,
 ) {
+    let mut asked = std::mem::take(&mut trainer.asked);
     while let Some(choice) = dialogs.choice(MenuKind::Trainer) {
-        let (row, way) = match choice {
-            Choice::Picked(row) => (row, 0),
-            Choice::Turned(row, way) => (row, way),
-            Choice::Closed => continue,
-        };
+        match choice {
+            Choice::Picked(row) => asked.push((row, 0)),
+            Choice::Turned(row, way) => asked.push((row, way)),
+            Choice::Closed => {}
+        }
+    }
+    for (row, way) in asked {
         let Some(&line) = LINES.get(row) else { continue };
         trainer.note = None;
         let turn = |value: usize, count: usize| (value as i32 + way).rem_euclid(count as i32) as usize;
@@ -301,6 +406,31 @@ pub fn use_trainer(
             (Line::Spawn, _) => {
                 trainer.vehicle = turn(trainer.vehicle, SPAWNABLE.len());
                 None
+            }
+            (Line::Ped, 0) | (Line::Mind, 0) => {
+                let near = Near { collision: &collision, indoors: place.indoors(), player: &player, driving: &driving };
+                match call_somebody(&mut commands, &mut trainer, near, &vehicles, &peds) {
+                    Err(why) => trainer_note(line, why),
+                    Ok(()) => {
+                        audio.play(Sfx::Pickup);
+                        trainer_note(line, "Done")
+                    }
+                }
+            }
+            (Line::Ped, _) => {
+                trainer.person = turn(trainer.person, PEOPLE.len());
+                None
+            }
+            (Line::Mind, _) => {
+                trainer.mind = turn(trainer.mind, Mind::ALL.len());
+                None
+            }
+            (Line::Clear, 0) => {
+                trainer.coming.clear();
+                for (entity, _) in peds.iter().filter(|(_, ped)| ped.trained().is_some()) {
+                    commands.entity(entity).despawn();
+                }
+                trainer_note(line, "Done")
             }
             (Line::Fly, 0) => {
                 player.flying = !player.flying;
@@ -381,11 +511,24 @@ pub fn use_trainer(
         };
         trainer.note = said;
     }
-    if dialogs.showing(MenuKind::Trainer) {
-        let shown = Shown { trainer: &trainer, clock: &clock, crime: &crime, flying: player.flying };
-        let fresh = rows(&shown);
+    if !dialogs.busy() {
+        // While it stands still nobody would hear of them.
+        arrivals.write_batch(trainer.coming.drain(..).map(|(new, _)| new));
+    }
+    let panel = dialogs.showing(MenuKind::Trainer);
+    if panel || dialogs.phone {
+        let people = peds.iter().filter(|(_, ped)| ped.alive() && ped.trained().is_some()).count();
+        let people = people + trainer.coming.len();
+        let flying = player.flying;
+        let fresh = entries(&Shown { trainer: &trainer, clock: &clock, crime: &crime, settings: &settings, flying, people });
+        if trainer.entries != fresh {
+            trainer.entries = fresh;
+        }
+    }
+    if panel {
+        let fresh = rows(&trainer.entries);
         if let Some(menu) = dialogs.bypass_change_detection().menu(MenuKind::Trainer) {
-            let stale = menu.rows.iter().zip(&fresh).any(|(old, new)| {
+            let stale = menu.rows.len() != fresh.len() || menu.rows.iter().zip(&fresh).any(|(old, new)| {
                 old.title != new.title || old.detail != new.detail
             });
             if stale {
@@ -443,6 +586,66 @@ pub fn summon(
     Ok(())
 }
 
+fn kind_of(person: usize, rng: &mut impl Rng) -> PedKind {
+    match PEOPLE[person] {
+        "MAN" if rng.gen_bool(0.4) => PedKind::TallMan(rng.gen_range(0..3)),
+        "MAN" => PedKind::Man(rng.gen_range(0..5)),
+        "WOMAN" if rng.gen_bool(0.3) => PedKind::FatWoman(rng.gen_range(0..4)),
+        "WOMAN" => PedKind::Woman(rng.gen_range(0..4)),
+        "COP" => PedKind::Law(Crew::Cop),
+        "FBI AGENT" => PedKind::Law(Crew::Fbi),
+        "SOLDIER" => PedKind::Law(Crew::Army),
+        "WEST GANG" => PedKind::Gang(rng.gen_range(0..3)),
+        _ => PedKind::civilian(rng),
+    }
+}
+
+/// Somebody turns up in front of the player. Past `MOST_PEOPLE` the oldest of
+/// them goes, the dead first.
+fn call_somebody(
+    commands: &mut Commands,
+    trainer: &mut Trainer,
+    near: Near,
+    vehicles: &Query<(Entity, &Vehicle, Option<&Summoned>)>,
+    peds: &Query<(Entity, &Ped)>,
+) -> Result<(), &'static str> {
+    let Near { collision, indoors, player, driving } = near;
+    if indoors {
+        return Err("Only outdoors");
+    }
+    let mut rng = rand::thread_rng();
+    let mine = driving.active.and_then(|active| vehicles.get(active).ok());
+    let (here, facing, nearest) = match mine {
+        Some((_, car, _)) => (car.position, car.motion.heading, car.half.length() + 14.0),
+        None => (player.position(), player.dir, 46.0),
+    };
+    let taken = |at: Vec2| {
+        let room = BODIES + 6.0;
+        vehicles.iter().any(|(_, vehicle, _)| vehicle.covers(at, 8.0))
+            || peds.iter().any(|(_, ped)| ped.alive() && ped.position.distance(at) < room)
+            || trainer.coming.iter().any(|(_, spot)| spot.distance(at) < room)
+    };
+    let at = standing_room(collision, here, facing, nearest, taken).ok_or("No room here")?;
+    let kind = kind_of(trainer.person, &mut rng);
+    let mind = Mind::ALL[trainer.mind];
+    // Face to face.
+    let new = NewPed::trained(kind, at, crate::physics::vector_direction(here - at), mind, trainer.summoned);
+    trainer.summoned += 1;
+    let mut all: Vec<(bool, u64, Entity)> = peds
+        .iter()
+        .filter_map(|(entity, ped)| Some((ped.alive(), ped.trained()?.number, entity)))
+        .collect();
+    all.sort();
+    let over = (all.len() + trainer.coming.len() + 1).saturating_sub(MOST_PEOPLE);
+    for (_, _, entity) in all.into_iter().take(over) {
+        commands.entity(entity).despawn();
+    }
+    if trainer.coming.len() < MOST_PEOPLE {
+        trainer.coming.push((new, at));
+    }
+    Ok(())
+}
+
 /// Puts the player down somewhere else at once, facing a way.
 pub fn put_player(
     player: &mut PlayerState,
@@ -486,7 +689,6 @@ fn home(city: City) -> (Vec2, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::controls::Action;
     use crate::vehicles::{JETSKI, MOORING, MUSTANG};
 
     #[test]
@@ -536,6 +738,33 @@ mod tests {
     }
 
     #[test]
+    fn people_are_put_where_there_is_room() {
+        let world = crate::world::town_collision();
+        let here = Vec2::new(4200.0, 6500.0);
+        let at = standing_room(&world, here, 0.0, 46.0, |_| false).unwrap();
+        assert!(at.distance(here + Vec2::X * 46.0) < 0.1, "right in front");
+        // One after another, never two in one place, and none in a wall.
+        let wall = (1..400).map(|step| here + Vec2::X * step as f32 * 10.0).find(|at| world.solid(at.x, at.y));
+        for here in [here, wall.unwrap() - Vec2::X * 14.0] {
+            let mut people: Vec<Vec2> = Vec::new();
+            for _ in 0..MOST_PEOPLE {
+                let taken = |at: Vec2| people.iter().any(|other| other.distance(at) < BODIES);
+                let at = standing_room(&world, here, 0.0, 46.0, taken).expect("room for all");
+                assert!(!solid_at(&world, at.x, at.y, 7.0) && !taken(at) && at.distance(here) > 40.0);
+                people.push(at);
+            }
+        }
+        let mut rng = rand::thread_rng();
+        for person in 0..PEOPLE.len() {
+            for _ in 0..40 {
+                let kind = kind_of(person, &mut rng);
+                assert_eq!(kind.crew().is_some(), (3..6).contains(&person), "{}", PEOPLE[person]);
+                assert!(PEOPLE[person] != "WOMAN" || kind.is_woman());
+            }
+        }
+    }
+
+    #[test]
     fn at_most_ten_spawned_vehicles() {
         let entities: Vec<Entity> = (0..12).map(|index| Entity::from_raw_u32(index + 1).unwrap()).collect();
         let spawned = |count: usize| entities[..count].iter().enumerate().map(|(n, e)| (n as u64, *e)).collect();
@@ -552,10 +781,16 @@ mod tests {
         let mut crime = Crime::default();
         crime.set_wanted(3);
         let clock = Clock::default();
-        let shown = Shown { trainer: &trainer, clock: &clock, crime: &crime, flying: true };
-        let titles: Vec<String> = rows(&shown).into_iter().map(|row| row.title).collect();
-        assert_eq!(titles.len(), LINES.len());
-        assert_eq!(titles[0], "SPAWN  < MUSTANG (CL3) >");
+        let settings = Settings::default();
+        let shown =
+            Shown { trainer: &trainer, clock: &clock, crime: &crime, settings: &settings, flying: true, people: 2 };
+        let titles: Vec<String> = rows(&entries(&shown)).into_iter().map(|row| row.title).collect();
+        assert_eq!(titles.len(), Trainer::count());
+        let title = |line| titles[LINES.iter().position(|other| *other == line).unwrap()].as_str();
+        assert_eq!(title(Line::Spawn), "SPAWN  < MUSTANG (CL3) >");
+        assert_eq!(title(Line::Ped), "SPAWN PED  < TOWNSPERSON >");
+        assert_eq!(title(Line::Mind), "PED IS  < COMPANION >");
+        assert_eq!(title(Line::Clear), "REMOVE PEDS  2");
         assert_eq!(crate::vehicles::LOWRIDER.label(), "Lowrider");
         assert_eq!(crate::vehicles::FASTBACK.label(), "Mustang (CL2)");
         assert_eq!(crate::vehicles::CRUISER.label(), "Police car (CL2)");
@@ -566,10 +801,11 @@ mod tests {
                 assert!(!spec.is(other) && spec.label() != other.label(), "{}", spec.name);
             }
         }
-        assert_eq!(titles[1], "FLY  ON");
-        assert_eq!(titles[2], "TIME  < 08:30 >");
-        assert_eq!(titles[4], "MONEY  < +$1,000 >");
-        assert_eq!(titles[6], "WANTED LEVEL  < 3 STARS >");
+        assert_eq!(title(Line::Fly), "FLY  ON");
+        assert_eq!(title(Line::Time), "TIME  < 08:30 >");
+        assert_eq!(title(Line::Money), "MONEY  < +$1,000 >");
+        assert_eq!(title(Line::Wanted), "WANTED LEVEL  < 3 STARS >");
+        assert_eq!(how_to_fly(&settings), "SPACE up, LEFT CTRL down, LEFT SHIFT faster");
         assert_eq!(thousands(1234567), "1,234,567");
         assert!(SPAWNABLE.iter().all(|spec| spec.name != "Father's old Ram"));
     }

@@ -1,4 +1,4 @@
-# Modding Crimelife 3
+# Modding Crimelife: Rebuilt
 
 A mod is a folder. It can replace the game's pictures, sounds and models,
 make vehicles faster or slower, and run a script that reacts to what the

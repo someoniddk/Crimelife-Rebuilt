@@ -140,7 +140,7 @@ impl Saved {
             ("minutes", self.minutes.to_string()),
             ("ammo", list(self.ammo.iter().map(u16::to_string).collect())),
         ];
-        let mut text = String::from("# Crimelife 3 saved game\n");
+        let mut text = String::from("# Crimelife: Rebuilt saved game\n");
         for (name, value) in rows {
             text += &format!("{name} {value}\n");
         }
@@ -210,6 +210,7 @@ fn file() -> Option<PathBuf> {
         .filter(|path| !path.is_empty())
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+    // The name from before "Crimelife: Rebuilt", so that nobody loses a game.
     Some(data.join("crimelife3/save.txt"))
 }
 

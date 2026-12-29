@@ -111,7 +111,7 @@ impl Station {
 
     fn name(&self) -> String {
         match self {
-            Self::Classic(number) => format!("CRIMELIFE 3 RADIO  {number}"),
+            Self::Classic(number) => format!("CRIMELIFE: REBUILT RADIO  {number}"),
             Self::Own(path) => {
                 let name = path.file_stem().map(|name| name.to_string_lossy()).unwrap_or_default();
                 let name = readable(&name, LONGEST_NAME);

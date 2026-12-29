@@ -262,7 +262,7 @@ impl Settings {
     }
 
     fn write(&self) -> String {
-        let mut text = String::from("# Crimelife 3 settings\n");
+        let mut text = String::from("# Crimelife: Rebuilt settings\n");
         let mut row = |name: &str, value: String| text += &format!("{name} {value}\n");
         row("mouse", self.mouse.to_string());
         row("upside_down", (self.upside_down as u8).to_string());

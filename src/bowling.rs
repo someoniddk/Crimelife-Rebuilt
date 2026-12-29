@@ -295,6 +295,12 @@ impl Bowling {
         self.throw.is_some()
     }
 
+    /// The player is on the lane, which is a room of its own: during a game,
+    /// and while they are asked for another one. Nobody goes there with them.
+    pub fn on_the_lane(&self) -> bool {
+        self.playing() || self.lane.is_some()
+    }
+
     /// The click of the fire button is the game's only during a game; at
     /// any other time it belongs to the gun in the player's hand.
     pub fn take_click(&self, presses: &mut Presses) -> bool {
@@ -354,8 +360,13 @@ pub fn play(
                 bowling.start(&lane);
             }
         } else {
+            bowling.lane = None;
             back_to_the_hall(&mut player, &mut body);
         }
+    }
+    if place.inside() != Some(TORINA_ROOMS + 3) {
+        // Somebody left by other means; the game is over.
+        (bowling.throw, bowling.lane) = (None, None);
     }
     let Some(throw) = &mut bowling.throw else {
         for entity in bowling.looks.drain(..) {
@@ -363,18 +374,13 @@ pub fn play(
         }
         return;
     };
-    if place.inside() != Some(TORINA_ROOMS + 3) {
-        // Somebody left by other means; the game is over.
-        bowling.throw = None;
-        return;
-    }
     if bowling.looks.is_empty() {
         if bowling.shapes.is_none() {
             bowling.shapes = shapes();
         }
         let Some(shapes) = &bowling.shapes else {
             error!("cannot load what bowling needs");
-            bowling.throw = None;
+            (bowling.throw, bowling.lane) = (None, None);
             return;
         };
         let mut spawn = |shown: Shown, shape: &Drawing| {
@@ -419,6 +425,7 @@ pub fn play(
             dialogs.ask(Question::BowlAgain, "PLAY AGAIN?");
         } else if holdup.game_played() {
             // The police have had enough of it.
+            bowling.lane = None;
             back_to_the_hall(&mut player, &mut body);
             dialogs.say("POLICE! You have been playing for too long, after all you did. The game is over!");
             if let Some(hall) = buildings.as_ref().and_then(|buildings| buildings.hall(TORINA_ROOMS + 3)) {
@@ -487,6 +494,18 @@ mod tests {
         bowling.start(&lane);
         assert!(bowling.take_click(&mut presses));
         assert!(!presses.fire, "the game took it");
+    }
+
+    #[test]
+    fn between_two_games_the_player_is_still_on_the_lane() {
+        let hall = Hall { pins: vec![Vec2::ZERO], ball: Some(Vec2::ZERO), view: Some(Vec2::ZERO), ..default() };
+        let mut bowling = Bowling::default();
+        assert!(!bowling.on_the_lane());
+        bowling.start(&hall);
+        assert!(bowling.playing() && bowling.on_the_lane());
+        // The throw is over, and nobody has answered yet.
+        bowling.throw = None;
+        assert!(!bowling.playing() && bowling.on_the_lane());
     }
 
     #[test]

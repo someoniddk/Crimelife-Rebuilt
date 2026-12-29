@@ -265,7 +265,7 @@ pub fn play_story(
             story.checkpoint = None;
             scene.progress.missions = play.number + 1;
             if scene.progress.missions == MISSIONS {
-                scene.notices.message("TRAINER UNLOCKED: CHEATS ON YOUR PHONE".into());
+                scene.notices.message("TRAINER UNLOCKED: IT IS ON YOUR PHONE".into());
             }
             scene.pass(reward);
         }
@@ -795,7 +795,7 @@ fn follow_louis(play: &mut Play, scene: &mut Scene) -> Outcome {
     if louis.distance(LOUIS_GOAL) < 260.0 {
         scene.tell("- So this is where you go, Louis... The 'West Gang' is waiting for him.");
         scene.tell("Good work Eric. Louis will not bother us again. Take this, you have earned it.");
-        scene.tell("CONGRATULATIONS!\nYou have succesfully completed all the Missions of Crimelife 3.");
+        scene.tell("CONGRATULATIONS!\nYou have succesfully completed all the Missions of Crimelife: Rebuilt.");
         return Passed(900);
     }
     let close = closeness(distance);

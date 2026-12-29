@@ -108,7 +108,7 @@ impl Blow {
     }
 }
 
-fn raise_guard(pose: &mut Pose, guard: [f32; 2]) {
+pub fn raise_guard(pose: &mut Pose, guard: [f32; 2]) {
     for (joint, goal) in [RIGHT_ARM, RIGHT_FOREARM, LEFT_ARM, LEFT_FOREARM]
         .into_iter()
         .zip([guard, guard].concat())
@@ -238,7 +238,7 @@ pub fn fight(
     let here = player.position();
     let people: Vec<(Entity, Vec2)> = peds
         .iter()
-        .filter(|(_, ped)| ped.can_be_hit())
+        .filter(|(_, ped)| ped.can_be_hit() && !ped.is_companion())
         .map(|(entity, ped)| (entity, ped.position))
         .chain(
             actors

@@ -26,7 +26,7 @@ pub const TUNING_RANGE: [f32; 2] = [0.25, 4.0];
 /// A script larger than this is not read.
 const LARGEST_SCRIPT: u64 = 1024 * 1024;
 
-const README: &str = "Crimelife 3 mods\n\
+const README: &str = "Crimelife: Rebuilt mods\n\
 \n\
 Put each mod in a folder of its own here. A mod can hold:\n\
   mod.toml     its name, author, version and description\n\

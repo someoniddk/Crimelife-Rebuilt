@@ -635,6 +635,8 @@ pub(crate) fn update_hud(
     let green = Color::srgb(0.25, 1.0, 0.35);
     let around = friends.iter().filter(|friend| friend.on_the_street());
     hunters.extend(around.map(|friend| (friend.position, green)));
+    let guards = peds.iter().filter(|ped| ped.alive() && ped.is_companion() && !ped.indoors());
+    hunters.extend(guards.map(|guard| (guard.position, green)));
     if crime.wanted > 0 {
         let blue = Color::srgb(0.2, 0.35, 1.0);
         hunters.extend(pursuers(vehicles.iter(), peds.iter()).into_iter().map(|at| (at, blue)));

@@ -25,7 +25,7 @@ jobs:
       run:
         shell: bash
     env:
-      NAME: crimelife3-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-${{ matrix.system }}
+      NAME: crimelife-rebuilt-${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}-${{ matrix.system }}
     steps:
       - uses: actions/checkout@v4
 
@@ -54,10 +54,10 @@ jobs:
           mkdir -p "out/$NAME"
           cp -r assets packaging/README.txt "out/$NAME/"
           if [ "${{ matrix.system }}" = windows ]; then
-            cp target/release/crimelife3.exe "out/$NAME/"
+            cp target/release/crimelife-rebuilt.exe "out/$NAME/"
             (cd out && 7z a -bso0 "$NAME.zip" "$NAME")
           else
-            cp target/release/crimelife3 "out/$NAME/"
+            cp target/release/crimelife-rebuilt "out/$NAME/"
             tar -C out -czf "out/$NAME.tar.gz" "$NAME"
           fi
 
@@ -90,7 +90,7 @@ jobs:
           sparse-checkout: scripts
       - uses: actions/download-artifact@v4
         with:
-          pattern: crimelife3-*-${{ matrix.system }}
+          pattern: crimelife-rebuilt-*-${{ matrix.system }}
           path: files
           merge-multiple: true
       - name: Linux libraries
@@ -126,7 +126,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: crimelife3-*
+          pattern: crimelife-rebuilt-*
           path: files
           merge-multiple: true
       - name: Put them on the releases page

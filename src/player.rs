@@ -43,9 +43,29 @@ pub const SPAWN_Y: f32 = 6352.0;
 const WALK_SPEED: f32 = 3.0;
 const RUN_SPEED: f32 = 6.0;
 /// The trainer's flight on foot: speed, with Shift, and up or down a step.
-const FLY_SPEED: f32 = 10.0;
-const FLY_RUN_SPEED: f32 = 24.0;
-const FLY_CLIMB: f32 = 6.0;
+const FLY_SPEED: f32 = 11.0;
+const FLY_RUN_SPEED: f32 = 32.0;
+const FLY_CLIMB: [f32; 2] = [7.0, 15.0];
+/// The part of the way to the wanted speed that is made in a step, and of the
+/// way to standing still.
+const FLY_PUSH: f32 = 0.16;
+const FLY_BRAKE: f32 = 0.22;
+/// Looking up or down leads there, but not if it is less than this far from
+/// where one usually looks.
+const FLY_LEVEL: f32 = -6.0;
+const FLY_STEEP: f32 = 12.0;
+/// Close to the ground a flyer comes down no faster than this and a share of
+/// the height.
+const FLY_LANDS: [f32; 2] = [1.5, 0.22];
+/// Degrees that a flyer turns in a step, and how far they lean over at full
+/// speed, into a turn and forwards.
+const FLY_TURN: f32 = 16.0;
+const FLY_BANK: f32 = 38.0;
+const FLY_LEAN: f32 = 78.0;
+/// This high the feet are off the ground.
+const FLY_OFF: f32 = 5.0;
+/// Degrees that full speed opens the view.
+const FLY_VIEW: f32 = 14.0;
 /// Higher than this the player reaches no vehicle.
 const REACHES_UP: f32 = 10.0;
 const JUMP_SPEED: f32 = 4.0;
@@ -158,6 +178,7 @@ pub struct PlayerState {
     swim: Option<Swim>,
     /// The trainer lets the player fly about, outdoors.
     pub flying: bool,
+    pub flight: Flight,
     crouched: bool,
     roll: Option<Roll>,
     /// Steps until the next roll.
@@ -222,6 +243,37 @@ fn bars(vehicle: &Vehicle, here: Vec2, to: Vec2, z: f32) -> bool {
     // Whoever is in it already may get out.
     let stuck = vehicle.covers(here, WIDTH) && vehicle.top(here) > z + STEP_UP;
     !stuck && (!vehicle.covers(here, WIDTH) || vehicle.covers(to, 0.0))
+}
+
+/// How the player moves through the air with the trainer's help.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Flight {
+    velocity: Vec3,
+    /// Degrees forwards, and to the side in a turn.
+    lean: f32,
+    bank: f32,
+    /// Goes on in the air, for a gentle up and down.
+    beat: f32,
+    height: f32,
+}
+
+impl Flight {
+    fn off_the_ground(&self) -> bool {
+        self.height > FLY_OFF
+    }
+
+    /// 0 when hovering, 1 at full speed.
+    fn haste(&self) -> f32 {
+        (self.velocity.length() / FLY_RUN_SPEED).min(1.0)
+    }
+
+    /// The figure lies in the air, turned about its middle.
+    fn turned(&self) -> Transform {
+        let middle = Vec3::Y * STANDING_WAIST;
+        let turn = Quat::from_rotation_x(self.bank.to_radians()) * Quat::from_rotation_z(-self.lean.to_radians());
+        let up = self.beat.sin() * 1.4 * (1.0 - self.haste()) * (self.height / 20.0).min(1.0);
+        Transform::from_translation(middle - turn * middle + Vec3::Y * up).with_rotation(turn)
+    }
 }
 
 /// A dodge roll, head over heels.
@@ -380,6 +432,7 @@ impl Default for PlayerState {
             held: false,
             swim: None,
             flying: false,
+            flight: Flight::default(),
             crouched: false,
             roll: None,
             winded: 0,
@@ -564,6 +617,8 @@ pub struct FollowCamera;
 #[derive(Component)]
 pub struct PlayerShadow;
 
+const SHADOW_HEIGHT: f32 = 0.42;
+
 /// Entities that weapons attach to.
 #[derive(Resource)]
 pub struct PlayerBody {
@@ -691,7 +746,7 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         PlayerShadow,
         Mesh3d(library.floor([-12.0; 2], [12.0; 2])),
         MeshMaterial3d(library.blended("b_pl_shadow")),
-        Transform::from_xyz(0.0, 0.42, 0.0),
+        Stepped::new(Transform::from_xyz(0.0, SHADOW_HEIGHT, 0.0)),
         ChildOf(root),
     ));
     commands.insert_resource(PlayerBody { root, sockets });
@@ -914,11 +969,17 @@ pub fn walk(
     if state.flying && state.x < INDOORS {
         state.deck = None;
         (state.crouched, state.roll) = (false, None);
-        fly(&mut state, &doing, input * pace, running);
-        move_limbs(&state, &mut pose, false, false);
+        fly(&mut state, &doing, &rig, input * pace, running, weapons.aiming());
+        if state.flight.off_the_ground() {
+            fly_limbs(&state.flight, &mut pose);
+        } else {
+            (pose.max_change, pose.waist_change) = (5.0, 0.5);
+            move_limbs(&state, &mut pose, running, false);
+        }
         stepped.set(state.root());
         return;
     }
+    state.flight = Flight::default();
     let swimming = state.swimming();
     let grounded = state.on_ground && !swimming;
     let striking = fists.facing().is_some();
@@ -996,7 +1057,7 @@ pub fn walk(
                 .any(|(_, vehicle)| bars(vehicle, here, to, z))
     };
     let (dx, dy) = (Vec2::new(state.vel.x, 0.0), Vec2::new(0.0, state.vel.y));
-    let standing = peds.iter().filter(|ped| ped.alive()).map(|ped| ped.position);
+    let standing = peds.iter().filter(|ped| ped.alive() && !ped.is_companion()).map(|ped| ped.position);
     let people: Vec<Vec2> = standing
         .chain(actors.iter().filter(|actor| actor.unharmed()).map(|actor| actor.position))
         .filter(|person| person.distance(here) < 4.0 * BODIES)
@@ -1122,34 +1183,105 @@ pub fn roll_over(
     state: Res<PlayerState>,
     poses: Query<&Pose, With<Player>>,
     mut looks: Query<&mut Stepped, With<Look>>,
+    mut shadows: Query<&mut Stepped, (With<PlayerShadow>, Without<Look>)>,
 ) {
     if state.roll.is_some_and(|roll| roll.steps == 1) {
         audio.play(Sfx::Swing);
     }
     let at = match (state.roll, poses.single()) {
         (Some(roll), Ok(pose)) => roll.turned(pose),
-        _ => Transform::IDENTITY,
+        _ => state.flight.turned(),
     };
+    // It stays on the ground below a flyer.
+    let below = if state.flying { state.z } else { 0.0 };
+    for mut shadow in &mut shadows {
+        shadow.set(Transform::from_xyz(0.0, SHADOW_HEIGHT - below, 0.0));
+    }
     for mut look in &mut looks {
         look.set(at);
     }
 }
 
-/// The trainer's flight: no walls, no gravity, never into the sea.
-fn fly(state: &mut PlayerState, doing: &Doing, input: Vec2, running: bool) {
+/// The trainer's flight: no walls, no gravity, never into the sea. It takes a
+/// moment to get to full speed and to stop, and goes where the player looks.
+fn fly(state: &mut PlayerState, doing: &Doing, rig: &CameraRig, input: Vec2, running: bool, aiming: bool) {
     state.swim = None;
+    let height = state.z.max(0.0);
     let top = if running { FLY_RUN_SPEED } else { FLY_SPEED };
-    state.vel = input * top;
-    if state.vel != Vec2::ZERO {
-        state.dir = vector_direction(state.vel);
+    // Up or down with the view, forwards and backwards alike.
+    let off = rig.pitch - FLY_LEVEL;
+    let steep = off.signum() * (off.abs() - FLY_STEEP).max(0.0);
+    let ahead = input.dot(direction_vector(rig.yaw));
+    let steep = if height == 0.0 { steep.max(0.0) } else { steep };
+    let (rise, level) = (steep.to_radians() * ahead).sin_cos();
+    // Crouching is on the same key; with a controller it is the only one.
+    let sinks = doing.pressed(Action::Descend) || doing.pressed(Action::Crouch);
+    let lift = match (doing.pressed(Action::Jump), sinks) {
+        (true, _) => 1.0,
+        (false, true) => -1.0,
+        _ => 0.0,
+    };
+    let climb = lift * FLY_CLIMB[running as usize] + rise * input.length() * top;
+    let wanted = (input * level * top).extend(climb);
+    let before = state.flight.velocity;
+    let share = if wanted.length() < before.length() { FLY_BRAKE } else { FLY_PUSH };
+    let mut velocity = before.lerp(wanted, share);
+    if wanted == Vec3::ZERO && velocity.length() < 0.15 {
+        velocity = Vec3::ZERO;
     }
-    let up = doing.pressed(Action::Jump) as i32 - doing.pressed(Action::Descend) as i32;
-    state.z = (state.z.max(0.0) + up as f32 * FLY_CLIMB).max(0.0);
+    // Softly down to the ground.
+    velocity.z = velocity.z.max(-(FLY_LANDS[0] + height * FLY_LANDS[1]));
+    state.z = (height + velocity.z).max(0.0);
+    if state.z == 0.0 {
+        velocity.z = 0.0;
+    }
     state.on_ground = state.z == 0.0;
     state.vertical_vel = 0.0;
+    state.vel = velocity.truncate();
+    let goal = match () {
+        _ if aiming => rig.yaw,
+        _ if state.vel.length() > 0.5 => vector_direction(state.vel),
+        _ => state.dir,
+    };
+    let turn = turn_between(state.dir, goal).clamp(-FLY_TURN, FLY_TURN);
+    state.dir += turn;
+    let flight = &mut state.flight;
+    (flight.velocity, flight.height) = (velocity, state.z);
+    flight.beat += 0.1;
+    // Whoever aims stays upright, and so do feet on the ground.
+    let lies = flight.off_the_ground() && !aiming;
+    let haste = flight.haste();
+    let slope = velocity.z.atan2(velocity.truncate().length().max(4.0)).to_degrees();
+    let (lean, bank) = match lies {
+        true => (FLY_LEAN * haste.sqrt() * (state.vel.length() / 6.0).min(1.0) - slope * haste, turn / FLY_TURN * FLY_BANK * haste.sqrt()),
+        false => (0.0, 0.0),
+    };
+    flight.lean += (lean - flight.lean) * 0.2;
+    flight.bank += (bank - flight.bank) * 0.2;
     let to = state.position() + state.vel;
     let [low, high] = City::at(state.position()).bounds();
     (state.x, state.y) = to.clamp(low, high).into();
+}
+
+/// Legs together behind, and the arms ahead the faster it goes.
+fn fly_limbs(flight: &Flight, pose: &mut Pose) {
+    let haste = flight.haste();
+    let kick = (flight.beat * 1.3).sin() * 5.0;
+    pose.stand();
+    let hangs = 1.0 - haste;
+    pose.goal[RIGHT_THIGH] = 14.0 * hangs + kick * haste;
+    pose.goal[RIGHT_SHIN] = -26.0 * hangs - 4.0;
+    pose.goal[LEFT_THIGH] = -4.0 * hangs - kick * haste;
+    pose.goal[LEFT_SHIN] = -14.0 * hangs - 4.0;
+    // One fist ahead, and both at full speed.
+    let reach = |from: f32| ((haste - from) / 0.25).clamp(0.0, 1.0);
+    pose.goal[RIGHT_ARM] = 16.0 + 154.0 * reach(0.15);
+    pose.goal[RIGHT_FOREARM] = 24.0 - 20.0 * reach(0.15);
+    pose.goal[LEFT_ARM] = 10.0 + 160.0 * reach(0.65);
+    pose.goal[LEFT_FOREARM] = 24.0 - 20.0 * reach(0.65);
+    (pose.max_change, pose.waist_change) = (12.0, 1.2);
+    pose.step();
+    (pose.forearm_roll, pose.leg_spread) = (0.0, 0.0);
 }
 
 /// `objplswiming`: the walk of the legs, both arms stroking together, the body
@@ -1493,6 +1625,7 @@ pub fn camera_follow(
                 break;
             }
         }
+        view += FLY_VIEW * state.flight.haste();
         rig.scoped = weapons.scoped();
         if rig.scoped {
             (rig.distance, rig.shoulder) = (-SCOPE_REACH, 0.0);
@@ -1662,10 +1795,19 @@ mod tests {
         let mut doing = app.world_mut().resource_mut::<Doing>();
         doing.press(Action::Forward);
         doing.press(Action::Jump);
+        let before = app.world().resource::<PlayerState>().y;
+        let state = steps(&mut app, 1);
+        assert!(state.y - before < FLY_SPEED / 2.0, "it begins gently");
         let state = steps(&mut app, 30);
         assert!(!state.swimming() && state.y > 9800.0, "{}", state.y);
-        assert_eq!(state.z, 180.0);
+        assert!((140.0..220.0).contains(&state.z), "{}", state.z);
         assert!(state.out_of_reach());
+        // Stops in the air without a key, and stays there.
+        app.world_mut().resource_mut::<Doing>().reset_all();
+        let stopped = steps(&mut app, 40).position().extend(app.world().resource::<PlayerState>().z);
+        let state = steps(&mut app, 40);
+        assert_eq!(state.position().extend(state.z), stopped);
+        assert!(stopped.z > 150.0);
         // Straight through a wall.
         let world = crate::world::town_collision();
         let start = Vec2::new(4200.0, 6500.0);
@@ -1675,12 +1817,32 @@ mod tests {
         app.world_mut().resource_mut::<PlayerState>().flying = true;
         app.world_mut().resource_mut::<Doing>().press(Action::Forward);
         assert!(steps(&mut app, 20).x > wall.x + 50.0, "it went through");
+        assert_eq!(app.world().resource::<PlayerState>().z, 0.0, "the usual view leads neither up nor down");
         // Down again with the descend key, and flying stays on when placed.
         let mut doing = app.world_mut().resource_mut::<Doing>();
         doing.release(Action::Forward);
         doing.press(Action::Descend);
-        let state = steps(&mut app, 5);
-        assert_eq!(state.z, 0.0);
+        app.world_mut().resource_mut::<PlayerState>().z = 200.0;
+        let mut last = 200.0;
+        let mut landed = 0.0;
+        for _ in 0..90 {
+            let z = steps(&mut app, 1).z;
+            if z == 0.0 && last > 0.0 {
+                landed = last;
+            }
+            last = z;
+        }
+        assert!(last == 0.0 && landed < 4.0, "it lands softly: {landed}");
+        // Up and down where the player looks.
+        for (pitch, up) in [(40.0, true), (-50.0, false)] {
+            app.world_mut().resource_mut::<PlayerState>().z = 300.0;
+            app.world_mut().resource_mut::<CameraRig>().pitch = pitch;
+            let mut doing = app.world_mut().resource_mut::<Doing>();
+            doing.reset_all();
+            doing.press(Action::Forward);
+            let state = steps(&mut app, 25);
+            assert!(if up { state.z > 380.0 } else { state.z < 220.0 }, "{pitch}: {}", state.z);
+        }
         let mut state = PlayerState { flying: true, ..default() };
         state.place(Vec2::ZERO, 0.0);
         assert!(state.flying);

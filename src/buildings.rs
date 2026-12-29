@@ -314,7 +314,7 @@ pub fn visit(
     place.fade = (place.fade - 0.08).max(0.0);
     let Some(buildings) = buildings else { return };
     let Ok(mut figure) = figure.single_mut() else { return };
-    if bowling.playing() {
+    if bowling.on_the_lane() {
         return;
     }
     let mut go = |player: &mut PlayerState, to: Vec2, facing: f32| {

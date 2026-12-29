@@ -5,7 +5,7 @@
 | Windows 10 or 11, 64-bit | the `.zip` |
 | Linux, 64-bit | the `.tar.gz` |
 
-Extract the whole folder and start `crimelife3` in it. `README.txt` has the
+Extract the whole folder and start `crimelife-rebuilt` in it. `README.txt` has the
 details. Windows may warn about an unknown program because the build is not
 signed: choose **More info**, then **Run anyway**.
 

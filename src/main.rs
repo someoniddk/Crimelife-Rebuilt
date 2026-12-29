@@ -12,6 +12,7 @@ mod beacons;
 mod blood;
 mod arcade;
 mod bowling;
+mod brand;
 mod buildings;
 mod cities;
 mod clock;
@@ -128,7 +129,8 @@ fn main() {
                 })
                 .set(WindowPlugin {
                     primary_window: Some(Window {
-                        title: "Crimelife 3".to_string(),
+                        title: brand::NAME.to_string(),
+                        name: Some(brand::PROGRAM.to_string()),
                         resolution: WindowResolution::new(width, height),
                         mode: settings::window_mode(&settings),
                         present_mode: settings::present_mode(&settings),
@@ -253,6 +255,7 @@ fn main() {
         )
         .add_systems(FixedFirst, steps::begin_step)
         .add_systems(Update, (trainer::open_trainer, trainer::use_trainer).chain())
+        .add_systems(Update, brand::set_icon)
         .add_systems(Update, scripting::collect_keys)
         // One room step of the original.
         .add_systems(

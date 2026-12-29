@@ -1,5 +1,5 @@
 [package]
-name = "crimelife3"
+name = "crimelife-rebuilt"
 version = "1.0.0"
 edition = "2021"
 
@@ -19,6 +19,8 @@ bevy = { version = "0.19.1", default-features = false, features = [
 hound = "3.5.1"
 lewton = "0.10.2"
 gilrs = "0.11.2"
+# The version of bevy_winit, for the icon of the window.
+winit = { version = "0.30", default-features = false }
 rand = "0.8.5"
 image = { version = "0.25", default-features = false, features = ["png"] }
 symphonia = { version = "0.6.1", default-features = false, features = [

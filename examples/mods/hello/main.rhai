@@ -1,4 +1,4 @@
-// Hello Mod: an example of a Crimelife 3 script. MODDING.md lists everything
+// Hello Mod: an example of a Crimelife: Rebuilt script. MODDING.md lists everything
 // a script can do.
 
 // Runs once, when the game starts.

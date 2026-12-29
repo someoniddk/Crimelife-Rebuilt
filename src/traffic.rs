@@ -545,7 +545,7 @@ pub fn pursuers<'a>(
         })
         .map(|vehicle| vehicle.position);
     let officers = peds
-        .filter(|ped| ped.alive() && ped.kind.crew().is_some())
+        .filter(|ped| ped.alive() && ped.is_officer())
         .map(|ped| ped.position);
     cars.chain(officers).collect()
 }

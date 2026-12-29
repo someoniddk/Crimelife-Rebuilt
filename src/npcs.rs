@@ -13,7 +13,7 @@ use crate::clock::Clock;
 use crate::crime::Crime;
 use crate::escape::{Escape, SIGHT};
 use crate::effects::Effect;
-use crate::fists::{Blow, STRAIGHT_GUARD};
+use crate::fists::{raise_guard, Blow, STRAIGHT_GUARD};
 use crate::flames::set_alight;
 use crate::gore::{Flesh, Hit, Limb, Slain};
 use crate::hud::Notices;
@@ -34,7 +34,15 @@ use crate::tactics::{self, Comrades, Danger, Move, Tactics, Target};
 use crate::thrown::Thrown;
 use crate::vehicles::{Driver, Spill, Theft, Vehicle};
 use crate::weapons::{Shot, WeaponKind, WeaponState};
+use crate::progress::Began;
 use crate::world::{room_objects, CollisionWorld, INDOORS};
+
+mod melee;
+mod trained;
+
+pub use trained::{Mind, Trained};
+use melee::{Fighter, Melee, Part};
+use trained::Deed;
 
 const SCALE: f32 = 6.4;
 const MOST_PEDS: usize = 8;
@@ -75,8 +83,6 @@ const BRAWL_STEPS: u32 = 300;
 const BRAWL_ENDS: f32 = 260.0;
 const BRAWL_SPEED: f32 = 3.2;
 const BRAWL_DAMAGE: f32 = 4.0;
-/// Steps from one of their punches to the next.
-const BRAWL_PAUSE: u32 = 28;
 /// A blow leaves them helpless for this long: until the next one of a
 /// combination lands, if it comes at once.
 const STAGGER_STEPS: u32 = 12;
@@ -324,6 +330,11 @@ pub struct Ped {
     /// into a punch they are.
     brawl: u32,
     punch: u32,
+    blow: Blow,
+    /// Goes around the player with raised fists until it is their turn.
+    waits: bool,
+    /// Put there by the trainer.
+    trained: Option<Trained>,
     /// On holiday, and where.
     stay: Option<Stay>,
     /// How they fight.
@@ -391,6 +402,7 @@ impl Ped {
     /// Neither running away nor after anybody.
     pub fn calm(&self) -> bool {
         self.alive() && self.panic == 0 && self.flinch == 0
+            && self.mind() == Mind::Own
             && self.brawl == 0
             && !self.grudge
             && !self.frozen()
@@ -488,6 +500,7 @@ impl Ped {
     /// Draws a gun on the player.
     fn hostile(&self, wanted: u8) -> bool {
         match self.kind {
+            _ if self.mind() != Mind::Own => false,
             PedKind::Law(_) => wanted > 0,
             _ => self.grudge,
         }
@@ -495,7 +508,9 @@ impl Ped {
 
     /// Would rather hit back than run.
     fn brave(&self) -> bool {
-        matches!(self.kind, PedKind::Man(_) | PedKind::TallMan(_)) && self.nerve > BRAVE
+        matches!(self.kind, PedKind::Man(_) | PedKind::TallMan(_))
+            && self.nerve > BRAVE
+            && self.mind() == Mind::Own
     }
 
     /// In one of the rooms, not in town.
@@ -554,6 +569,7 @@ pub struct NewPed {
     armed: Option<(Option<WeaponKind>, f32)>,
     /// Takes the place of somebody in a room, see `holdup.rs`.
     stands_for: Option<Entity>,
+    trained: Option<Trained>,
 }
 
 /// Whose place in a room somebody has taken.
@@ -583,6 +599,7 @@ impl NewPed {
             end: None,
             armed: None,
             stands_for: None,
+            trained: None,
         }
     }
 
@@ -604,6 +621,7 @@ impl NewPed {
             end: None,
             armed: None,
             stands_for: None,
+            trained: None,
         }
     }
 
@@ -628,6 +646,7 @@ impl NewPed {
             end: None,
             armed: None,
             stands_for: None,
+            trained: None,
         }
     }
 
@@ -649,6 +668,7 @@ impl NewPed {
             end: None,
             armed: None,
             stands_for: None,
+            trained: None,
         }
     }
 
@@ -816,7 +836,7 @@ pub fn populate(
     *countdown = countdown.saturating_sub(1);
     let living = peds
         .iter()
-        .filter(|ped| ped.alive() && !ped.posted && ped.stay.is_none() && !ped.indoors())
+        .filter(|ped| ped.alive() && !ped.posted && ped.stay.is_none() && !ped.indoors() && ped.trained.is_none())
         .count();
     let most = settings.crowd(if crime.rampage() { MOST_IN_MAYHEM } else { MOST_PEDS });
     if *countdown > 0 || living >= most {
@@ -842,7 +862,8 @@ pub fn populate(
         // Nobody knows where to send more of them.
         PedKind::civilian(&mut rng)
     } else if crime.rampage() {
-        let about = peds.iter().filter(|ped| ped.alive() && !ped.posted && !ped.indoors()).map(|ped| ped.kind);
+        let about = peds.iter().filter(|ped| ped.alive() && !ped.posted && !ped.indoors() && ped.trained.is_none());
+        let about = about.map(|ped| ped.kind);
         let most = [MOST_LAW, MOST_GANG].map(|most| settings.crowd(most));
         in_mayhem(about, most, rampage.wants_fighter(), &mut rng)
     } else {
@@ -917,6 +938,7 @@ pub fn populate(
             end: None,
             armed: None,
             stands_for: None,
+            trained: None,
         });
     }
 }
@@ -1020,7 +1042,7 @@ pub fn run_riot(
         let brave = peds
             .iter_mut()
             .filter(|(_, ped)| {
-                ped.alive() && matches!(ped.kind, PedKind::Man(_)) && !ped.indoors()
+                ped.alive() && matches!(ped.kind, PedKind::Man(_)) && !ped.indoors() && ped.mind() == Mind::Own
             })
             .map(|(entity, ped)| (ped.position.distance(here), entity, ped))
             .min_by(|one, other| one.0.total_cmp(&other.0));
@@ -1035,7 +1057,7 @@ pub fn run_riot(
     }
     let mut rng = rand::thread_rng();
     for (entity, mut ped) in &mut peds {
-        if !ped.alive() || rampage.fighter == Some(entity) {
+        if !ped.alive() || rampage.fighter == Some(entity) || ped.mind() != Mind::Own {
             continue;
         }
         match ped.kind {
@@ -1113,6 +1135,9 @@ pub fn spawn_arrivals(
                 shove: Vec2::ZERO,
                 brawl: 0,
                 punch: 0,
+                blow: Blow::Right,
+                waits: false,
+                trained: new.trained,
                 stay: new.stay,
                 tactics: Tactics::default(),
                 figure,
@@ -1213,7 +1238,9 @@ pub fn swap_bodies(
         }
     };
     let flinches = |ped: &Ped| ped.alive() && ped.flinch > 0;
-    let aims = |ped: &Ped| ped.aims(crime.wanted) && ped.tactics.rolling().is_none();
+    let aims = |ped: &Ped| {
+        (ped.aims(crime.wanted) || ped.covers_player()) && ped.tactics.rolling().is_none()
+    };
     let owners: HashMap<Entity, &Ped> = peds.iter().map(|ped| (ped.figure, ped)).collect();
     for (part, mut visibility) in &mut parts {
         let Some(ped) = owners.get(&part.owner) else {
@@ -1251,6 +1278,10 @@ pub fn run_over(
         let way = vector_direction(vehicle.motion.velocity);
         for (entity, ped) in &peds {
             if !ped.can_be_hit() || !vehicle.covers(ped.position, WIDTH) {
+                continue;
+            }
+            if ped.is_companion() && vehicle.driven_by_player() {
+                // They get out of the way.
                 continue;
             }
             // Over the bonnet, or thrown back over the roof.
@@ -1332,6 +1363,9 @@ pub fn fear_guns(
             }
             continue;
         }
+        if ped.mind() != Mind::Own {
+            continue;
+        }
         if !ped.kind.is_festive() || ped.grudge {
             // The police and the West Gang are used to it, but the gang warns
             // once.
@@ -1378,6 +1412,8 @@ pub fn suffer(
         let ped = &mut *ped;
         let distance = ped.position.distance(player.position());
         let law = ped.kind.crew().is_some();
+        // What happens to the trainer's people is nobody's business.
+        let own = ped.mind() == Mind::Own;
         let survives = match harm.cause {
             Cause::Bullet => ped.health > 4.0,
             // Only somebody who bears more than anybody else, `NewPed::bearing`.
@@ -1409,11 +1445,11 @@ pub fn suffer(
 
         if matches!(ped.kind, PedKind::Gang(_)) || ped.grudge {
             ped.panic = 0;
-            if harm.by_player && matches!(ped.kind, PedKind::Gang(_)) {
+            if harm.by_player && own && matches!(ped.kind, PedKind::Gang(_)) {
                 attacked.push(ped.position);
             }
         }
-        if harm.by_player && !burning {
+        if harm.by_player && !burning && own {
             blame(&mut crime, harm.cause, law, !survives);
             if blow {
                 brawls.push((harm.target, ped.position));
@@ -1438,13 +1474,17 @@ pub fn suffer(
                 ped.brawl = BRAWL_STEPS;
                 ped.panic = 0;
             }
-            provoked.write(Provoked { who: harm.target, occasion });
+            if ped.mind() != Mind::Blank {
+                provoked.write(Provoked { who: harm.target, occasion });
+            }
             continue;
         }
         if survives {
             ped.health -= if harm.cause == Cause::Shotgun { SHELL_DAMAGE } else { 4.0 };
             ped.flinch = 3;
-            provoked.write(Provoked { who: harm.target, occasion: Occasion::Hurt });
+            if ped.mind() != Mind::Blank {
+                provoked.write(Provoked { who: harm.target, occasion: Occasion::Hurt });
+            }
             continue;
         }
 
@@ -1517,7 +1557,7 @@ pub fn suffer(
             if !ped.alive() || distance > EARSHOT || !world.sees(ped.position, spot) {
                 continue;
             }
-            if ped.kind.crew().is_some() {
+            if ped.is_officer() {
                 crime.brawl_near_police();
             } else if distance < BRAWL_SCARE && ped.kind.is_festive() && ped.calm() {
                 ped.panic = PANIC_STEPS / 2;
@@ -1583,7 +1623,7 @@ pub fn see_thefts(
         let sees = |from: Vec2| from.distance(*at) < SIGHT && world.sees(from, *at);
         let on_foot = peds
             .iter()
-            .filter(|(_, ped)| ped.alive() && ped.kind.crew().is_some() && sees(ped.position))
+            .filter(|(_, ped)| ped.alive() && ped.is_officer() && sees(ped.position))
             .min_by(|a, b| a.1.position.distance(*at).total_cmp(&b.1.position.distance(*at)));
         let driving = || {
             vehicles.iter().any(|vehicle| {
@@ -1608,6 +1648,7 @@ fn rouse_gang<'a>(attacked: &[Vec2], peds: impl Iterator<Item = Mut<'a, Ped>>) {
     }
     for mut ped in peds {
         if matches!(ped.kind, PedKind::Gang(_))
+            && ped.mind() == Mind::Own
             && attacked.iter().any(|at| at.distance(ped.position) < EARSHOT)
         {
             ped.grudge = true;
@@ -1688,12 +1729,14 @@ pub fn char_figures(
 pub fn live(
     mut commands: Commands,
     mut library: Library,
-    mut squads: ResMut<Squads>,
+    (mut squads, mut melee): (ResMut<Squads>, Local<Melee>),
+    // The way to the player, for companions; and the game they belong to.
+    (mut leads, mut game): (Local<Ways>, Local<u64>),
     collision: Res<CollisionWorld>,
-    (mut crime, escape): (ResMut<Crime>, Res<Escape>),
+    (mut crime, escape, began): (ResMut<Crime>, Res<Escape>, Option<Res<Began>>),
     (player, audio): (Res<PlayerState>, Res<GameAudio>),
     weapons: Res<WeaponState>,
-    mut effects: MessageWriter<Effect>,
+    (mut effects, mut harm): (MessageWriter<Effect>, MessageWriter<Harm>),
     mut shots: MessageWriter<Shot>,
     vehicles: Query<&Vehicle>,
     friends: Query<(Entity, &Companion)>,
@@ -1712,6 +1755,11 @@ pub fn live(
         .iter()
         .filter(|(_, friend)| friend.stands())
         .map(|(entity, friend)| (entity, friend.position))
+        .chain(
+            peds.iter()
+                .filter(|(_, ped, _)| ped.is_companion() && ped.alive())
+                .map(|(entity, ped, _)| (entity, ped.position)),
+        )
         .collect();
     let on_foot = (crime.alive() && !driving).then(|| player.position());
     let cars: Vec<&Vehicle> = vehicles.iter().collect();
@@ -1744,8 +1792,45 @@ pub fn live(
         comrades.flanking += ped.tactics.flanking() as usize;
         comrades.spots.extend(ped.tactics.spot());
     }
+    // Whoever fights with bare hands takes turns.
+    let fighters: Vec<Fighter> = peds
+        .iter()
+        .filter(|(_, ped, _)| on_foot.is_some() && here(ped) && ped.alive())
+        .filter(|(_, ped, _)| ped.unarmed() && ped.hostile(crime.wanted) || ped.brawl > 0)
+        .map(|(who, ped, _)| Fighter { who, at: ped.position, helpless: ped.stagger > 0 })
+        .filter(|fighter| fighter.at.distance(player.position()) < melee::ENGAGED)
+        .collect();
+    melee.plan(&fighters, player.position(), &mut rng);
+    // The player's companions, of this game.
+    let new_game = began.is_some_and(|began| std::mem::replace(&mut *game, began.count) != began.count);
+    let companions: Vec<Entity> = peds
+        .iter()
+        .filter(|(_, ped, _)| ped.is_companion() && ped.alive())
+        .map(|(entity, ..)| entity)
+        .collect();
+    let mut foes = Vec::new();
+    if !companions.is_empty() {
+        leads.renew(player.position(), &collision, &cars, &[], trained::PACE);
+        let there = |ped: &Ped| crime.alive() && here(ped);
+        let all = peds.iter().filter(|(_, ped, _)| there(ped));
+        foes.extend(all.filter_map(|(who, ped, _)| trained::Foe::of(who, ped, crime.wanted)));
+    }
+    let leader = trained::Leader {
+        at: player.position(),
+        pace: player.vel.length(),
+        facing: player.dir,
+        calm: match ridden {
+            Some(vehicle) => vehicle.motion.speed() < 1.0 && !vehicle.airborne(),
+            None => crime.alive() && !player.swimming() && !player.out_of_reach(),
+        },
+        ways: &leads,
+    };
     for (entity, mut ped, mut stepped) in &mut peds {
         let ped = &mut *ped;
+        if new_game && ped.trained.is_some() {
+            commands.entity(entity).despawn();
+            continue;
+        }
         // The town stands still while the player is in a building.
         if ped.indoors() != indoors {
             continue;
@@ -1756,7 +1841,7 @@ pub fn live(
         let distance = ped.position.distance(player.position());
         // The West Gang waits until its mission is over.
         let vanish = if ped.stay.is_some() { HOLIDAY_OVER } else { VANISH_DISTANCE };
-        if distance > vanish && !(ped.posted && ped.alive()) {
+        if distance > vanish && !((ped.posted || ped.is_companion()) && ped.alive()) {
             commands.entity(entity).despawn();
             continue;
         }
@@ -1764,6 +1849,7 @@ pub fn live(
         let lost = escape.lost() && !indoors && !ped.posted && ped.hunts(&crime);
         ped.searching &= lost;
         let mut tumble = 0.0;
+        let mut jumps = false;
         let mut aimed_at = player.position();
         if !ped.aims(crime.wanted) || !crime.alive() || lost {
             ped.tactics.stand_down();
@@ -1789,12 +1875,39 @@ pub fn live(
                 if !ped.posted && Squad::of(ped.kind).is_some() {
                     speed *= squads::pace(ped.position, &members[ped.squad() as usize], trail);
                 }
+                ped.waits = false;
+                if ped.mind() != Mind::Own {
+                    (ped.panic, ped.aimed_at) = (0, 0);
+                }
                 if ped.panic > 0 || on_foot.is_none() || crime.rampage() && !ped.unarmed() {
                     (ped.brawl, ped.punch) = (0, 0);
                 }
                 if ped.stagger > 0 {
                     ped.velocity = ped.shove;
                     ped.shove *= 0.7;
+                } else if ped.mind() == Mind::Blank {
+                    trained::stand_there(ped);
+                } else if ped.is_companion() {
+                    let place = companions.iter().position(|who| *who == entity).unwrap_or(0);
+                    match trained::accompany(ped, place, &leader, &foes, &around, &mut rng) {
+                        Deed::Nothing => {}
+                        Deed::Shoots(shot) => {
+                            shots.write(shot);
+                        }
+                        Deed::Strikes(target, damage) => {
+                            audio.play_at(Sfx::Punch, distance);
+                            let way = direction_vector(ped.direction);
+                            let at = (ped.position + way * 10.0).extend(30.5);
+                            harm.write(Harm {
+                                target,
+                                cause: Cause::Blow { damage },
+                                push: way * 0.8,
+                                by_player: false,
+                                hit: Some(Hit { at, way: way.extend(0.0), tears: false }),
+                            });
+                        }
+                        Deed::TurnsUp => jumps = true,
+                    }
                 } else if lost && !ped.searching {
                     close_in(ped, trail, FOUND, speed, &around, ways);
                     if ped.position.distance(trail) <= FOUND {
@@ -1808,14 +1921,23 @@ pub fn live(
                     wander(ped, &player, &around, &mut rng);
                 } else if hunting && ped.unarmed() {
                     // Nobody to hit in a car or in the air; they wait for them.
-                    if distance > FIST_FIGHT || on_foot.is_none() {
+                    let part = melee.part(entity, &fighters, player.position());
+                    if let Part::Waits(to) = part {
+                        ped.brawl = BRAWL_STEPS;
+                        ped.waits = true;
+                        melee::wait(ped, to, player.position(), &around);
+                    } else if distance > FIST_FIGHT && part == Part::Alone || on_foot.is_none() {
                         let near = if on_foot.is_none() { FIST_FIGHT } else { 0.0 };
                         close_in(ped, trail, near, BRAWL_SPEED, &around, ways);
                     } else {
                         ped.brawl = BRAWL_STEPS;
-                        if brawl(ped, &player, &around) {
-                            crime.hurt(BRAWL_DAMAGE);
-                            audio.play_at(Sfx::Punch, distance);
+                        let (lands, over) = brawl(ped, &player, &around, part == Part::Alone, &mut rng);
+                        if let Some(blow) = lands {
+                            crime.hurt(melee::damage(blow));
+                            audio.play_at(blow.sound(), distance);
+                        }
+                        if over {
+                            melee.has_struck(entity);
                         }
                     }
                 } else if hunting {
@@ -1834,14 +1956,25 @@ pub fn live(
                 } else if ped.lying() {
                     ped.velocity = Vec2::ZERO;
                 } else if ped.brawl > 0 {
-                    if brawl(ped, &player, &around) {
-                        crime.hurt(BRAWL_DAMAGE);
-                        audio.play_at(Sfx::Punch, distance);
+                    let part = melee.part(entity, &fighters, player.position());
+                    if let Part::Waits(to) = part {
+                        ped.brawl -= 1;
+                        ped.waits = true;
+                        melee::wait(ped, to, player.position(), &around);
+                    } else {
+                        let (lands, over) = brawl(ped, &player, &around, part == Part::Alone, &mut rng);
+                        if let Some(blow) = lands {
+                            crime.hurt(melee::damage(blow));
+                            audio.play_at(blow.sound(), distance);
+                        }
+                        if over {
+                            melee.has_struck(entity);
+                        }
                     }
                 } else {
                     wander(ped, &player, &around, &mut rng);
                 }
-                let keeps_on = hunting || ped.brawl > 0 || ped.stagger > 0;
+                let keeps_on = hunting || ped.brawl > 0 || ped.stagger > 0 || ped.trained.is_some_and(|one| one.mind != Mind::Own);
                 if !ped.lying() {
                     step_on_foot(ped, &around, on_foot, keeps_on, &mut rng);
                 }
@@ -1866,14 +1999,16 @@ pub fn live(
                         pose.goal = SUNBATHING;
                     } else if speed < 0.1 || ped.stagger > 0 {
                         pose.stand();
-                    } else if speed > 1.5 {
+                    } else if speed > 1.5 && !ped.waits {
                         pose.stride(&PED_RUN, speed / 16.0, -speed);
                     } else {
                         pose.stride(&PED_WALK, speed / 6.0, -speed);
                     }
                     pose.step();
                     if ped.punch > 0 {
-                        Blow::Right.show(ped.punch, &mut pose, STRAIGHT_GUARD);
+                        ped.blow.show(melee::shown(ped.blow, ped.punch), &mut pose, STRAIGHT_GUARD);
+                    } else if ped.waits {
+                        raise_guard(&mut pose, STRAIGHT_GUARD);
                     }
                 }
             }
@@ -1981,7 +2116,11 @@ pub fn live(
         };
         let mut root = figure_at(ped.position, height, facing);
         root.rotation *= Quat::from_rotation_z((-tumble).to_radians());
-        stepped.set(root);
+        if jumps {
+            stepped.jump(root);
+        } else {
+            stepped.set(root);
+        }
     }
 }
 
@@ -2081,32 +2220,36 @@ fn close_in(ped: &mut Ped, goal: Vec2, close: f32, speed: f32, around: &Around, 
     }
 }
 
-/// One step of a fist fight with the player. `true` if a punch lands.
-fn brawl(ped: &mut Ped, player: &PlayerState, around: &Around) -> bool {
+/// One step of a fist fight with the player: the blow that lands in it, and
+/// whether one is over.
+fn brawl(
+    ped: &mut Ped,
+    player: &PlayerState,
+    around: &Around,
+    lone: bool,
+    rng: &mut impl Rng,
+) -> (Option<Blow>, bool) {
     let (here, there) = (ped.position, player.position());
     let distance = here.distance(there);
     ped.velocity = Vec2::ZERO;
     ped.brawl -= 1;
     if ped.brawl == 0 || distance > BRAWL_ENDS || player.swimming() {
         (ped.brawl, ped.punch) = (0, 0);
-        return false;
+        return (None, false);
     }
     if distance > BODIES + 6.0 {
         let way = around.heading(here, there, BRAWL_SPEED, false);
         ped.velocity = direction_vector(way) * BRAWL_SPEED.min(distance - BODIES);
     }
     ped.direction = vector_direction(there - here);
-    let blow = Blow::Right;
+    let blow = ped.blow;
     let in_reach = distance <= blow.reach()
         && player.z < 20.0
         && !player.down()
         && !player.dodging()
         && around.world.sees(here, there);
-    if ped.punch == 0 && !in_reach {
-        return false;
-    }
-    ped.punch = (ped.punch + 1) % BRAWL_PAUSE;
-    ped.punch == blow.lands() && in_reach
+    let (lands, over) = melee::swing(ped, in_reach, lone, rng);
+    (lands.then_some(blow), over)
 }
 
 /// Officers and gangsters close in on the player, or on a friend of theirs,
@@ -2301,6 +2444,9 @@ pub fn hear_shots(
             if !ped.alive() || ped.position.distance(shot.from.truncate()) > EARSHOT {
                 continue;
             }
+            if ped.mind() != Mind::Own {
+                continue;
+            }
             match ped.kind.crew() {
                 Some(_) if shot.by_player() => crime.shots_near_police(),
                 Some(_) => {}
@@ -2481,6 +2627,9 @@ mod tests {
             shove: Vec2::ZERO,
             brawl: 0,
             punch: 0,
+            blow: Blow::Right,
+            waits: false,
+            trained: None,
             stay: None,
             tactics: Tactics::default(),
             figure: Entity::PLACEHOLDER,
@@ -2488,11 +2637,11 @@ mod tests {
     }
 
     /// Open ground in Seaside City.
-    const GROUND: Vec2 = Vec2::new(4200.0, 6500.0);
+    pub(super) const GROUND: Vec2 = Vec2::new(4200.0, 6500.0);
 
     /// A town where harm is done, and people live on, with the player beside
     /// the first of `people`.
-    fn fight(people: impl IntoIterator<Item = Ped>) -> (App, Vec<Entity>) {
+    pub(super) fn fight(people: impl IntoIterator<Item = Ped>) -> (App, Vec<Entity>) {
         let mut app = App::new();
         let mut player = PlayerState::default();
         player.place(GROUND, 0.0);
@@ -2527,11 +2676,11 @@ mod tests {
         (app, people)
     }
 
-    fn man(offset: Vec2, nerve: u32) -> Ped {
+    pub(super) fn man(offset: Vec2, nerve: u32) -> Ped {
         Ped { nerve, ..Ped::for_tests(PedKind::Man(0), GROUND + offset) }
     }
 
-    fn punch(app: &mut App, target: Entity, damage: f32) {
+    pub(super) fn punch(app: &mut App, target: Entity, damage: f32) {
         let push = Vec2::X;
         app.world_mut().write_message(Harm {
             target,
@@ -2543,7 +2692,7 @@ mod tests {
         app.update();
     }
 
-    fn ped(app: &App, who: Entity) -> &Ped {
+    pub(super) fn ped(app: &App, who: Entity) -> &Ped {
         app.world().get::<Ped>(who).unwrap()
     }
 

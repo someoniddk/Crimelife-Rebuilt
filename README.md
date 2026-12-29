@@ -98,6 +98,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![Eric stands on the roof of a car and aims](docs/new_car_roof.jpg) | ![The West Gang goes for Binnibon and Gomez](docs/new_friends_shot_at.jpg) |
 
+| The trainer is a page of the Horizon phone | Spawn companions who fight for you |
+| --- | --- |
+| ![The trainer on the phone, with a cop just spawned](docs/new_trainer.jpg) | ![Five spawned companions against the West Gang](docs/new_companions.jpg) |
+
+| Fly over the town, faster with both fists ahead | In a fist fight they circle you and take turns |
+| --- | --- |
+| ![Eric flies past the houses](docs/new_fly.jpg) | ![One man kicks Eric while three wait around him](docs/new_ring.jpg) |
+
 | The Horizon phone is back | Friends you can call: Binnibon and Gomez |
 | --- | --- |
 | ![The Horizon phone with its nine icons](docs/new_phone.jpg) | ![Eric with both friends, and the phone's list of friends](docs/new_friends.jpg) |
@@ -123,7 +131,9 @@ None of this was in the original games, or not like this.
   that you pick up only adds ammo; it does not take the place of the one in
   your hand
 - **Fists**: with no weapon in your hand you punch left, punch right and kick.
-  Some men hit back
+  Some men hit back. A group does not hit all at once: they circle you with
+  their guard up and come at you in turns, one at a time, or two if they are
+  five or more. Hit the one who attacks and he loses his turn
 - **Police** with wanted levels, and a West Gang on the streets that leaves you alone until you attack them
 - **Eight story missions**, all optional, plus races, taxi rides and other side jobs
 - **A golden finish**: a completed mission slams its banner onto the screen, and
@@ -207,7 +217,7 @@ None of this was in the original games, or not like this.
 - **Snow at Christmas**: from the 25th to the 29th of December it snows, as in
   Crimelife 3, with Santa hats on the townspeople and decorated trees. Here the
   snow also lies on the ground, in both towns
-- **The Horizon phone** from Crimelife 3: map, trophies, camera, cheats, web, help
+- **The Horizon phone** from Crimelife 3: map, trophies, camera, trainer, web, help
   and quit, plus wallpapers and friends (see [The Horizon phone](#the-horizon-phone))
 - **Friends to call**: Dominic Binnibon and Jango Gomez of Miami Traffic 3, and
   Eric or Franky, whichever you do not play. They follow you, ride in your car,
@@ -218,7 +228,8 @@ None of this was in the original games, or not like this.
   tells you what he thinks of them, then shoots. Or let them wait outside
 - **Cars that hit you**: a fast one throws you through the air, and you get up
   again. From two stars on the police run you down on purpose
-- **A trainer**: CHEATS on the phone, `` ` `` (the key under Esc) or numpad `*`.
+- **A trainer**: TRAINER on the phone, `` ` `` (the key under Esc) or numpad `*`.
+  Spawn vehicles and people, fly, and more.
   Open from the start in Torina City, and in Seaside City once all eight missions
   are done (see [The trainer](#the-trainer))
 - **Mods**: replace pictures, sounds and models, tune the vehicles, and write
@@ -237,7 +248,8 @@ None of this was in the original games, or not like this.
   original. The flames point up, as they should; the original's pictures are
   stored upside down for the way it draws them
 - **Bowling** is played inside a copy of the alley, so its walls, signs and
-  other lanes stay around you
+  other lanes stay around you. Friends you bring wait in the hall until you
+  are done
 - Ride a bike into a wall too fast and you fly over the handlebars, as in the
   original. You land on the far side of anything low, lie there for a moment and get up
 - **Main menu** in the pause menu, just above QUIT, to start over or change towns
@@ -319,7 +331,8 @@ None of this was in the original games, or not like this.
 
 Ready-made builds for **Linux** and **Windows** (64-bit) are on the
 [releases page](https://github.com/someoniddk/Crimelife-Rebuilt/releases).
-Extract the whole folder and start `crimelife3` in it. These are early test
+Extract the whole folder and start `crimelife-rebuilt` in it (`crimelife3` in the builds
+up to `v1.0.0-test.4`). These are early test
 builds, and the game is developed on Linux, so expect more rough edges on Windows.
 
 ### From source
@@ -472,10 +485,10 @@ back; you can walk on meanwhile. On a controller use the D-pad.
 | --- | --- |
 | MAP, TROPHIES, HELP, QUIT | As in Crimelife 3 |
 | CAMERA | Takes a photo of the game and keeps it in the folder `photos` beside your saved games |
-| CHEATS | The trainer, once it is unlocked |
+| TRAINER | [The trainer](#the-trainer), once it is unlocked |
 | THEMES | Seven wallpapers: the original five, Miami Traffic, and your last photo |
 | WEB | Opens a website in your browser, after asking |
-| FRIENDS | Call Binnibon, Gomez, or the hero you do not play; choose them again to send them home |
+| FRIENDS | Call Binnibon, Gomez, or the hero you do not play; choose them again to send them home. The hero you play is on the list too, but locked |
 
 If a friend goes down, another one helps them once the fight is over, or you do:
 walk up and press `E`. If nobody does for 40 seconds they go to hospital, and can
@@ -492,14 +505,20 @@ that explodes or burns.
 ## The trainer
 
 In Seaside City it is locked until all eight missions are done; in Torina City it
-is open. Choose CHEATS on the phone, or press `` ` `` (the key under Esc) or numpad `*` while playing. The game stands
-still while it is open; the same key, `F` or `Backspace` closes it. Up and down
-choose a row, left and right change its value, `Enter` does it.
+is open. Choose TRAINER on the phone, or press `` ` `` (the key under Esc) or
+numpad `*` to go straight to it; the same key closes it, and `F` goes back. Up
+and down choose a row, left and right change its value, `Enter` does it. On foot
+the town goes on while you use it, as with the rest of the phone. At the wheel,
+where the phone stays in your pocket, the key opens the same rows in a panel, and
+the game stands still.
 
 | Row | What it does |
 | --- | --- |
 | SPAWN | Puts any car, bike, the jet ski or the helicopter of either game beside you (the jet ski on water nearby). At most 10 spawned vehicles stay; the oldest goes first |
-| FLY | On foot: fly through anything. `Space` up, `Left Ctrl` down, `Shift` faster |
+| SPAWN PED | Puts somebody in front of you: a townsperson, a man, a woman, a cop, an FBI agent, a soldier or one of the West Gang. Outdoors only, and at most 16 stay |
+| PED IS | What they are like: COMPANION, NORMAL or NO BRAIN (see below) |
+| REMOVE PEDS | Everybody you spawned goes |
+| FLY | On foot: fly through anything. `Space` up, `Left Ctrl` down, `Shift` faster. Look up or down while you fly forward to climb or dive |
 | TIME | An hour back or on |
 | STOP THE CLOCK | The time stands still |
 | MONEY | Adds $1,000 or $10,000 |
@@ -508,6 +527,17 @@ choose a row, left and right change its value, `Enter` does it.
 | ALL WEAPONS | Every weapon, with plenty of ammo |
 | GOD MODE | Nothing hurts you |
 | TELEPORT | Home, the hospital or the helicopter of your town; on foot and outdoors |
+
+The people you spawn come in three kinds:
+
+- **Companions** follow you and fight whoever is after you. Cops, FBI agents,
+  soldiers, gangsters and men bring their own guns; the others use their fists.
+  You cannot hurt them with your fists or bullets, but your enemies can. They
+  wait outside buildings and do not ride in your car, but turn up again where
+  you stop. They are green on the minimap
+- **Normal** people live like everybody else in town
+- **No brain**: they only stand there. Do with them what you like, nobody minds:
+  no wanted level, and nobody runs away or fights back
 
 A key you give to an action under Settings > Controls no longer opens it. Fly,
 god mode and the stopped clock last until the game is closed; money, weapons and

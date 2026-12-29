@@ -5,6 +5,7 @@
 //! its own by now. THEMES is in its place, and FRIENDS where there was nothing.
 //! The pictures come out of `tools/make_phone.py`.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,6 @@ use crate::arcade::Arcade;
 use crate::audio::{GameAudio, Sfx};
 use crate::bowling::Bowling;
 use crate::cinema::Cinema;
-use crate::clock::Clock;
 use crate::companions::{Companions, Friend, Status};
 use crate::controls::{Action, Doing, Input};
 use crate::crime::Crime;
@@ -65,7 +65,7 @@ enum App {
     Map,
     Trophies,
     Camera,
-    Cheats,
+    Trainer,
     Themes,
     Web,
     Help,
@@ -78,7 +78,7 @@ const APPS: [App; 9] = [
     App::Map,
     App::Trophies,
     App::Camera,
-    App::Cheats,
+    App::Trainer,
     App::Themes,
     App::Web,
     App::Help,
@@ -91,6 +91,7 @@ enum Screen {
     #[default]
     Home,
     Themes,
+    Trainer,
     Friends,
     /// For so many seconds, and whether they have answered: not known yet at
     /// first.
@@ -102,6 +103,8 @@ pub struct Phone {
     screen: Screen,
     cursor: usize,
     contact: usize,
+    /// The row of the trainer.
+    line: usize,
     /// How far it has come up, 0 to 1.
     up: f32,
     /// Its keys do nothing else until they are let go of.
@@ -111,6 +114,37 @@ pub struct Phone {
     note: String,
     photo: Option<Handle<Image>>,
     developing: Option<Mutex<Receiver<Option<Image>>>>,
+}
+
+impl Phone {
+    /// Comes up with the trainer on it.
+    pub fn open_trainer(&mut self) {
+        self.screen = Screen::Trainer;
+        self.keeps_keys = true;
+        self.cursor = APPS.iter().position(|app| *app == App::Trainer).unwrap_or(0);
+        self.note.clear();
+        develop_last(self);
+    }
+
+    pub fn shows_trainer(&self) -> bool {
+        self.screen == Screen::Trainer
+    }
+}
+
+/// What else the player may have in their hands.
+#[derive(SystemParam)]
+pub struct Hands<'w> {
+    driving: Res<'w, DrivingState>,
+    bowling: Res<'w, Bowling>,
+    cinema: Res<'w, Cinema>,
+    arcade: Res<'w, Arcade>,
+}
+
+impl Hands<'_> {
+    pub fn free(&self) -> bool {
+        self.driving.active.is_none()
+            && !(self.bowling.on_the_lane() || self.cinema.playing() || self.arcade.open())
+    }
 }
 
 /// What the keys want from the phone.
@@ -210,7 +244,7 @@ fn help(settings: &Settings) -> [String; 4] {
              If one of you goes down, the others help. Friends must come soon, or you die.",
         ),
         "THEMES change the wallpaper.\n\
-         CHEATS open in Torina City, and in Seaside City once all missions are done."
+         The TRAINER opens in Torina City, and in Seaside City once all missions are done."
             .to_string(),
     ]
 }
@@ -228,15 +262,13 @@ pub fn use_phone(
         ResMut<Trainer>,
         ResMut<MapView>,
     ),
-    (audio, crime, clock, player, progress): (
+    (audio, crime, player, progress): (
         Res<GameAudio>,
         Res<Crime>,
-        Res<Clock>,
         Res<PlayerState>,
         Res<Progress>,
     ),
-    (intro, driving, story, place): (Res<Intro>, Res<DrivingState>, Res<Story>, Res<Place>),
-    (bowling, cinema, arcade): (Res<Bowling>, Res<Cinema>, Res<Arcade>),
+    (intro, hands, story, place): (Res<Intro>, Hands, Res<Story>, Res<Place>),
     mut exit: MessageWriter<AppExit>,
 ) {
     let phone = &mut *phone;
@@ -257,11 +289,7 @@ pub fn use_phone(
         }
         return;
     }
-    let free = crime.alive()
-        && intro.is_over()
-        && driving.active.is_none()
-        && !player.down()
-        && !(bowling.playing() || cinema.playing() || arcade.open());
+    let free = crime.alive() && intro.is_over() && hands.free() && !player.down();
     if !dialogs.phone {
         phone.up = 0.0;
         if free && !story.ringing && phone.shutter.is_none() && doing.just_pressed(Action::Phone) {
@@ -317,11 +345,11 @@ pub fn use_phone(
                         dialogs.phone = false;
                         heard = None;
                     }
-                    App::Cheats if trainer::unlocked(&progress) => {
-                        trainer::show(&mut trainer, &clock, &crime, player.flying, &mut dialogs);
-                        dialogs.phone = false;
+                    App::Trainer if trainer::unlocked(&progress) => {
+                        trainer.forget_note();
+                        phone.screen = Screen::Trainer;
                     }
-                    App::Cheats => {
+                    App::Trainer => {
                         phone.note = format!("MISSIONS DONE: {} OF {MISSIONS}", progress.missions);
                         heard = Some(Sfx::MenuLeave);
                     }
@@ -348,6 +376,18 @@ pub fn use_phone(
             if wish.yes || wish.back {
                 heard = Some(if wish.yes { Sfx::MenuPick } else { Sfx::MenuLeave });
                 phone.screen = Screen::Home;
+            }
+        }
+        Screen::Trainer => {
+            phone.line = turned(phone.line, wish.way.y, Trainer::count());
+            if wish.back {
+                heard = Some(Sfx::MenuLeave);
+                phone.screen = Screen::Home;
+            } else if wish.yes {
+                heard = Some(Sfx::MenuPick);
+                trainer.ask(phone.line, 0);
+            } else if wish.way.x != 0 {
+                trainer.ask(phone.line, wish.way.x);
             }
         }
         Screen::Friends => {
@@ -469,8 +509,15 @@ pub(crate) enum PhonePart {
     Lock,
     Title,
     Foot,
-    /// On a list of so many.
-    Contact(Friend, usize),
+    /// A row of the trainer on the screen, what it is called and is set to.
+    Row(usize),
+    RowTitle(usize),
+    RowValue(usize),
+    /// What the row that is chosen does.
+    RowDetail,
+    /// How far down the list it is.
+    Scroll,
+    Contact(Friend),
     ContactState(Friend),
     ContactLock(Friend),
     Caller(Friend),
@@ -536,41 +583,70 @@ pub fn setup_phone(mut commands: Commands, assets: Res<AssetServer>) {
                 ));
                 screen.spawn((PhonePart::Home, picture("phone_home"), whole.clone()));
                 screen.spawn((PhonePart::Lock, picture("phone_locked"), spot(LOCK_AT, Vec2::splat(25.0))));
+                for slot in 0..ROWS {
+                    let top = FIRST_ROW + slot as f32 * (ROW + 1.0);
+                    screen
+                        .spawn((
+                            PhonePart::Row(slot),
+                            spot(Vec2::new(4.0, top), Vec2::new(96.0, ROW)),
+                            BackgroundColor(Color::BLACK),
+                        ))
+                        .with_children(|row| {
+                            row.spawn((
+                                PhonePart::RowTitle(slot),
+                                words(String::new(), 5.5),
+                                TextLayout::no_wrap(),
+                                spot(Vec2::new(4.0, 0.8), Vec2::new(90.0, 7.0)),
+                            ));
+                            row.spawn((
+                                PhonePart::RowValue(slot),
+                                words(String::new(), 7.0),
+                                TextLayout::no_wrap(),
+                                spot(Vec2::new(4.0, 7.6), Vec2::new(90.0, 9.0)),
+                            ));
+                        });
+                }
+                screen.spawn((
+                    PhonePart::RowDetail,
+                    words(String::new(), 6.0),
+                    middle,
+                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.5)),
+                    spot(Vec2::new(0.0, 117.5), Vec2::new(SCREEN.x, 15.5)),
+                ));
+                screen.spawn((
+                    PhonePart::Scroll,
+                    spot(Vec2::new(102.0, FIRST_ROW), Vec2::new(1.6, 10.0)),
+                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.7)),
+                ));
                 for friend in Friend::ALL {
-                    // Lower cards, if there are four on the list.
-                    for count in [3, 4] {
-                        let high = card_height(count);
-                        screen
-                            .spawn((
-                                PhonePart::Contact(friend, count),
-                                spot(Vec2::new(5.0, FIRST_CARD), Vec2::new(97.0, high)),
-                                BackgroundColor(Color::BLACK),
-                            ))
-                            .with_children(|card| {
-                                let middle = high / 2.0;
-                                card.spawn((
-                                    picture(&friend.photo()),
-                                    spot(Vec2::splat(2.0), Vec2::splat(high - 4.0)),
-                                ));
-                                let name = friend.short();
-                                card.spawn((
-                                    words(name.into(), 8.0),
-                                    spot(Vec2::new(33.0, middle - 11.0), Vec2::new(63.0, 11.0)),
-                                ));
-                                card.spawn((
-                                    PhonePart::ContactState(friend),
-                                    words(String::new(), 6.5),
-                                    spot(Vec2::new(33.0, middle + 1.0), Vec2::new(63.0, 9.0)),
-                                ));
-                                if count == 4 {
-                                    card.spawn((
-                                        PhonePart::ContactLock(friend),
-                                        picture("phone_locked"),
-                                        spot(Vec2::new(79.0, middle - 7.0), Vec2::splat(14.0)),
-                                    ));
-                                }
-                            });
-                    }
+                    screen
+                        .spawn((
+                            PhonePart::Contact(friend),
+                            spot(Vec2::new(5.0, FIRST_CARD), Vec2::new(97.0, CARD)),
+                            BackgroundColor(Color::BLACK),
+                        ))
+                        .with_children(|card| {
+                            let middle = CARD / 2.0;
+                            card.spawn((
+                                picture(&friend.photo()),
+                                spot(Vec2::splat(2.0), Vec2::splat(CARD - 4.0)),
+                            ));
+                            let name = friend.short();
+                            card.spawn((
+                                words(name.into(), 8.0),
+                                spot(Vec2::new(33.0, middle - 11.0), Vec2::new(63.0, 11.0)),
+                            ));
+                            card.spawn((
+                                PhonePart::ContactState(friend),
+                                words(String::new(), 6.5),
+                                spot(Vec2::new(33.0, middle + 1.0), Vec2::new(63.0, 9.0)),
+                            ));
+                            card.spawn((
+                                PhonePart::ContactLock(friend),
+                                picture("phone_locked"),
+                                spot(Vec2::new(79.0, middle - 7.0), Vec2::splat(14.0)),
+                            ));
+                        });
                     screen.spawn((
                         PhonePart::Caller(friend),
                         picture(&friend.photo()),
@@ -586,14 +662,25 @@ pub fn setup_phone(mut commands: Commands, assets: Res<AssetServer>) {
         });
 }
 
-/// The cards of the friends: where the first one begins, and how high they are
-/// if there are so many. A gap follows each.
+/// The cards of the friends: where the first one begins, and how high they
+/// are. A gap follows each.
 const FIRST_CARD: f32 = 25.0;
 const CARD_GAP: f32 = 1.5;
+const CARD: f32 = 22.0;
+/// The rows of the trainer: how many fit on the screen, where the first one
+/// begins, and how high they are.
+const ROWS: usize = 5;
+const FIRST_ROW: f32 = 24.0;
+const ROW: f32 = 17.5;
 
-fn card_height(count: usize) -> f32 {
-    if count > 3 { 22.0 } else { 30.0 }
+/// The first row on the screen, with the chosen one in the middle if there are
+/// enough before and after it.
+fn first_row(line: usize, count: usize) -> usize {
+    line.saturating_sub(ROWS / 2).min(count.saturating_sub(ROWS))
 }
+
+const CHOSEN: Color = Color::srgba(0.1, 0.45, 0.8, 0.85);
+const NOT_CHOSEN: Color = Color::srgba(0.0, 0.0, 0.0, 0.55);
 
 fn state_line(status: Status) -> &'static str {
     match status {
@@ -618,7 +705,7 @@ fn foot(phone: &Phone, wallpaper: usize, companions: &Companions, hero: Hero) ->
             }
             _ => "CALL".into(),
         },
-        Screen::Call { .. } => String::new(),
+        Screen::Trainer | Screen::Call { .. } => String::new(),
     }
 }
 
@@ -626,6 +713,7 @@ fn foot(phone: &Phone, wallpaper: usize, companions: &Companions, hero: Hero) ->
 pub fn show_phone(
     (mut phone, dialogs, settings): (ResMut<Phone>, Res<Dialogs>, Res<Settings>),
     (progress, companions, papers): (Res<Progress>, Res<Companions>, Res<Wallpapers>),
+    trainer: Res<Trainer>,
     mut images: ResMut<Assets<Image>>,
     mut parts: Query<(
         &PhonePart,
@@ -650,6 +738,8 @@ pub fn show_phone(
         _ => None,
     };
     let home = phone.screen == Screen::Home;
+    let lines = phone.screen == Screen::Trainer;
+    let first = first_row(phone.line, trainer.entries.len());
     for (part, mut node, mut visibility, text, image, background) in &mut parts {
         let mut visible = true;
         let mut say = None;
@@ -685,24 +775,55 @@ pub fn show_phone(
                 say = Some(match phone.screen {
                     Screen::Home => String::new(),
                     Screen::Themes => "THEMES".into(),
+                    Screen::Trainer => "TRAINER".into(),
                     Screen::Friends => "FRIENDS".into(),
                     Screen::Call { .. } => "CALL".into(),
                 })
             }
             PhonePart::Foot => say = Some(foot(&phone, settings.wallpaper, &companions, progress.hero)),
-            PhonePart::Contact(friend, count) => {
+            PhonePart::Row(slot) => {
+                visible = lines && first + slot < trainer.entries.len();
+                let chosen = first + slot == phone.line;
+                let colour = if chosen { CHOSEN } else { NOT_CHOSEN };
+                if let Some(mut background) = background {
+                    background.set_if_neq(BackgroundColor(colour));
+                }
+            }
+            PhonePart::RowTitle(slot) if lines => {
+                say = trainer.entries.get(first + slot).map(|entry| entry.title.to_string());
+            }
+            PhonePart::RowValue(slot) if lines => {
+                say = trainer.entries.get(first + slot).map(|entry| match entry.turns {
+                    true => format!("< {} >", entry.value),
+                    false => entry.value.clone(),
+                });
+            }
+            PhonePart::RowTitle(_) | PhonePart::RowValue(_) => {}
+            PhonePart::RowDetail => {
+                visible = lines;
+                say = trainer.entries.get(phone.line).map(|entry| entry.detail.clone());
+            }
+            PhonePart::Scroll => {
+                visible = lines;
+                let whole = ROWS as f32 * (ROW + 1.0) - 1.0;
+                let count = trainer.entries.len().max(ROWS) as f32;
+                let (top, high) = (
+                    Val::Px(FIRST_ROW + whole * first as f32 / count),
+                    Val::Px(whole * ROWS as f32 / count),
+                );
+                if (node.top, node.height) != (top, high) {
+                    (node.top, node.height) = (top, high);
+                }
+            }
+            PhonePart::Contact(friend) => {
                 let contacts = Friend::contacts(progress.hero);
                 let row = contacts.iter().position(|other| *other == friend);
-                visible = phone.screen == Screen::Friends && contacts.len() == count && row.is_some();
-                let top = FIRST_CARD + row.unwrap_or(0) as f32 * (card_height(count) + CARD_GAP);
+                visible = phone.screen == Screen::Friends && row.is_some();
+                let top = FIRST_CARD + row.unwrap_or(0) as f32 * (CARD + CARD_GAP);
                 if node.top != Val::Px(top) {
                     node.top = Val::Px(top);
                 }
-                let colour = if row == Some(phone.contact) {
-                    Color::srgba(0.1, 0.45, 0.8, 0.85)
-                } else {
-                    Color::srgba(0.0, 0.0, 0.0, 0.55)
-                };
+                let colour = if row == Some(phone.contact) { CHOSEN } else { NOT_CHOSEN };
                 if let Some(mut background) = background {
                     background.set_if_neq(BackgroundColor(colour));
                 }
@@ -780,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cheats_have_to_be_earned_in_seaside_only() {
+    fn the_trainer_has_to_be_earned_in_seaside_only() {
         let mut progress = Progress::new(Hero::Eric, City::Seaside);
         assert!(!trainer::unlocked(&progress));
         progress.missions = MISSIONS - 1;
@@ -788,6 +909,22 @@ mod tests {
         progress.missions = MISSIONS;
         assert!(trainer::unlocked(&progress));
         assert!(trainer::unlocked(&Progress::new(Hero::Franky, City::Torina)));
+    }
+
+    #[test]
+    fn every_row_of_the_trainer_comes_on_the_screen() {
+        let count = Trainer::count();
+        for line in 0..count {
+            let first = first_row(line, count);
+            assert!((first..first + ROWS).contains(&line) && first + ROWS <= count, "{line}");
+        }
+        assert_eq!((first_row(0, count), first_row(count - 1, count)), (0, count - ROWS));
+        let mut phone = Phone::default();
+        phone.open_trainer();
+        assert!(phone.shows_trainer() && APPS[phone.cursor] == App::Trainer);
+        // The rows end above what is said about them, and the cards above the foot.
+        assert!(FIRST_ROW + ROWS as f32 * (ROW + 1.0) <= 117.5);
+        assert!(FIRST_CARD + 4.0 * (CARD + CARD_GAP) <= 120.0);
     }
 
     #[test]

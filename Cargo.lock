@@ -1964,7 +1964,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crimelife3"
+name = "crimelife-rebuilt"
 version = "1.0.0"
 dependencies = [
  "bevy",
@@ -1977,6 +1977,7 @@ dependencies = [
  "rhai",
  "symphonia",
  "toml",
+ "winit",
 ]
 
 [[package]]

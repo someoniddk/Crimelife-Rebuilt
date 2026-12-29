@@ -57,7 +57,8 @@ const SPOT_ROUTE: [[f32; 2]; 21] = [
     [560.0, 48.0],
 ];
 const SPOT_SIZE: f32 = 128.0;
-const LOGO: [f32; 4] = [5.0, 8.0, 310.0, 81.0];
+const LOGO: [f32; 4] = [8.0, 4.0, 300.0, 89.6];
+const LOGO_PICTURE: &str = "logo";
 /// The hidden button of the page of heroes: a dark corner, right of the way
 /// back, but too far from the cards to get there by accident.
 const SECRET: [f32; 4] = [586.0, 442.0, 28.0, 28.0];
@@ -1295,7 +1296,7 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
     if matches!(page, Page::Splash | Page::Spotlight) {
         return Vec::new();
     }
-    let mut shapes = vec![Shape::Picture { area: LOGO, name: "s_sprite011_0" }];
+    let mut shapes = vec![Shape::Picture { area: LOGO, name: LOGO_PICTURE }];
     let title = match page {
         Page::Hero if menu.miami => "MIAMI TRAFFIC 3",
         Page::Hero => "CHOOSE YOUR CHARACTER",
@@ -1308,8 +1309,8 @@ fn draw(menu: &MainMenu, settings: &Settings, pad: &Pad, radio: &Radio) -> Vec<S
         shapes.push(words([325.0, 20.0, 290.0, 50.0], Side::Middle, 16.0, PALE, title));
     }
     if page == Page::Main {
-        let owner = "Crimelife 3 (c) 2008-2013. Sakis25 Games. All Rights Reserved.";
-        shapes.push(words([230.0, 458.0, 400.0, 16.0], Side::Right, 9.0, PALE, owner));
+        let owner = "Crimelife: Rebuilt is a fan project. Crimelife 3 (c) 2008-2013 Sakis25 Games. All Rights Reserved.";
+        shapes.push(words([110.0, 458.0, 520.0, 16.0], Side::Right, 9.0, PALE, owner));
     }
     if page == Page::Pause && !menu.note.is_empty() {
         shapes.push(words([20.0, 400.0, 600.0, 20.0], Side::Middle, 10.5, ORANGE, menu.note.clone()));
@@ -1629,12 +1630,13 @@ fn draw_card(shapes: &mut Vec<Shape>, area: [f32; 4], chosen: bool, name: &str, 
 }
 
 /// Size, colour and text of each line; an empty one is a gap.
-const CREDITS: [(f32, [u8; 4], &str); 57] = [
-    (24.0, PALE, "CRIMELIFE 3"),
-    (12.0, GREY, "The original game (c) 2008-2013"),
+const CREDITS: [(f32, [u8; 4], &str); 58] = [
+    (24.0, PALE, "CRIMELIFE: REBUILT"),
+    (12.0, GREY, "A fan project that rebuilds Crimelife 3 and Crimelife 2"),
     (0.0, CLEAR, ""),
-    (12.0, ORANGE, "CREATED BY"),
+    (12.0, ORANGE, "THE ORIGINAL GAMES"),
     (17.0, PALE, "Sakis25 Games"),
+    (12.0, GREY, "Crimelife 3 (c) 2008-2013"),
     (12.0, GREY, "sakis25games.blogspot.com"),
     (12.0, GREY, "crimelife3.blogspot.com"),
     (0.0, CLEAR, ""),
@@ -1776,7 +1778,7 @@ pub fn setup_menu(mut commands: Commands, assets: Res<AssetServer>) {
                     let area = [500.0, 440.0, 89.0, 16.0];
                     stage.spawn((MenuPart::Press, hidden, picture("s_sprite6496_1"), place(area)));
                     stage.spawn((MenuPart::Spot, hidden, clipped(disc))).with_children(|spot| {
-                        spot.spawn((MenuPart::SpotLogo, picture("s_sprite011_0"), place(LOGO)));
+                        spot.spawn((MenuPart::SpotLogo, picture(LOGO_PICTURE), place(LOGO)));
                         spot.spawn((picture("menu_spot"), place(disc)));
                     });
                     let corner = WINDOW - SPOT_SIZE / 2.0;
@@ -2244,7 +2246,7 @@ mod tests {
     #[test]
     fn every_picture_and_font_is_there() {
         for name in [
-            "s_sprite011_0",
+            LOGO_PICTURE,
             "s_sprite1181_0",
             "s_sprite5140_0",
             "s_sprite6496_1",

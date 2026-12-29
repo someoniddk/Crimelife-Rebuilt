@@ -252,14 +252,12 @@ impl Says {
 impl Friend {
     pub const ALL: [Self; 4] = [Self::Binnibon, Self::Gomez, Self::Eric, Self::Franky];
 
-    /// Who is in the phone of whoever is played. The two from Miami find
-    /// themselves at the end of it, locked: nobody can call themselves.
+    /// Who is in the phone of whoever is played. They find themselves at the
+    /// end of it, locked: nobody can call themselves.
     pub fn contacts(hero: Hero) -> Vec<Self> {
         let me = Self::of(hero);
         let mut contacts: Vec<_> = Self::ALL.into_iter().filter(|friend| *friend != me).collect();
-        if hero.cheetah().is_some() {
-            contacts.push(me);
-        }
+        contacts.push(me);
         contacts
     }
 
@@ -487,7 +485,7 @@ fn talks(company: &[Friend], room: Option<usize>) -> Vec<Vec<(Friend, Says)>> {
 }
 
 /// Steps between two shots of theirs, and how many follow each other at once.
-fn rhythm(gun: WeaponKind) -> (u32, u32) {
+pub fn rhythm(gun: WeaponKind) -> (u32, u32) {
     match gun {
         WeaponKind::Uzi => (28, 4),
         WeaponKind::Ak47 => (34, 3),
@@ -1019,7 +1017,8 @@ pub fn give_gun(
 }
 
 /// Free ground around the player from where there is a way to them.
-fn turns_up(
+#[allow(clippy::too_many_arguments)]
+pub fn turns_up(
     world: &CollisionWorld,
     ways: &Ways,
     cars: &[&Vehicle],
@@ -1042,7 +1041,7 @@ fn turns_up(
 }
 
 /// Right behind the player, or wherever around them is room.
-fn at_their_side(world: &CollisionWorld, here: Vec2, facing: f32, people: &[(Entity, Vec2)]) -> Option<Vec2> {
+pub fn at_their_side(world: &CollisionWorld, here: Vec2, facing: f32, people: &[(Entity, Vec2)]) -> Option<Vec2> {
     [30.0, 46.0, 64.0, 22.0]
         .into_iter()
         .flat_map(|near| (0..16).map(move |turn| (near, turn)))
@@ -1258,7 +1257,7 @@ pub fn accompany(
         .collect();
     let gone = |status: &Status| matches!(status, Status::Home | Status::Rests(_));
     // On the lanes the player is somewhere else altogether.
-    if companions.status.iter().all(gone) || bowling.playing() {
+    if companions.status.iter().all(gone) || bowling.on_the_lane() {
         companions.company.clear();
         crime.has_help = false;
         return;
@@ -2183,9 +2182,14 @@ mod tests {
 
     #[test]
     fn everybody_has_the_other_hero_in_the_phone() {
-        assert!(!Friend::contacts(Hero::Eric).contains(&Friend::Eric));
-        assert!(Friend::contacts(Hero::Eric).contains(&Friend::Franky));
-        assert!(!Friend::contacts(Hero::Franky).contains(&Friend::Franky));
+        use Friend::{Binnibon, Eric, Franky, Gomez};
+        assert_eq!(Friend::contacts(Hero::Eric), [Binnibon, Gomez, Franky, Eric]);
+        assert_eq!(Friend::contacts(Hero::Franky), [Binnibon, Gomez, Eric, Franky]);
+        for hero in Hero::ALL {
+            let mut companions = Companions::default();
+            companions.invite(Friend::of(hero), hero);
+            assert_eq!(companions.status(Friend::of(hero)), Status::Home, "{hero:?} calls themselves");
+        }
     }
 
     #[test]
