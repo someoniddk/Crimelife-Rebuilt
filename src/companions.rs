@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 
 use crate::actors::{Actor, Role};
 use crate::audio::{GameAudio, Sfx};
+use crate::backup::{Backup, LESS_URGENT};
 use crate::bowling::Bowling;
 use crate::crime::Crime;
 use crate::effects::Effect;
@@ -1220,7 +1221,7 @@ pub fn accompany(
     mut shots: MessageWriter<Shot>,
     mut effects: MessageReader<Effect>,
     vehicles: Query<(Entity, &Vehicle)>,
-    peds: Query<(Entity, &Ped)>,
+    (peds, backup): (Query<(Entity, &Ped)>, Res<Backup>),
     actors: Query<(Entity, &Actor)>,
     in_hands: Query<(Entity, Option<&Aiming>, Option<&Carried>), Or<(With<Aiming>, With<Carried>)>>,
     mut friends: Friends,
@@ -1310,6 +1311,14 @@ pub fn accompany(
         .iter()
         .filter(|(_, ped)| there && ped.indoors() == indoors && ped.attacks(crime.wanted))
         .collect();
+    // And those the player shoots at, for some of them.
+    let mut all_foes = foes.clone();
+    if there && backup.on() {
+        let chosen = |(who, ped): &(Entity, &Ped)| {
+            ped.indoors() == indoors && !ped.attacks(crime.wanted) && backup.wants(*who, ped)
+        };
+        all_foes.extend(peds.iter().filter(chosen));
+    }
     companions.war_cry = companions.war_cry.saturating_sub(1);
     companions.worry = companions.worry.saturating_sub(1);
     companions.warning = companions.warning.saturating_sub(1);
@@ -1482,7 +1491,7 @@ pub fn accompany(
                     }
                 } else {
                     one.helps = 0;
-                    fights |= fight(one, entity, gun, &foes, &collision, &cars, car, &mut shots, &mut rng, || {
+                    fights |= fight(one, entity, gun, if Backup::joins(number) { &all_foes } else { &foes }, crime.wanted, &collision, &cars, car, &mut shots, &mut rng, || {
                         if progress.arms[friend as usize].fire() {
                             notices.answer(format!("{} IS OUT OF AMMO", friend.short()));
                             if let Some(line) = friend.no_ammo() {
@@ -1619,7 +1628,7 @@ pub fn accompany(
     }
     if fights {
         (companions.fighting, companions.quiet) = (companions.fighting + 1, 0);
-        if companions.war_cry == 0 && !company.is_empty() {
+        if companions.war_cry == 0 && !company.is_empty() && !foes.is_empty() {
             let friend = company[rng.gen_range(0..company.len())];
             let law = foes.iter().any(|(_, ped)| ped.kind.crew().is_some());
             companions.say(friend.fights(hero, law), friend);
@@ -1745,7 +1754,7 @@ fn follow(one: &mut Companion, around: &Around, here: Vec2, pace: f32, close: f3
     }
 }
 
-/// Look for whoever is after the player, aim and fire. True while there is
+/// Look for whoever is after the player, or shot at by them, aim and fire. True while there is
 /// somebody.
 #[allow(clippy::too_many_arguments)]
 fn fight(
@@ -1753,6 +1762,7 @@ fn fight(
     me: Entity,
     gun: WeaponKind,
     foes: &[(Entity, &Ped)],
+    wanted: u8,
     world: &CollisionWorld,
     cars: &[&Vehicle],
     car: Option<&Vehicle>,
@@ -1763,7 +1773,8 @@ fn fight(
     let here = one.position;
     // Not another one in every step: it must be a good deal closer.
     let far = |foe: &(Entity, &Ped)| {
-        foe.1.position.distance(here) * if one.aims == Some(foe.0) { 0.6 } else { 1.0 }
+        let keeps = if one.aims == Some(foe.0) { 0.6 } else { 1.0 };
+        foe.1.position.distance(here) * keeps * if foe.1.attacks(wanted) { 1.0 } else { LESS_URGENT }
     };
     let foe = foes
         .iter()

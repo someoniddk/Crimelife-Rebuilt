@@ -364,11 +364,14 @@ impl Default for MainMenu {
 }
 
 /// Set for a game that starts again because the last one was left.
-const BACK_TO_MENU: &str = "CL3_MAIN_MENU";
+pub const BACK_TO_MENU: &str = "CL3_MAIN_MENU";
 
 /// Everything of a game lives in this process, so a fresh one is the only clean
 /// way back to the main menu. It begins there, without the title.
 fn start_again() -> std::io::Result<()> {
+    #[cfg(target_os = "android")]
+    return crate::android::start_again();
+    #[cfg(not(target_os = "android"))]
     std::process::Command::new(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))
         .env(BACK_TO_MENU, "1")
@@ -582,7 +585,9 @@ impl MainMenu {
                     Choice::Vsync,
                     Choice::Fps,
                 ];
-                for (number, choice) in choices.into_iter().enumerate() {
+                // A phone has no window, only its whole screen.
+                let first = if cfg!(target_os = "android") { 2 } else { 0 };
+                for (number, choice) in choices.into_iter().skip(first).enumerate() {
                     items.push(item(row(number), What::Choice(choice)));
                 }
                 items.push(leave("RETURN"));
@@ -594,7 +599,7 @@ impl MainMenu {
                     items.push(item(row(number), What::Slide(slide)));
                 }
                 items.push(item(row(5), What::Choice(Choice::Radio)));
-                items.push(button(145.0, 376.0, 170.0, "IMPORT FOLDER", Deed::Import));
+                items.push(button(145.0, 376.0, 170.0, IMPORT, Deed::Import));
                 items.push(leave("RETURN"));
             }
             Page::Mods => {
@@ -795,7 +800,7 @@ pub fn use_menu(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    (windows, touch): (Query<&Window, With<PrimaryWindow>>, Res<crate::pad::touch::Touch>),
     scale: Res<UiScale>,
     crime: Res<Crime>,
     audio: Res<GameAudio>,
@@ -815,7 +820,7 @@ pub fn use_menu(
             &keys,
             &mouse,
             windows.single().ok().and_then(|window| {
-                let at = window.cursor_position()? / scale.0;
+                let at = if touch.on { touch.pointer } else { window.cursor_position() }? / scale.0;
                 Some(at - Vec2::new((window.width() / scale.0 - SIZE.x) / 2.0, 0.0))
             }),
             &mut settings,
@@ -1266,12 +1271,22 @@ fn words(area: [f32; 4], side: Side, size: f32, colour: [u8; 4], text: impl Into
     Shape::Words { area, side, size, bold: false, colour, text: text.into() }
 }
 
+/// A phone has no window for choosing a folder, see `radio::import_folder`.
+const ON_PHONE: bool = cfg!(target_os = "android");
+const IMPORT: &str = if ON_PHONE { "FIND MUSIC" } else { "IMPORT FOLDER" };
+
 /// The folder with the player's music, and what is to be said about it.
 fn music(settings: &Settings, radio: &Radio) -> (String, String, [u8; 4]) {
     let Some(folder) = &settings.music else {
         let shade = if settings.radio == Source::Classic { FAINT } else { RED };
-        let kinds = "Choose a folder with m4a, mp3, ogg, flac or wav files";
-        return if radio.choosing() {
+        let kinds = if ON_PHONE {
+            "Plays m4a, mp3, ogg, flac and wav files of your phone"
+        } else {
+            "Choose a folder with m4a, mp3, ogg, flac or wav files"
+        };
+        return if radio.choosing() && ON_PHONE {
+            ("No music yet".into(), "Looking for songs...".into(), ORANGE)
+        } else if radio.choosing() {
             ("No folder yet".into(), "Choose it in the other window".into(), ORANGE)
         } else if !radio.trouble.is_empty() {
             ("No folder yet".into(), radio.trouble.into(), RED)
@@ -1280,12 +1295,14 @@ fn music(settings: &Settings, radio: &Radio) -> (String, String, [u8; 4]) {
         };
     };
     let (found, shade) = match &radio.shelf {
+        _ if radio.choosing() && ON_PHONE => ("Looking for songs...".into(), ORANGE),
         _ if radio.choosing() => ("Choose a folder in the other window".into(), ORANGE),
         _ if !radio.trouble.is_empty() => (radio.trouble.into(), RED),
         Music::NoFolder | Music::Looking => ("Looking for songs...".into(), FAINT),
         Music::Missing => ("This folder cannot be opened".into(), RED),
         Music::Songs(0) => ("No m4a, mp3, ogg, flac or wav files in it".into(), RED),
         Music::Songs(1) => ("1 song".into(), ORANGE),
+        Music::Songs(count) if ON_PHONE => (format!("{count} songs. Press again for another folder"), ORANGE),
         Music::Songs(count) => (format!("{count} songs"), ORANGE),
     };
     (folder_name(folder, 48), found, shade)

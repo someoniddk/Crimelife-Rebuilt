@@ -413,6 +413,14 @@ pub fn open_folder() -> Result<(), String> {
 
 /// Opens a folder or an address with whatever the system has for it.
 pub fn open_outside(what: &std::ffi::OsStr) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    if let Some(site) = what.to_str() {
+        return if site.starts_with("https://") {
+            crate::android::open_site(site)
+        } else {
+            Err(format!("a phone cannot show {site}"))
+        };
+    }
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {

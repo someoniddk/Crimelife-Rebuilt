@@ -3,6 +3,7 @@
 //! mind of their own, who stand there whatever happens to them.
 
 use super::*;
+use crate::backup::{Backup, LESS_URGENT};
 use crate::companions::{at_their_side, rhythm, turns_up};
 
 /// Of companions, who have to bear more than others.
@@ -69,13 +70,19 @@ pub struct Foe {
     low: bool,
     /// Bullets are for those who are after the player for good.
     shoot: bool,
+    /// Not after the player, but the player shoots at them, see `backup.rs`.
+    pub chosen: bool,
 }
 
 impl Foe {
     pub fn of(who: Entity, ped: &Ped, wanted: u8) -> Option<Self> {
         let shoot = ped.attacks(wanted);
         let brawls = ped.alive() && ped.brawl > 0;
-        (shoot || brawls).then_some(Self { who, at: ped.position, low: ped.lies_low(), shoot })
+        (shoot || brawls).then_some(Self { who, at: ped.position, low: ped.lies_low(), shoot, chosen: false })
+    }
+
+    pub fn chosen(who: Entity, ped: &Ped) -> Self {
+        Self { who, at: ped.position, low: ped.lies_low(), shoot: true, chosen: true }
     }
 }
 
@@ -147,10 +154,14 @@ pub fn accompany(
     let distance = here.distance(leader.at);
     let shoots = ped.gun.is_some();
     // Not somebody else in every step.
-    let far = |foe: &Foe| foe.at.distance(here) * if mine.foe == Some(foe.who) { 0.6 } else { 1.0 };
+    let far = |foe: &Foe| {
+        let keeps = if mine.foe == Some(foe.who) { 0.6 } else { 1.0 };
+        foe.at.distance(here) * keeps * if foe.chosen { LESS_URGENT } else { 1.0 }
+    };
     let foe = foes
         .iter()
-        .filter(|foe| (foe.shoot || !shoots) && foe.at.distance(here) < SEES)
+        .filter(|foe| if foe.chosen { shoots && Backup::joins(place) } else { foe.shoot || !shoots })
+        .filter(|foe| foe.at.distance(here) < SEES)
         .filter(|foe| distance < LEASH && around.world.sees(here, foe.at))
         .min_by(|one, other| far(one).total_cmp(&far(other)))
         .copied();
@@ -358,6 +369,30 @@ mod tests {
         }
         assert!(mine > 3, "{mine} shots");
         assert!(ped(&app, who[0]).covers_player());
+    }
+
+    #[test]
+    fn some_companions_shoot_at_whom_the_player_shoots() {
+        let guard = |y| trained(Vec2::new(20.0, y), PedKind::Law(Crew::Army), Mind::Companion);
+        let passer_by = |x| Ped { health: 9000.0, ..man(Vec2::new(x, 0.0), 1) };
+        let (mut app, who) = fight([guard(20.0), guard(-20.0), passer_by(120.0), passer_by(150.0)]);
+        let hit = |target| Harm { target, cause: Cause::Bullet, push: Vec2::ZERO, by_player: true, hit: None };
+        app.world_mut().write_message(hit(who[2]));
+        let mut shots = [0; 2];
+        for _ in 0..140 {
+            app.update();
+            for shot in app.world().resource::<Messages<Shot>>().iter_current_update_messages() {
+                for (guard, shots) in shots.iter_mut().enumerate() {
+                    *shots += (shot.shooter() == Some(who[guard])) as u32;
+                }
+            }
+        }
+        assert!(shots[0] > 3 && shots[1] == 0, "{shots:?}");
+        // They do not go on for ever.
+        for _ in 0..60 {
+            app.update();
+        }
+        assert!(!ped(&app, who[0]).covers_player());
     }
 
     #[test]

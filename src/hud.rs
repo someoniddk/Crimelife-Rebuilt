@@ -24,12 +24,14 @@ use crate::triumph::Triumph;
 use crate::vehicles::{DrivingState, Vehicle, TANK};
 use crate::weapons::{WeaponKind, WeaponState};
 
-const SCREEN_HEIGHT: f32 = 480.0;
+pub const SCREEN_HEIGHT: f32 = 480.0;
 /// The map shows this much of its picture, and stands this far from the left
 /// and the bottom of the screen.
 const MAP_SIZE: f32 = 110.0;
 const MAP_LEFT: f32 = 30.0;
 const MAP_BOTTOM: f32 = 19.0;
+/// On a phone the thumb that walks is there, so it moves up, below the hints.
+const MAP_ABOVE_THUMB: Vec2 = Vec2::new(10.0, 56.0);
 /// Room pixels per pixel of the map picture.
 const MAP_SCALE: f32 = 22.0;
 const MAP_PICTURE: Vec2 = Vec2::new(566.0, 462.0);
@@ -195,7 +197,7 @@ fn at(right: f32, top: f32, width: f32, height: f32) -> Node {
     }
 }
 
-pub fn setup_hud(mut commands: Commands, assets: Res<AssetServer>) {
+pub fn setup_hud(mut commands: Commands, assets: Res<AssetServer>, touch: Res<crate::pad::touch::Touch>) {
     let picture = |name: String| -> Handle<Image> { assets.load(format!("textures/{name}.png")) };
     let pictures = HudPictures {
         lit: picture("s_sprite6464_0".into()),
@@ -298,10 +300,18 @@ pub fn setup_hud(mut commands: Commands, assets: Res<AssetServer>) {
         },
         ..default()
     }));
+    // Buttons are at the bottom of a phone's screen.
+    let [left, top, bottom] = if touch.on {
+        let beside = MAP_ABOVE_THUMB.x + MAP_SIZE + 14.0;
+        [Val::Px(beside), Val::Px(MAP_ABOVE_THUMB.y + MAP_SIZE - 18.0), Val::Auto]
+    } else {
+        [Val::Px(MAP_LEFT + MAP_SIZE + 14.0), Val::Auto, Val::Px(14.0)]
+    };
     commands.spawn((HudPart::Prompt, text(13.0, pale), ZIndex(10), Node {
         position_type: PositionType::Absolute,
-        left: Val::Px(MAP_LEFT + MAP_SIZE + 14.0),
-        bottom: Val::Px(14.0),
+        left,
+        top,
+        bottom,
         ..default()
     }));
     commands.spawn((FpsText, text(12.0, Color::WHITE), Visibility::Hidden, Node {
@@ -318,13 +328,13 @@ pub fn setup_hud(mut commands: Commands, assets: Res<AssetServer>) {
     }));
     setup_notices(&mut commands, &picture, &pictures);
 
-    setup_minimap(&mut commands, &picture);
+    setup_minimap(&mut commands, &picture, touch.on);
     commands.insert_resource(pictures);
 }
 
 /// The map in the corner: a piece of the town's picture in a white frame, with
 /// north at the top and the player in the middle.
-fn setup_minimap(commands: &mut Commands, picture: &dyn Fn(String) -> Handle<Image>) {
+fn setup_minimap(commands: &mut Commands, picture: &dyn Fn(String) -> Handle<Image>, on_phone: bool) {
     let spot = |left: f32, top: f32, width: f32, height: f32| Node {
         position_type: PositionType::Absolute,
         left: Val::Px(left),
@@ -335,10 +345,14 @@ fn setup_minimap(commands: &mut Commands, picture: &dyn Fn(String) -> Handle<Ima
     };
     let sprite = |name: &str| ImageNode::new(picture(name.into()));
     let middle = MAP_SIZE / 2.0;
-    let frame = Node {
-        top: Val::Auto,
-        bottom: Val::Px(MAP_BOTTOM),
-        ..spot(MAP_LEFT, 0.0, MAP_SIZE, MAP_SIZE)
+    let frame = if on_phone {
+        spot(MAP_ABOVE_THUMB.x, MAP_ABOVE_THUMB.y, MAP_SIZE, MAP_SIZE)
+    } else {
+        Node {
+            top: Val::Auto,
+            bottom: Val::Px(MAP_BOTTOM),
+            ..spot(MAP_LEFT, 0.0, MAP_SIZE, MAP_SIZE)
+        }
     };
     commands.spawn((HudPart::Town, frame)).with_children(|town| {
         town.spawn((

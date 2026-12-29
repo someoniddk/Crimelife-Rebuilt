@@ -58,8 +58,6 @@ pub enum MenuKind {
     Link,
     /// A box to type a name into, for the high scores of the arcade machine.
     Name,
-    /// The hidden trainer, `trainer.rs`.
-    Trainer,
 }
 
 /// The longest link the box takes.
@@ -568,9 +566,6 @@ pub fn show_dialogs(
                 Some(MenuKind::Achievements) => "UP / DOWN  Scroll    {leave}  Close",
                 Some(MenuKind::Link) => "{paste}  Paste    {ok}  Play    {back}  Back",
                 Some(MenuKind::Name) => "{ok}  Done",
-                Some(MenuKind::Trainer) => {
-                    "UP / DOWN  Choose    LEFT / RIGHT  Change\n{ok}  Do it    {leave}  Close"
-                }
                 _ => "UP / DOWN  Choose    {ok}  Select    {leave}  Leave",
             })),
             DialogPart::Row(slot) => {

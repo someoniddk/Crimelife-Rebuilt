@@ -1,5 +1,5 @@
 //! The trainer: a page of the phone, which the key under Escape and the
-//! numpad's `*` open as well. At the wheel they open the same as a panel. In
+//! numpad's `*` open as well, also at the wheel. In
 //! Seaside City it has to be earned with the whole story: vehicles, people,
 //! flying, the time, money, health, the police, weapons and places.
 
@@ -11,12 +11,12 @@ use crate::cities::City;
 use crate::clock::Clock;
 use crate::controls::{Action, Input};
 use crate::crime::Crime;
-use crate::dialog::{self, Choice, Dialogs, Menu, MenuKind, Row};
+use crate::dialog::Dialogs;
 use crate::interiors::Place;
 use crate::intro::Intro;
 use crate::hud::Notices;
 use crate::library::Library;
-use crate::missions::{Story, MISSIONS};
+use crate::missions::MISSIONS;
 use crate::modelfmt::ModelCache;
 use crate::npcs::{Crew, Mind, NewPed, Ped, PedKind};
 use crate::phone::{Hands, Phone};
@@ -147,7 +147,7 @@ struct Shown<'a> {
     people: usize,
 }
 
-/// A row, as the phone and the panel show it.
+/// A row, as the phone shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     pub title: &'static str,
@@ -218,15 +218,6 @@ fn how_to_fly(settings: &Settings) -> String {
     }
 }
 
-/// The rows of the panel.
-fn rows(entries: &[Entry]) -> Vec<Row> {
-    let title = |entry: &Entry| match entry.turns {
-        true => format!("{}  < {} >", entry.title, entry.value),
-        false => format!("{}  {}", entry.title, entry.value),
-    };
-    entries.iter().map(|entry| Row { picture: None, title: title(entry), detail: entry.detail.clone() }).collect()
-}
-
 fn thousands(amount: u32) -> String {
     let digits = amount.to_string();
     let mut out = String::new();
@@ -244,32 +235,30 @@ pub fn unlocked(progress: &Progress) -> bool {
     progress.city == City::Torina || progress.missions >= MISSIONS
 }
 
-/// Opens and closes the trainer with its keys: in the phone, or as a panel
-/// where nobody has a hand free for that.
+/// Opens and closes the trainer with its keys. It is always the page of the
+/// phone: at the wheel and on the ground, too.
 #[allow(clippy::too_many_arguments)]
 pub fn open_trainer(
     keys: Res<ButtonInput<KeyCode>>,
     settings: Res<Settings>,
     audio: Res<GameAudio>,
-    (intro, story, hands): (Res<Intro>, Res<Story>, Hands),
-    crime: Res<Crime>,
-    (player, progress): (Res<PlayerState>, Res<Progress>),
+    (intro, hands): (Res<Intro>, Hands),
+    (crime, progress): (Res<Crime>, Res<Progress>),
     (mut trainer, mut phone): (ResMut<Trainer>, ResMut<Phone>),
     (mut dialogs, mut notices): (ResMut<Dialogs>, ResMut<Notices>),
 ) {
-    if !trainer_key(&keys, &settings) {
+    if !trainer_key(&keys, &settings) || dialogs.busy() || !crime.alive() || !intro.is_over() {
         return;
     }
-    if dialogs.showing(MenuKind::Trainer) {
-        dialog::close(&mut dialogs);
-        audio.play(Sfx::MenuLeave);
-        return;
-    }
-    if dialogs.busy() || !crime.alive() || !intro.is_over() {
-        return;
-    }
-    if !unlocked(&progress) {
-        notices.answer(format!("TRAINER LOCKED: FINISH ALL {MISSIONS} MISSIONS"));
+    let refusal = if !unlocked(&progress) {
+        Some(format!("TRAINER LOCKED: FINISH ALL {MISSIONS} MISSIONS"))
+    } else if !hands.may_have_trainer() {
+        Some("NO TRAINER IN HERE".into())
+    } else {
+        None
+    };
+    if let Some(refusal) = refusal {
+        notices.answer(refusal);
         audio.play(Sfx::MenuLeave);
         return;
     }
@@ -279,14 +268,8 @@ pub fn open_trainer(
         return;
     }
     trainer.note = None;
-    if hands.free() && !player.down() && !story.ringing {
-        phone.open_trainer();
-        dialogs.phone = true;
-    } else {
-        // `use_trainer` fills it.
-        dialogs.open(Menu { kind: MenuKind::Trainer, title: "TRAINER".into(), rows: Vec::new(), cursor: 0 });
-        dialogs.phone = false;
-    }
+    phone.open_trainer();
+    dialogs.phone = true;
     audio.play(Sfx::MenuPick);
 }
 
@@ -374,19 +357,12 @@ pub fn use_trainer(
     (mut clock, mut crime, mut weapons): (ResMut<Clock>, ResMut<Crime>, ResMut<WeaponState>),
     (mut player, mut camera, driving): (ResMut<PlayerState>, ResMut<CameraRig>, Res<DrivingState>),
     mut trainer: ResMut<Trainer>,
-    (mut dialogs, settings): (ResMut<Dialogs>, Res<Settings>),
+    (dialogs, settings): (Res<Dialogs>, Res<Settings>),
     vehicles: Query<(Entity, &Vehicle, Option<&Summoned>)>,
     (peds, mut arrivals): (Query<(Entity, &Ped)>, MessageWriter<NewPed>),
     mut body: Query<&mut Stepped, With<Player>>,
 ) {
-    let mut asked = std::mem::take(&mut trainer.asked);
-    while let Some(choice) = dialogs.choice(MenuKind::Trainer) {
-        match choice {
-            Choice::Picked(row) => asked.push((row, 0)),
-            Choice::Turned(row, way) => asked.push((row, way)),
-            Choice::Closed => {}
-        }
-    }
+    let asked = std::mem::take(&mut trainer.asked);
     for (row, way) in asked {
         let Some(&line) = LINES.get(row) else { continue };
         trainer.note = None;
@@ -515,26 +491,13 @@ pub fn use_trainer(
         // While it stands still nobody would hear of them.
         arrivals.write_batch(trainer.coming.drain(..).map(|(new, _)| new));
     }
-    let panel = dialogs.showing(MenuKind::Trainer);
-    if panel || dialogs.phone {
+    if dialogs.phone {
         let people = peds.iter().filter(|(_, ped)| ped.alive() && ped.trained().is_some()).count();
         let people = people + trainer.coming.len();
         let flying = player.flying;
         let fresh = entries(&Shown { trainer: &trainer, clock: &clock, crime: &crime, settings: &settings, flying, people });
         if trainer.entries != fresh {
             trainer.entries = fresh;
-        }
-    }
-    if panel {
-        let fresh = rows(&trainer.entries);
-        if let Some(menu) = dialogs.bypass_change_detection().menu(MenuKind::Trainer) {
-            let stale = menu.rows.len() != fresh.len() || menu.rows.iter().zip(&fresh).any(|(old, new)| {
-                old.title != new.title || old.detail != new.detail
-            });
-            if stale {
-                menu.rows = fresh;
-                dialogs.set_changed();
-            }
         }
     }
 }
@@ -784,7 +747,11 @@ mod tests {
         let settings = Settings::default();
         let shown =
             Shown { trainer: &trainer, clock: &clock, crime: &crime, settings: &settings, flying: true, people: 2 };
-        let titles: Vec<String> = rows(&entries(&shown)).into_iter().map(|row| row.title).collect();
+        let title = |entry: Entry| match entry.turns {
+            true => format!("{}  < {} >", entry.title, entry.value),
+            false => format!("{}  {}", entry.title, entry.value),
+        };
+        let titles: Vec<String> = entries(&shown).into_iter().map(title).collect();
         assert_eq!(titles.len(), Trainer::count());
         let title = |line| titles[LINES.iter().position(|other| *other == line).unwrap()].as_str();
         assert_eq!(title(Line::Spawn), "SPAWN  < MUSTANG (CL3) >");

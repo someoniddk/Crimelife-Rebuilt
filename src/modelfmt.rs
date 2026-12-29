@@ -17,6 +17,10 @@ pub struct ModelCache {
 
 /// Beside the program in a finished build, in the project while developing.
 pub fn asset_root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    return crate::android::asset_root();
+    #[cfg(not(target_os = "android"))]
+    {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|program| Some(program.parent()?.join("assets")));
@@ -26,6 +30,7 @@ pub fn asset_root() -> PathBuf {
         .chain([project])
         .find(|folder| folder.is_dir())
         .unwrap_or_else(|| PathBuf::from("assets"))
+    }
 }
 
 fn parse_model(text: &str) -> Option<ModelData> {

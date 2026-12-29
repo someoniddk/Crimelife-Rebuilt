@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No Java in the app: the system's own NativeActivity loads the game. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.someoniddk.crimeliferebuilt">
+
+    <uses-feature android:name="android.hardware.vulkan.level" android:version="0" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+
+    <!-- For the player's own music on the car radio; asked for only then. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+
+    <application
+        android:requestLegacyExternalStorage="true"
+        android:label="Crimelife: Rebuilt"
+        android:icon="@mipmap/icon"
+        android:hasCode="false"
+        android:isGame="true"
+        android:allowBackup="true"
+        android:extractNativeLibs="false"
+        android:theme="@style/Game">
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode|mcc|mnc|fontWeightAdjustment">
+            <meta-data android:name="android.app.lib_name" android:value="crimelife_rebuilt" />
+            <meta-data android:name="android.app.func_name" android:value="crimelife_on_create" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -142,8 +142,13 @@ pub struct Hands<'w> {
 
 impl Hands<'_> {
     pub fn free(&self) -> bool {
-        self.driving.active.is_none()
-            && !(self.bowling.on_the_lane() || self.cinema.playing() || self.arcade.open())
+        self.driving.active.is_none() && self.may_have_trainer()
+    }
+
+    /// The trainer also comes up at the wheel and while the player lies on the
+    /// ground, but not in front of a film or a game.
+    pub fn may_have_trainer(&self) -> bool {
+        !(self.bowling.on_the_lane() || self.cinema.playing() || self.arcade.open())
     }
 }
 
@@ -289,7 +294,9 @@ pub fn use_phone(
         }
         return;
     }
+    // For all of the phone, and for the trainer on it.
     let free = crime.alive() && intro.is_over() && hands.free() && !player.down();
+    let trainer_only = !free && crime.alive() && intro.is_over() && hands.may_have_trainer();
     if !dialogs.phone {
         phone.up = 0.0;
         if free && !story.ringing && phone.shutter.is_none() && doing.just_pressed(Action::Phone) {
@@ -305,7 +312,8 @@ pub fn use_phone(
         return;
     }
     phone.up = (phone.up + time.delta_secs() / RISES).min(1.0);
-    if !free || doing.pressed(Action::Fire) || doing.pressed(Action::Aim) {
+    let stays = free || trainer_only && phone.shows_trainer();
+    if !stays || doing.pressed(Action::Fire) || doing.pressed(Action::Aim) {
         // Both hands are needed for something else.
         if let Screen::Call { answered: None, .. } = phone.screen {
             audio.play(Sfx::CallEnded);
@@ -380,7 +388,9 @@ pub fn use_phone(
         }
         Screen::Trainer => {
             phone.line = turned(phone.line, wish.way.y, Trainer::count());
-            if wish.back {
+            if wish.back && trainer_only {
+                closes = true;
+            } else if wish.back {
                 heard = Some(Sfx::MenuLeave);
                 phone.screen = Screen::Home;
             } else if wish.yes {
@@ -467,9 +477,16 @@ fn keep_keys(
         return;
     }
     for action in Action::ALL {
-        let mine = |button: &Input| matches!(button, Input::Key(key) if is_mine(*key));
-        // Whoever walks with the arrow keys has to stand still for once.
-        if settings.keys(action).iter().flatten().any(mine) {
+        // Whoever walks with the arrow keys has to stand still for once, but
+        // the W of an action that also has an arrow key goes on working.
+        let bound = settings.keys(action);
+        let down = |mine: bool| {
+            bound.iter().flatten().any(|button| {
+                matches!(button, Input::Key(key) if is_mine(*key) == mine
+                    && (keys.pressed(*key) || keys.just_pressed(*key)))
+            })
+        };
+        if down(true) && !down(false) {
             doing.reset(action);
         }
     }
@@ -942,8 +959,20 @@ mod tests {
         keys.press(KeyCode::Space);
         press(&mut doing);
         keep_keys(&mut phone, true, &keys, &settings, &mut doing);
-        assert!(!doing.pressed(Action::Jump) && !doing.just_pressed(Action::Phone));
+        assert!(!doing.pressed(Action::Jump));
         assert!(doing.pressed(Action::Forward), "one can walk on");
+        keys.press(KeyCode::ArrowUp);
+        press(&mut doing);
+        keep_keys(&mut phone, true, &keys, &settings, &mut doing);
+        assert!(!doing.just_pressed(Action::Phone));
+        // W drives on, though the arrow key does the same.
+        keys.press(KeyCode::KeyW);
+        doing.press(Action::Accelerate);
+        keep_keys(&mut phone, true, &keys, &settings, &mut doing);
+        assert!(doing.pressed(Action::Accelerate));
+        keys.release(KeyCode::KeyW);
+        keys.release(KeyCode::ArrowUp);
+        keys.clear();
         // Closed, but the key is still down.
         press(&mut doing);
         keep_keys(&mut phone, false, &keys, &settings, &mut doing);

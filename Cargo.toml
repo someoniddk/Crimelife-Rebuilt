@@ -7,7 +7,7 @@ edition = "2021"
 bevy = { version = "0.19.1", default-features = false, features = [
     "std", "async_executor", "multi_threaded",
     "bevy_asset", "bevy_log", "bevy_state",
-    "bevy_winit", "x11", "default_font", "custom_cursor",
+    "bevy_winit", "default_font", "custom_cursor",
     "bevy_audio", "wav",
     "bevy_window", "bevy_camera", "bevy_color", "bevy_image",
     "bevy_mesh", "bevy_shader", "bevy_material", "bevy_light",
@@ -26,9 +26,17 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 symphonia = { version = "0.6.1", default-features = false, features = [
     "aac", "alac", "isomp4", "mp3", "flac", "ogg", "vorbis", "wav", "pcm", "adpcm", "id3v1", "id3v2", "ape",
 ] }
-rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 rhai = { version = "1.27", features = ["sync"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+bevy = { version = "0.19.1", default-features = false, features = ["x11"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+
+# See `packaging/android/README.md`.
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { version = "0.19.1", default-features = false, features = ["android-native-activity"] }
+jni = "0.21"
 
 [profile.dev]
 opt-level = 1

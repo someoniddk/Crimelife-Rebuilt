@@ -113,8 +113,9 @@ impl Default for Settings {
             pad: None,
             fullscreen: false,
             size: FIRST_SIZE,
-            distance: DISTANCES.len() - 1,
-            smoothing: SMOOTHING.len() - 1,
+            // A phone has less to give.
+            distance: if cfg!(target_os = "android") { 1 } else { DISTANCES.len() - 1 },
+            smoothing: if cfg!(target_os = "android") { 0 } else { SMOOTHING.len() - 1 },
             gore: 0,
             crowd: FIRST_CROWD,
             wallpaper: 0,
@@ -393,7 +394,7 @@ pub fn load_settings() -> Settings {
 }
 
 pub fn window_mode(settings: &Settings) -> WindowMode {
-    if settings.fullscreen {
+    if settings.fullscreen || cfg!(target_os = "android") {
         WindowMode::BorderlessFullscreen(MonitorSelection::Current)
     } else {
         WindowMode::Windowed
@@ -442,6 +443,7 @@ pub fn apply_settings(
             let before = applied.as_ref().map(|old| (old.size, old.fullscreen));
             if before.is_some_and(|old| old != (settings.size, settings.fullscreen))
                 && !settings.fullscreen
+                && !cfg!(target_os = "android")
             {
                 let [width, height] = SIZES[settings.size];
                 window.resolution.set(width as f32, height as f32);

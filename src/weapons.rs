@@ -3,6 +3,7 @@
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 
+use crate::backup::Backup;
 use crate::companions::Companion;
 use crate::audio::{GameAudio, Sfx};
 use crate::controls::{Action, Doing};
@@ -652,7 +653,8 @@ impl Shot {
         self.shooter
     }
 
-    /// Meant for whoever is after the player, and hits nobody else.
+    /// Meant for whoever is after the player, or for those the player shoots at
+    /// (`backup.rs`), and hits nobody else.
     fn friendly(&self) -> bool {
         !self.by_player() && matches!(self.load, Load::Bullet | Load::Rifle | Load::Shell)
     }
@@ -1084,6 +1086,7 @@ pub(crate) fn fly_bullets(
     mut actors: Query<(Entity, &mut Actor)>,
     mut vehicles: Query<(Entity, &mut Vehicle)>,
     mut friends: Query<&mut Companion>,
+    backup: Res<Backup>,
 ) {
     for (entity, mut bullet, mut stepped) in &mut bullets {
         let shot = bullet.shot;
@@ -1117,8 +1120,8 @@ pub(crate) fn fly_bullets(
                     }
                 }
             } else if friendly {
-                let foe = |ped: &Ped| ped.attacks(crime.wanted) && ped.covers(flat, z);
-                if let Some((target, _)) = peds.iter().find(|(_, ped)| foe(ped)) {
+                let foe = |who, ped: &Ped| ped.attacks(crime.wanted) || backup.wants(who, ped);
+                if let Some((target, _)) = peds.iter().find(|(who, ped)| ped.covers(flat, z) && foe(*who, ped)) {
                     spent = true;
                     harm.write(shot.harms(target, bullet.at));
                 }

@@ -5,12 +5,19 @@
 //! `Action`s like the keyboard does; in menus and message boxes its buttons
 //! become the keys that work there.
 
+#[cfg(any(target_os = "android", test))]
+pub mod bluetooth;
+pub mod touch;
+
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::platform::cell::SyncCell;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+#[cfg(not(target_os = "android"))]
 use gilrs::ev::filter::{axis_dpad_to_button, Filter};
-use gilrs::{EventType, GamepadId, Gilrs, GilrsBuilder, MappingSource};
+#[cfg(not(target_os = "android"))]
+use gilrs::{EventType, MappingSource};
+use gilrs::{GamepadId, Gilrs, GilrsBuilder};
 use std::collections::HashMap;
 
 use crate::arcade::Arcade;
@@ -35,10 +42,13 @@ const FIRST_REPEAT: f32 = 0.4;
 const REPEAT: f32 = 0.11;
 
 /// Whether the library passes on the button numbers of the Linux kernel.
+#[cfg(not(target_os = "android"))]
 const KERNEL_CODES: bool = cfg!(target_os = "linux");
 const SONY: u16 = 0x054c;
 const NINTENDO: u16 = 0x057e;
+#[cfg(not(target_os = "android"))]
 const LEFT_JOYCON: u16 = 0x2006;
+#[cfg(not(target_os = "android"))]
 const RIGHT_JOYCON: u16 = 0x2007;
 
 /// Whose names the buttons have.
@@ -122,6 +132,7 @@ impl PadButton {
         1 << self as u16
     }
 
+    #[cfg(not(target_os = "android"))]
     fn named(button: gilrs::Button) -> Option<Self> {
         use gilrs::Button as B;
         Some(match button {
@@ -147,6 +158,7 @@ impl PadButton {
 
     /// By the numbers of `linux/input-event-codes.h`, as `hid-nintendo` uses
     /// them. The library would hold half a Joy-Con sideways.
+    #[cfg(not(target_os = "android"))]
     fn of_joycon(product: u16, code: u16) -> Option<Self> {
         Some(match code {
             0x130 => Self::South,
@@ -275,6 +287,7 @@ impl One {
     /// Axes that have no fixed meaning: by cable Xbox controllers have their
     /// triggers on Z and RZ, by Bluetooth the right stick is there and the
     /// triggers are called gas and brake.
+    #[cfg(not(target_os = "android"))]
     fn move_unlisted(&mut self, code: u16, value: f32, has_rx: bool) {
         let pulled = (value + 1.0) / 2.0;
         match code {
@@ -289,7 +302,8 @@ impl One {
     }
 }
 
-/// The controllers themselves.
+/// The controllers themselves. On a phone they are in `bluetooth`.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 #[derive(Resource, Default)]
 pub struct Pads {
     library: Option<SyncCell<Gilrs>>,
@@ -469,7 +483,7 @@ fn typing_buttons(pad: &Pad, scene: Scene) -> Typing {
 }
 
 pub fn find_pads(mut pads: ResMut<Pads>) {
-    if bare_run() {
+    if bare_run() || cfg!(target_os = "android") {
         return;
     }
     let library = GilrsBuilder::new().with_default_filters(false).build();
@@ -479,7 +493,14 @@ pub fn find_pads(mut pads: ResMut<Pads>) {
     }
 }
 
-/// Adds up what all controllers report.
+/// Takes in what the controllers report.
+#[cfg(target_os = "android")]
+fn listen(_: &mut Pads, pad: &mut Pad) -> One {
+    add_up(pad, bluetooth::each())
+}
+
+/// Takes in what the controllers report.
+#[cfg(not(target_os = "android"))]
 fn listen(pads: &mut Pads, pad: &mut Pad) -> One {
     let Pads { library, each } = pads;
     let Some(library) = library.as_mut().map(SyncCell::get) else {
@@ -535,13 +556,21 @@ fn listen(pads: &mut Pads, pad: &mut Pad) -> One {
         }
     }
 
+    let there = library.gamepads().map(|(id, gamepad)| {
+        let one = each.get(&id).copied().unwrap_or_default();
+        (gamepad.os_name().to_string(), gamepad.vendor_id(), one)
+    });
+    add_up(pad, there)
+}
+
+/// All controllers, each with its name, its maker and what it does, as one.
+fn add_up(pad: &mut Pad, each: impl IntoIterator<Item = (String, Option<u16>, One)>) -> One {
     pad.names.clear();
     let mut sum = One::default();
-    for (id, gamepad) in library.gamepads() {
-        pad.names.push(gamepad.os_name().to_string());
-        let one = each.get(&id).copied().unwrap_or_default();
+    for (name, vendor, one) in each {
+        pad.names.push(name);
         if one.held != 0 || pad.names.len() == 1 {
-            pad.brand = Brand::of(gamepad.vendor_id());
+            pad.brand = Brand::of(vendor);
         }
         sum.held |= one.held;
         for (all, new) in [(&mut sum.left, one.left), (&mut sum.right, one.right)] {
@@ -569,7 +598,7 @@ pub fn read_pad(
     crime: Res<Crime>,
     intro: Res<Intro>,
     driving: Res<DrivingState>,
-    (cinema, arcade): (Res<Cinema>, Res<Arcade>),
+    (cinema, arcade, mut touch): (Res<Cinema>, Res<Arcade>, ResMut<touch::Touch>),
     mut settings: ResMut<Settings>,
 ) {
     let pad = &mut *pad;
@@ -577,6 +606,27 @@ pub fn read_pad(
         keys.release(key);
     }
     let mut now = listen(&mut pads, pad);
+    if touch.on {
+        // The screen is a controller as well, whatever else is connected. Its
+        // buttons are in nobody's way while another one is used.
+        if now.held != 0
+            || now.left.length() > 0.5
+            || now.right.length() > 0.5
+        {
+            touch.put_away();
+        }
+        if !touch.away() {
+            pad.brand = Brand::Xbox;
+        }
+        let screen = touch.state();
+        now.held |= screen.held;
+        now.left = (now.left + screen.left).clamp_length_max(1.0);
+        if pad.names.is_empty() {
+            // It has been switched off, or its battery is empty.
+            touch.come_back();
+            pad.names.push("Touch screen".into());
+        }
+    }
     // Another window has the player's attention.
     if !windows.single().is_ok_and(|window| window.focused) {
         now = One::default();
@@ -591,7 +641,8 @@ pub fn read_pad(
     let using = pad.held & !pad.before != 0 || pad.left.length() > 0.5 || pad.right.length() > 0.5;
     let hand = match settings.pad {
         _ if using => Some(pad.brand),
-        Some(_) if pad.names.is_empty() || typing => None,
+        None if touch.on => Some(pad.brand),
+        Some(_) if !touch.on && (pad.names.is_empty() || typing) => None,
         hand => hand,
     };
     if settings.pad != hand {
@@ -625,6 +676,10 @@ pub fn read_pad(
     if changed || !matches!(scene, Scene::Game | Scene::Map) {
         // What was pressed before belongs to what was there before.
         pad.spent |= if scene == Scene::Game { pad.before & pad.held } else { pad.held };
+    }
+    if scene == Scene::Phone && sits {
+        // The trainer is open at the wheel, and the car drives on.
+        pad.spent &= !(PadButton::LeftTrigger.bit() | PadButton::RightTrigger.bit());
     }
     if scene == Scene::Map {
         // This one closes the map as well.

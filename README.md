@@ -221,7 +221,8 @@ None of this was in the original games, or not like this.
   and quit, plus wallpapers and friends (see [The Horizon phone](#the-horizon-phone))
 - **Friends to call**: Dominic Binnibon and Jango Gomez of Miami Traffic 3, and
   Eric or Franky, whichever you do not play. They follow you, ride in your car,
-  come into buildings and shoot at whoever is after you. Give them your gun, or
+  come into buildings and shoot at whoever is after you. Some of them also join
+  in when you shoot at people. Give them your gun, or
   use one gun a lot and they get the same. If you go down they help you up.
   Eric can wear their shirts and trousers, too
 - **Weapon-Nation's dealer hates your friends**: take them into his shop and he
@@ -353,6 +354,9 @@ cargo fetch               # only once: downloads the libraries
 
 The first build takes a while. Later starts are quick.
 
+On **Android** the game is still being set up. How to build the app, and what
+does not work yet: [packaging/android/README.md](packaging/android/README.md).
+
 ## Controls
 
 Every key can be changed under **Settings > Controls**.
@@ -429,6 +433,8 @@ Under **Settings > Audio**, press **IMPORT FOLDER** and choose a folder with
 music. **Car radio plays** then switches between the music of Crimelife 3, your
 own, and both mixed.
 
+- On Android the button is **FIND MUSIC**: it takes all music in the phone's `Music` and
+  `Download` folders, and pressed again, one folder after the other.
 - It plays `m4a`, `mp3`, `ogg`, `flac` and `wav`, also from folders inside the one you chose.
 - The files stay where they are. Nothing is copied or changed, so if you move the
   folder, import it again.
@@ -507,10 +513,9 @@ that explodes or burns.
 In Seaside City it is locked until all eight missions are done; in Torina City it
 is open. Choose TRAINER on the phone, or press `` ` `` (the key under Esc) or
 numpad `*` to go straight to it; the same key closes it, and `F` goes back. Up
-and down choose a row, left and right change its value, `Enter` does it. On foot
-the town goes on while you use it, as with the rest of the phone. At the wheel,
-where the phone stays in your pocket, the key opens the same rows in a panel, and
-the game stands still.
+and down choose a row, left and right change its value, `Enter` does it. The
+town goes on while you use it, as with the rest of the phone. The key also works
+at the wheel, where you can drive on meanwhile, and while you lie on the ground.
 
 | Row | What it does |
 | --- | --- |
@@ -530,7 +535,8 @@ the game stands still.
 
 The people you spawn come in three kinds:
 
-- **Companions** follow you and fight whoever is after you. Cops, FBI agents,
+- **Companions** follow you and fight whoever is after you. When you shoot at
+  people, some of your companions shoot at them, too. Cops, FBI agents,
   soldiers, gangsters and men bring their own guns; the others use their fists.
   You cannot hurt them with your fists or bullets, but your enemies can. They
   wait outside buildings and do not ride in your car, but turn up again where

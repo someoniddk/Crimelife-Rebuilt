@@ -22,6 +22,7 @@ use crate::heroes::{Hero, Look, PlayerTail};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{fall_dead, Ped};
+use crate::pad::touch::Touch;
 use crate::pad::Pad;
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::progress::Progress;
@@ -783,6 +784,7 @@ fn frozen() -> bool {
 pub fn lock_mouse(
     dialogs: Res<Dialogs>,
     settings: Res<Settings>,
+    touch: Res<Touch>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut in_menu: Local<bool>,
@@ -790,6 +792,10 @@ pub fn lock_mouse(
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
+    if touch.on {
+        // Fingers have no pointer.
+        return;
+    }
     let left_menu = std::mem::replace(&mut *in_menu, dialogs.menu_open()) && !*in_menu;
     let locked = cursor.grab_mode != CursorGrabMode::None;
     let mut lock = locked;
@@ -822,13 +828,13 @@ pub fn look_around(
     windows: Query<&CursorOptions, With<PrimaryWindow>>,
     dialogs: Res<Dialogs>,
     settings: Res<Settings>,
-    pad: Res<Pad>,
+    (pad, touch): (Res<Pad>, Res<Touch>),
     mut rig: ResMut<CameraRig>,
 ) {
     if dialogs.map || dialogs.menu_open() || dialogs.scene {
         return;
     }
-    let locked = windows
+    let locked = touch.on || windows
         .single()
         .is_ok_and(|cursor| cursor.grab_mode != CursorGrabMode::None);
     rig.idle += time.delta_secs();

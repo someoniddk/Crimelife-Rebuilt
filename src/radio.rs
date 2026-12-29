@@ -216,6 +216,35 @@ fn find_songs(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(songs)
 }
 
+/// Instead of a folder, on a phone: all music that is on it.
+#[cfg(any(target_os = "android", test))]
+const WHOLE_PHONE: &str = "Music and Download";
+
+/// All songs in the folder of the settings.
+fn songs_of(folder: &str) -> std::io::Result<Vec<PathBuf>> {
+    #[cfg(target_os = "android")]
+    if folder == WHOLE_PHONE {
+        let folders = crate::android::music_folders();
+        let mut songs: Vec<_> = folders.iter().filter_map(|folder| find_songs(folder).ok()).flatten().collect();
+        songs.sort();
+        songs.truncate(MOST_SONGS);
+        return Ok(songs);
+    }
+    find_songs(Path::new(folder))
+}
+
+/// A phone shows no window for choosing. Instead each press goes on: first all
+/// of its music, then each folder that songs are in.
+#[cfg(any(target_os = "android", test))]
+fn next_folder(now: Option<&str>, songs: &[PathBuf]) -> PathBuf {
+    let mut folders: Vec<_> = songs.iter().filter_map(|song| song.parent()).collect();
+    folders.sort();
+    folders.dedup();
+    folders.insert(0, Path::new(WHOLE_PHONE));
+    let place = now.and_then(|now| folders.iter().position(|folder| *folder == Path::new(now)));
+    folders[place.map_or(0, |place| (place + 1) % folders.len())].to_path_buf()
+}
+
 fn is_song(path: &Path) -> bool {
     path.extension()
         .and_then(|kind| kind.to_str())
@@ -383,6 +412,9 @@ impl OnAir {
     }
 }
 
+/// The folder that was chosen, if any was, or what went wrong.
+type Choice = Result<Option<PathBuf>, &'static str>;
+
 /// What has been found in the player's folder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Shelf {
@@ -402,7 +434,7 @@ pub struct Radio {
     pub shelf: Shelf,
     search: Option<Mutex<Receiver<std::io::Result<Vec<PathBuf>>>>>,
     /// The window in which the player chooses a folder.
-    window: Option<Mutex<Receiver<Option<PathBuf>>>>,
+    window: Option<Mutex<Receiver<Choice>>>,
     /// Something went wrong with the folder that was chosen.
     pub trouble: &'static str,
 
@@ -449,8 +481,8 @@ impl Radio {
             (self.search, self.shelf) = (None, Shelf::NoFolder);
             if let Some(folder) = folder {
                 let (sender, receiver) = channel();
-                let folder = PathBuf::from(folder);
-                std::thread::spawn(move || drop(sender.send(find_songs(&folder))));
+                let folder = folder.clone();
+                std::thread::spawn(move || drop(sender.send(songs_of(&folder))));
                 (self.search, self.shelf) = (Some(Mutex::new(receiver)), Shelf::Looking);
             }
         }
@@ -661,31 +693,61 @@ pub fn import_folder(
 ) {
     if menu.take_import() && !radio.choosing() && !bare_run() {
         radio.trouble = "";
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Choose a folder with music");
-        if let Some(folder) = settings.music.as_ref().filter(|folder| Path::new(folder).is_dir()) {
-            dialog = dialog.set_directory(folder);
+        #[cfg(target_os = "android")]
+        {
+            let _ = &windows;
+            let now = settings.music.clone();
+            let (sender, receiver) = channel();
+            std::thread::spawn(move || {
+                let choice = match crate::android::may_read_music() {
+                    Ok(true) => songs_of(WHOLE_PHONE)
+                        .map(|songs| Some(next_folder(now.as_deref(), &songs)))
+                        .map_err(|_| "The music of this phone cannot be read."),
+                    Ok(false) => Err("Allow music for this app in the phone's settings."),
+                    Err(error) => {
+                        warn!("cannot ask for the music: {error}");
+                        Err("The music of this phone cannot be read.")
+                    }
+                };
+                drop(sender.send(choice));
+            });
+            radio.window = Some(Mutex::new(receiver));
         }
-        if let Ok(handle) = windows.single() {
-            // SAFETY: this system runs on the main thread, where windows live.
-            dialog = dialog.set_parent(&unsafe { handle.get_handle() });
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut dialog = rfd::AsyncFileDialog::new().set_title("Choose a folder with music");
+            if let Some(folder) = settings.music.as_ref().filter(|folder| Path::new(folder).is_dir()) {
+                dialog = dialog.set_directory(folder);
+            }
+            if let Ok(handle) = windows.single() {
+                // SAFETY: this system runs on the main thread, where windows live.
+                dialog = dialog.set_parent(&unsafe { handle.get_handle() });
+            }
+            let choice = dialog.pick_folder();
+            let (sender, receiver) = channel();
+            std::thread::spawn(move || {
+                let folder = bevy::tasks::block_on(choice);
+                drop(sender.send(Ok(folder.map(|folder| folder.path().to_path_buf()))));
+            });
+            radio.window = Some(Mutex::new(receiver));
         }
-        let choice = dialog.pick_folder();
-        let (sender, receiver) = channel();
-        std::thread::spawn(move || {
-            let folder = bevy::tasks::block_on(choice);
-            drop(sender.send(folder.map(|folder| folder.path().to_path_buf())));
-        });
-        radio.window = Some(Mutex::new(receiver));
     }
 
     let Some(window) = &radio.window else { return };
     let answer = match window.lock().map(|window| window.try_recv()) {
         Ok(Err(TryRecvError::Empty)) => return,
         Ok(Ok(answer)) => answer,
-        _ => None,
+        _ => Ok(None),
     };
     radio.window = None;
-    let Some(folder) = answer else { return };
+    let folder = match answer {
+        Ok(Some(folder)) => folder,
+        Ok(None) => return,
+        Err(trouble) => {
+            radio.trouble = trouble;
+            return;
+        }
+    };
     let Some(folder) = folder.to_str().filter(|name| !name.chars().any(char::is_control)) else {
         radio.trouble = "The name of that folder cannot be used.";
         return;
@@ -706,12 +768,18 @@ pub(crate) enum Label {
     Keys,
 }
 
-pub fn setup_label(mut commands: Commands, assets: Res<AssetServer>) {
+pub fn setup_label(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    touch: Res<crate::pad::touch::Touch>,
+) {
     let lines = [
         (Label::Song, "fonts/LiberationSans-Bold.ttf", 14.0, 34.0),
         (Label::Keys, "fonts/LiberationSans-Regular.ttf", 10.0, 20.0),
     ];
     for (label, font, size, bottom) in lines {
+        // On a phone the buttons are down there.
+        let bottom = if touch.on { bottom + 326.0 } else { bottom };
         commands.spawn((
             label,
             Text::default(),
@@ -918,6 +986,21 @@ mod tests {
         assert_eq!(names, ["d.flac", "e.wav", "a.m4a", "b.MP3", "c.Ogg"]);
         assert!(find_songs(&root.join("nowhere")).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_phone_goes_through_its_folders() {
+        let songs = ["/a/Music/one.mp3", "/a/Music/two.mp3", "/a/Music/Rock/three.ogg", "/b/Download/four.flac"];
+        let songs = songs.map(PathBuf::from);
+        let mut now = None;
+        for wanted in [WHOLE_PHONE, "/a/Music", "/a/Music/Rock", "/b/Download", WHOLE_PHONE] {
+            let next = next_folder(now.as_deref(), &songs);
+            assert_eq!(next, Path::new(wanted));
+            now = Some(next.to_str().unwrap().to_string());
+        }
+        // The folder of the settings is gone, or there is no music at all.
+        assert_eq!(next_folder(Some("/c"), &songs), Path::new(WHOLE_PHONE));
+        assert_eq!(next_folder(Some(WHOLE_PHONE), &[]), Path::new(WHOLE_PHONE));
     }
 
     #[test]
