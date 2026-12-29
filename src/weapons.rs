@@ -192,7 +192,7 @@ impl WeaponKind {
                 "pltargetingshotgun2",
                 "pltargetingshotgun3",
             ],
-            Self::Rpg => &["pltargetingrpg0", "pltargetingrpg1", "pltargetingrpg2"],
+            Self::Rpg => &["pltargetingrpg0", "pltargetingrpg1", "eric_aim_rocket_arms"],
         }
     }
 
@@ -1290,6 +1290,33 @@ mod tests {
             let gun = &cache.models[kind.aimed_model()];
             let front = gun.verts.iter().map(|v| v[0]).fold(f32::MIN, f32::max);
             assert!((kind.muzzle().x - front).abs() < 0.4, "{kind:?}: {front}");
+        }
+    }
+
+    #[test]
+    fn sleeves_begin_at_the_shoulders() {
+        let cache = crate::modelfmt::load_model_cache();
+        for kind in WeaponKind::ALL {
+            let friends = kind.franky_s_body().replace("fk_", "friend_");
+            for models in [kind.aiming_body().to_vec(), vec![friends.as_str()]] {
+                // How far from the neck the parts of the arm are whose place
+                // in the picture is between these two.
+                let far = |from: f32, to: f32| {
+                    let places: Vec<f32> = models
+                        .iter()
+                        .flat_map(|model| {
+                            let model = &cache.models[*model];
+                            model.verts.iter().zip(&model.uvs)
+                        })
+                        .filter(|(_, uv)| uv[0] > from && uv[0] < to && uv[1] > 0.74)
+                        .map(|(at, _)| Vec3::from(*at).distance(Vec3::new(0.0, 0.0, 1.2)))
+                        .collect();
+                    assert!(!places.is_empty(), "{kind:?}: {models:?}");
+                    places.iter().sum::<f32>() / places.len() as f32
+                };
+                let (wrist, shoulder) = (far(0.655, 0.72), far(0.94, 1.0));
+                assert!(shoulder < wrist, "{kind:?}, {models:?}: {shoulder} and {wrist}");
+            }
         }
     }
 

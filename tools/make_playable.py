@@ -7,6 +7,8 @@ Needs only what is in assets/ already, with that of `make_friends.py`.
 Writes assets/models/friend_*.mod: the bodies of Eric that throw, carry the
 rocket launcher, hang on the rope or sit on something with two wheels, without
 his head; and for those that hang or sit, head, ears and tail in their places.
+And eric_aim_rocket_arms.mod, for Eric himself: his arms with the rocket launcher,
+with the sleeves at the shoulders.
 And assets/textures: Eric's shirts with fur where his skin shows
 (friend_<name>_body_<number>), the shirts of the two for each other and for Eric
 (friend_<name>_body_<other>, eric_body_<name>), and hero_<name>.png, their
@@ -27,7 +29,7 @@ HEAD_ENDS = 0.495
 FORWARD = 0.1
 BODIES = {
     'aim_throw': [f'pltargetinggrenade{part}' for part in range(4)],
-    'aim_rocket': [f'pltargetingrpg{part}' for part in range(3)],
+    'aim_rocket': ['pltargetingrpg0', 'pltargetingrpg1', 'eric_aim_rocket_arms'],
 }
 # Those that do not stand, and how far the tail is raised behind them.
 POSES = {
@@ -50,6 +52,8 @@ SHIRT = (256, 0, 512, 184)
 HAND = (256, 183, 333, 256)
 ARM = (333, 183, 512, 256)
 CUFF = 455
+# Where the elbow is on it, from 0 to 1 across the picture.
+ELBOW = 0.825
 
 
 def read(name):
@@ -133,7 +137,20 @@ def moved(rows, move, turn, mirrored):
     return result
 
 
+def make_rocket_arms():
+    """In the original the picture lies the wrong way round on these arms, with
+    the end of the shoulder at the wrist."""
+    rows = read('pltargetingrpg2')
+    for at in range(0, len(rows) - 2, 3):
+        three = rows[at:at + 3]
+        if min(row[6] for row in three) >= ARM[0] / 512 and sum(row[7] for row in three) / 3 >= 0.7:
+            for row in three:
+                row[6] = 2 * ELBOW - row[6]
+    write('eric_aim_rocket_arms', rows)
+
+
 def make_models():
+    make_rocket_arms()
     for name, models in BODIES.items():
         write(f'friend_{name}', headless(models))
     head = lambda row: row[6] < HEAD_ENDS and row[2] > 1.6

@@ -2099,6 +2099,8 @@ mod tests {
         let mut state = bevy::ecs::system::SystemState::<MessageWriter<AppExit>>::new(&mut world);
         let mut exit = state.get_mut(&mut world).unwrap();
         let mut press = |menu: &mut MainMenu, deed| {
+            // Whoever runs this may have a game that a new one would replace.
+            menu.shelf = Shelf::default();
             perform(deed, &mut settings, menu, &mut beginning, &mut exit);
             (menu.page, beginning.0.clone())
         };
