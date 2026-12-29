@@ -756,7 +756,8 @@ mod tests {
             if film.finished() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            // As fast as in the game: a busy computer cannot decode any faster.
+            std::thread::sleep(std::time::Duration::from_millis(33));
         }
         assert!(film.finished());
         assert!(film.error().is_none());

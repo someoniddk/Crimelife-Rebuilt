@@ -71,10 +71,8 @@ more than 16 GB of memory.
 
 ## What is missing
 
-- **Trying it on a real phone.** So far it has run only in the emulator (Android 15).
-  There it reached 25 to 50 frames a second in Seaside City and 10 in Torina City,
-  most of it spent waiting for the emulator, so this says little about phones.
-  Torina City may need work to be fast enough
+- **Speed.** It is playable on a real phone: a Google Pixel 10 shows 30 to 40 frames a
+  second in Seaside City and 28 to 30 in Torina City. Older phones will be slower
 - The cinema's own videos and links, which need `ffmpeg` and `yt-dlp`
 - Opening the mods folder from the settings
 - Trying real controllers: so far only pretend ones (`adb shell uinput`) have been used

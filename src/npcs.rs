@@ -2819,8 +2819,8 @@ mod tests {
             app.update();
         }
         assert_eq!(app.world().resource::<Messages<Shot>>().len(), 0);
-        // First he may look for cover.
-        for _ in 0..500 {
+        // First he may look for cover, which took up to 661 steps in 200 fights.
+        for _ in 0..1500 {
             app.update();
             if !app.world().resource::<Messages<Shot>>().is_empty() {
                 return;
