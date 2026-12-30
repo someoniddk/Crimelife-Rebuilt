@@ -88,7 +88,8 @@ pub fn shrink_picture(
     mut cameras: Query<&mut RenderTarget, With<FollowCamera>>,
 ) {
     let (Ok(window), Ok(mut target)) = (windows.single(), cameras.single_mut()) else { return };
-    let percent = settings.resolution();
+    // In a headset the picture is as large as its lenses want it.
+    let percent = if crate::in_headset() { 100 } else { settings.resolution() };
     if percent == 100 {
         if let Some(picture) = picture {
             *target = RenderTarget::Window(WindowRef::Primary);
@@ -141,7 +142,7 @@ fn next_frame(due: Instant, now: Instant, frame: Duration) -> Instant {
 
 /// Waits at the end of a frame that was faster than wanted.
 pub fn limit_frames(settings: Res<Settings>, mut due: Local<Option<Instant>>) {
-    let Some(frames) = settings.frame_limit() else {
+    let Some(frames) = settings.frame_limit().filter(|_| !crate::in_headset()) else {
         *due = None;
         return;
     };

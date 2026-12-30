@@ -79,12 +79,23 @@ const TABS: [(&str, Page); 6] = [
 ];
 const TAB_GAP: f32 = 4.0;
 
+/// Whoever wears a headset has no keys to choose.
+fn tabs() -> [(&'static str, Page); 6] {
+    #[cfg_attr(not(feature = "vr"), allow(unused_mut))]
+    let mut tabs = TABS;
+    #[cfg(feature = "vr")]
+    if crate::in_headset() {
+        tabs[0] = ("HEADSET", Page::Headset);
+    }
+    tabs
+}
+
 /// Where a tab begins and how wide it is. Long words get more of the 520 there
 /// are.
 fn tab(number: usize) -> (f32, f32) {
     let letters = |tabs: &[(&str, Page)]| tabs.iter().map(|(label, _)| label.len() + 4).sum::<usize>() as f32;
-    let share = (520.0 + TAB_GAP) / letters(&TABS);
-    let (before, own) = (letters(&TABS[..number]) * share, letters(&TABS[number..=number]) * share);
+    let share = (520.0 + TAB_GAP) / letters(&tabs());
+    let (before, own) = (letters(&tabs()[..number]) * share, letters(&tabs()[number..=number]) * share);
     (60.0 + before, own - TAB_GAP)
 }
 /// The page of mods shows this many at once.
@@ -118,6 +129,8 @@ enum Page {
     Load,
     Save,
     Controls,
+    #[cfg(feature = "vr")]
+    Headset,
     Controller,
     Graphics,
     Performance,
@@ -128,7 +141,7 @@ enum Page {
 
 impl Page {
     fn settings(self) -> bool {
-        TABS.iter().any(|(_, page)| *page == self)
+        tabs().iter().any(|(_, page)| *page == self)
     }
 }
 
@@ -223,6 +236,9 @@ enum Choice {
     Fps,
     UpsideDown,
     StickUpsideDown,
+    /// A line of `vr::control::Comfort`.
+    #[cfg(feature = "vr")]
+    Headset(usize),
     Radio,
 }
 
@@ -509,7 +525,7 @@ impl MainMenu {
         let quit = |y| button(112.0, y, 85.0, "QUIT", Deed::Ask(Ask::Quit));
         let mut items = Vec::new();
         if page.settings() {
-            for (number, (label, page)) in TABS.into_iter().enumerate() {
+            for (number, (label, page)) in tabs().into_iter().enumerate() {
                 let (left, width) = tab(number);
                 let area = [left, 98.0, width, 24.0];
                 items.push(item(area, What::Tab(label, page)));
@@ -522,7 +538,7 @@ impl MainMenu {
             Page::Main => items.extend([
                 button(112.0, 160.0, 150.0, "NEW GAME", Deed::New),
                 button(112.0, 208.0, 150.0, "LOAD GAME", Deed::Open(Page::Load)),
-                button(112.0, 256.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
+                button(112.0, 256.0, 150.0, "SETTINGS", Deed::Open(tabs()[0].1)),
                 button(112.0, 304.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
                 quit(348.0),
             ]),
@@ -541,7 +557,7 @@ impl MainMenu {
             }
             Page::Pause => items.extend([
                 button(112.0, 160.0, 150.0, "RESUME", Deed::Resume),
-                button(112.0, 208.0, 150.0, "SETTINGS", Deed::Open(Page::Controls)),
+                button(112.0, 208.0, 150.0, "SETTINGS", Deed::Open(tabs()[0].1)),
                 button(112.0, 256.0, 150.0, "CREDITS", Deed::Open(Page::Credits)),
                 button(112.0, 304.0, 150.0, "MAIN MENU", Deed::Ask(Ask::Leave)),
                 quit(348.0),
@@ -585,6 +601,13 @@ impl MainMenu {
                 items.push(button(232.0, 456.0, 150.0, "RESET KEYS", Deed::Ask(Ask::ResetKeys)));
                 items.push(button(408.0, 456.0, 116.0, "RETURN", Deed::Back));
             }
+            #[cfg(feature = "vr")]
+            Page::Headset => {
+                for line in 0..crate::vr::control::Comfort::ROWS {
+                    items.push(item(row(line), What::Choice(Choice::Headset(line))));
+                }
+                items.push(leave("RETURN"));
+            }
             Page::Controller => {
                 items.push(item(row(0), What::Slide(Slide::Stick)));
                 items.push(item([60.0, 176.0, 520.0, 28.0], What::Choice(Choice::StickUpsideDown)));
@@ -600,7 +623,7 @@ impl MainMenu {
                     Choice::Fps,
                 ];
                 // A phone has no window, only its whole screen.
-                let first = if cfg!(target_os = "android") { 2 } else { 0 };
+                let first = if cfg!(target_os = "android") || crate::in_headset() { 2 } else { 0 };
                 for (number, choice) in choices.into_iter().skip(first).enumerate() {
                     items.push(item(row(number), What::Choice(choice)));
                 }
@@ -617,7 +640,11 @@ impl MainMenu {
                     Choice::Limit,
                     Choice::Vsync,
                 ];
-                for (number, choice) in choices.into_iter().enumerate() {
+                // A headset has its own size of the picture and its own beat.
+                let fits = |choice: &Choice| {
+                    !crate::in_headset() || !matches!(choice, Choice::Resolution | Choice::Limit | Choice::Vsync)
+                };
+                for (number, choice) in choices.into_iter().filter(fits).enumerate() {
                     items.push(item(row(number), What::Choice(choice)));
                 }
                 items.push(leave("RETURN"));
@@ -753,6 +780,8 @@ fn turn(choice: Choice, way: i32, settings: &mut Settings) {
         Choice::Fps => settings.show_fps ^= true,
         Choice::UpsideDown => settings.upside_down ^= true,
         Choice::StickUpsideDown => settings.stick_upside_down ^= true,
+        #[cfg(feature = "vr")]
+        Choice::Headset(line) => settings.headset.change(line, way),
         Choice::Radio => {
             settings.radio = Source::ALL[round(settings.radio as usize, Source::ALL.len())];
         }
@@ -790,6 +819,8 @@ impl Choice {
             Self::Radio => ("Car radio plays", settings.radio.label().into()),
             Self::UpsideDown => ("Turn the mouse upside down", on(settings.upside_down)),
             Self::StickUpsideDown => ("Turn the stick upside down", on(settings.stick_upside_down)),
+            #[cfg(feature = "vr")]
+            Self::Headset(line) => settings.headset.row(line),
         }
     }
 }
@@ -874,8 +905,9 @@ pub fn use_menu(
             &keys,
             &mouse,
             windows.single().ok().and_then(|window| {
-                let at = if touch.on { touch.pointer } else { window.cursor_position() }? / scale.0;
-                Some(at - Vec2::new((window.width() / scale.0 - SIZE.x) / 2.0, 0.0))
+                let fingers = touch.on || crate::in_headset();
+                let at = if fingers { touch.pointer } else { window.cursor_position() }? / scale.0;
+                Some(at - Vec2::new((crate::hud::screen(window).x / scale.0 - SIZE.x) / 2.0, 0.0))
             }),
             &mut settings,
             &mut menu,
@@ -1050,9 +1082,9 @@ fn work(
     }
     // The shoulder buttons of a controller turn the pages.
     let leaf = axis(&[KeyCode::PageDown], &[KeyCode::PageUp]);
-    let open = TABS.iter().position(|tab| Some(tab.1) == menu.page);
+    let open = tabs().iter().position(|tab| Some(tab.1) == menu.page);
     let deed = if let (Some(open), true) = (open, leaf != 0 && menu.ask.is_none()) {
-        Some(Deed::Open(TABS[(open as i32 + leaf).rem_euclid(TABS.len() as i32) as usize].1))
+        Some(Deed::Open(tabs()[(open as i32 + leaf).rem_euclid(TABS.len() as i32) as usize].1))
     } else if pressed(&[KeyCode::Escape]) {
         match (&menu.ask, menu.page) {
             (Some(_), _) => Some(Deed::No),

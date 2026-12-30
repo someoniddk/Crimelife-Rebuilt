@@ -98,9 +98,22 @@ fn android_main(app: AndroidApp) {
     let _ = FILES.set(files);
     app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
     hide_bars();
+    #[cfg(feature = "vr")]
+    show_activity(&app);
     crate::run();
     // The process would live on, and could not start the game again.
     std::process::exit(0);
+}
+
+/// The headset wants to know the activity; what the library `android-activity`
+/// tells everybody else about is only the app around it.
+#[cfg(feature = "vr")]
+fn show_activity(app: &AndroidApp) {
+    // SAFETY: both live as long as the process, and nobody has asked yet.
+    unsafe {
+        ndk_context::release_android_context();
+        ndk_context::initialize_android_context(app.vm_as_ptr(), app.activity_as_ptr());
+    }
 }
 
 fn read_packed(app: &AndroidApp, name: &str) -> std::io::Result<Vec<u8>> {

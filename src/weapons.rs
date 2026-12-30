@@ -18,7 +18,7 @@ use crate::modelfmt::gm_to_bevy;
 use crate::gore::Hit;
 use crate::npcs::{Cause, Crew, Harm, NewPed, Ped};
 use crate::pad::Pad;
-use crate::physics::direction_vector;
+use crate::physics::{direction_vector, vector_direction};
 use crate::player::{CameraRig, Head, PlayerBody, PlayerState};
 use crate::rig::{BodyPart, BODY_HEIGHT, STANDING_WAIST};
 use crate::steps::{Presses, Stepped};
@@ -300,7 +300,7 @@ impl WeaponKind {
     }
 
     /// Degrees the view jumps with each shot.
-    fn recoil(self) -> f32 {
+    pub fn recoil(self) -> f32 {
         match self {
             Self::Uzi | Self::Ak47 => 0.25,
             Self::Pistol | Self::Mk23 => 0.5,
@@ -341,6 +341,8 @@ pub struct WeaponState {
     cannon: u32,
     /// What the player has fired in this step, for `companions.rs`.
     pub fired: Option<WeaponKind>,
+    /// How a real hand throws what is in it, in pixels per step.
+    pub swing: Option<Vec3>,
 }
 
 impl Default for WeaponState {
@@ -357,6 +359,7 @@ impl Default for WeaponState {
             kick: 0.0,
             cannon: 0,
             fired: None,
+            swing: None,
         }
     }
 }
@@ -454,7 +457,13 @@ impl WeaponState {
         }
     }
 
-    fn has(&self, kind: WeaponKind) -> bool {
+    /// 1 right after a shot.
+    #[cfg(feature = "vr")]
+    pub fn kick(&self) -> f32 {
+        self.kick
+    }
+
+    pub fn has(&self, kind: WeaponKind) -> bool {
         self.ammo[kind.id()] > 0
     }
 }
@@ -694,7 +703,7 @@ pub(crate) struct WeaponPickup {
 
 /// A gun, or the hand that grips it, hanging from the right arm.
 #[derive(Component)]
-pub(crate) struct HandGun(Option<WeaponKind>);
+pub(crate) struct HandGun(pub Option<WeaponKind>);
 
 /// Upper body and gun of an aiming stance.
 #[derive(Component)]
@@ -911,18 +920,28 @@ pub(crate) fn use_weapon(
     state.shooting = SHOOTING_STEPS;
     state.kick = 1.0;
     player.dir = camera.yaw;
-    let from = muzzle(&player, camera.yaw, kind);
+    // In a headset the gun is where the hand is.
+    let from = camera.hand.map_or_else(|| muzzle(&player, camera.yaw, kind), |hand| hand.0);
     let target = aim_point(&player, &camera, &collision, &peds, &vehicles);
     camera.kick(kind.recoil());
     if let Some(sound) = kind.sound() {
         audio.play(sound);
     }
-    let way = (target - from).normalize_or(direction_vector(camera.yaw).extend(0.0));
+    let way = match camera.hand {
+        Some((_, way)) => way,
+        None => (target - from).normalize_or(direction_vector(camera.yaw).extend(0.0)),
+    };
+    let (yaw, pitch) = match camera.hand {
+        Some(_) => (vector_direction(way.truncate()), way.z.clamp(-1.0, 1.0).asin().to_degrees()),
+        None => (camera.yaw, camera.pitch),
+    };
     // Over the car right in front of the player, unless that is what they aim
     // at, or they keep their head down behind it.
     let here = player.position();
     let at_car = vehicles.iter().any(|car| car.covers(here, LEANS) && car.covers(target.truncate(), 6.0));
     let leans = (player.on_deck() || !player.crouching() && !at_car).then_some(here);
+    // A real hand has to be held over it.
+    let leans = leans.filter(|_| camera.hand.is_none());
     match kind {
         WeaponKind::Grappler => {
             grapple.fire(from, way);
@@ -932,9 +951,10 @@ pub(crate) fn use_weapon(
             state.ammo[kind.id()] -= 1;
             throws.write(Throw {
                 from,
-                direction: camera.yaw,
-                pitch: camera.pitch,
+                direction: yaw,
+                pitch,
                 burns: kind == WeaponKind::Molotov,
+                swing: state.swing.take(),
             });
             return;
         }
@@ -947,7 +967,7 @@ pub(crate) fn use_weapon(
             });
             sprays.write(Spray {
                 from: from.truncate().extend(player.z),
-                direction: camera.yaw,
+                direction: yaw,
                 speed: FLAME_SPEED + player.vel.length() * 1.5,
             });
             return;
@@ -972,7 +992,7 @@ pub(crate) fn use_weapon(
             break;
         }
         state.ammo[kind.id()] -= 1;
-        let side = direction_vector(camera.yaw - 90.0).extend(0.0) * number as f32 * 1.5;
+        let side = direction_vector(yaw - 90.0).extend(0.0) * number as f32 * 1.5;
         shots.write(Shot {
             leans,
             from: from + side,

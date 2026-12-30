@@ -573,6 +573,15 @@ fn setup_notices(
     commands.spawn((HudPart::Curtain, ZIndex(15), BackgroundColor(Color::NONE), whole));
 }
 
+/// How large the picture is that HUD and menus are drawn on.
+pub fn screen(window: &Window) -> Vec2 {
+    #[cfg(feature = "vr")]
+    if crate::in_headset() {
+        return crate::vr::panel::SIZE.as_vec2();
+    }
+    window.size()
+}
+
 /// The original's screen always fills the height of the window.
 pub fn scale_hud(
     dialogs: Res<Dialogs>,
@@ -580,10 +589,11 @@ pub fn scale_hud(
     mut scale: ResMut<UiScale>,
 ) {
     if let Ok(window) = windows.single() {
-        let mut fit = window.height() / SCREEN_HEIGHT;
+        let size = screen(window);
+        let mut fit = size.y / SCREEN_HEIGHT;
         if dialogs.menu_open() {
             // All of the menu has to be there, in a narrow window too.
-            fit = fit.min(window.width() / crate::menu::SIZE.x);
+            fit = fit.min(size.x / crate::menu::SIZE.x);
         }
         let fit = fit.max(0.5);
         if scale.0 != fit {
@@ -712,7 +722,7 @@ pub(crate) fn update_hud(
             }
             HudPart::Crosshair => {
                 let tank = driving.active_name == Some(TANK.name);
-                visible = tank || gun.is_some() && weapons.aiming() && !camera.scoped;
+                visible = tank || gun.is_some() && weapons.aiming() && !camera.scoped && camera.hand.is_none();
                 // `draw_sprite(13, 320, 190, -1)` for the gun of the tank.
                 node.top = Val::Percent(if tank { 100.0 * 190.0 / SCREEN_HEIGHT } else { 50.0 });
             }

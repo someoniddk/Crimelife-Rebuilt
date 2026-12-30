@@ -74,6 +74,8 @@ mod townmap;
 mod traffic;
 mod tyres;
 mod vehicles;
+#[cfg(feature = "vr")]
+mod vr;
 mod flight;
 mod gore;
 mod mods;
@@ -110,6 +112,17 @@ fn report_crashes() {
     }));
 }
 
+/// Whether the game is seen through a headset. Known once the plugins are there.
+#[cfg(feature = "vr")]
+fn in_headset() -> bool {
+    vr::active()
+}
+
+#[cfg(not(feature = "vr"))]
+fn in_headset() -> bool {
+    false
+}
+
 /// The whole game; `main.rs` starts it, and on a phone `android.rs`.
 pub fn run() {
     report_crashes();
@@ -117,35 +130,37 @@ pub fn run() {
     let settings = settings::load_settings();
     let [width, height] = settings::SIZES[settings.size];
 
-    App::new()
-        // Mods' files before the game's: registered before the asset server.
-        .register_asset_source(
-            AssetSourceId::Default,
-            AssetSourceBuilder::new(|| Box::new(mods::ModReader::for_game())),
-        )
-        .insert_resource(mods::tuned_vehicles())
+    let mut app = App::new();
+    // Mods' files before the game's: registered before the asset server.
+    app.register_asset_source(
+        AssetSourceId::Default,
+        AssetSourceBuilder::new(|| Box::new(mods::ModReader::for_game())),
+    );
+    let plugins = DefaultPlugins
+        .set(ImagePlugin::default_nearest())
+        .set(AssetPlugin {
+            file_path: modelfmt::asset_root().to_string_lossy().into_owned(),
+            ..default()
+        });
+    // The plugins of a headset bring a window of their own.
+    #[cfg(feature = "vr")]
+    let plugins = vr::plugins(&mut app, plugins);
+    app.add_plugins(plugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: brand::NAME.to_string(),
+            name: Some(brand::PROGRAM.to_string()),
+            resolution: WindowResolution::new(width, height),
+            mode: settings::window_mode(&settings),
+            present_mode: settings::present_mode(&settings),
+            ..default()
+        }),
+        ..default()
+    }));
+
+    app.insert_resource(mods::tuned_vehicles())
         .insert_resource(ClearColor(Color::srgb(0.68, 0.73, 0.70)))
         .insert_resource(GlobalAmbientLight::NONE)
         .insert_resource(models)
-        .add_plugins(
-            DefaultPlugins
-                .set(ImagePlugin::default_nearest())
-                .set(AssetPlugin {
-                    file_path: modelfmt::asset_root().to_string_lossy().into_owned(),
-                    ..default()
-                })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: brand::NAME.to_string(),
-                        name: Some(brand::PROGRAM.to_string()),
-                        resolution: WindowResolution::new(width, height),
-                        mode: settings::window_mode(&settings),
-                        present_mode: settings::present_mode(&settings),
-                        ..default()
-                    }),
-                    ..default()
-                }),
-        )
         .add_plugins((audio::GameAudioPlugin, paint::PaintPlugin))
         .insert_resource(Time::<Fixed>::from_hz(physics::STEPS_PER_SECOND as f64))
         .insert_resource(settings)
@@ -494,8 +509,10 @@ pub fn run() {
                     .chain(),
             )
                 .chain(),
-        )
-        .run();
+        );
+    #[cfg(feature = "vr")]
+    vr::add_systems(&mut app);
+    app.run();
 }
 
 /// `CL3_FREEZE` holds everything still for comparable screenshots.
@@ -532,6 +549,11 @@ fn debug_screenshot(
             );
         }
         let path = auto.unwrap_or_else(|| format!("screenshot-{}.png", *frames));
+        #[cfg(feature = "vr")]
+        if in_headset() {
+            commands.spawn(vr::screenshot(0)).observe(save_to_disk(path));
+            return;
+        }
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));

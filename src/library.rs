@@ -216,6 +216,12 @@ impl Library<'_> {
         material
     }
 
+    /// One colour without a picture.
+    #[cfg(feature = "vr")]
+    pub fn plain(&mut self, colour: Color) -> Handle<Paint> {
+        self.materials.add(Paint { base_color: colour, ..default() })
+    }
+
     pub fn solid(&mut self, texture: &str) -> Handle<Paint> {
         self.material(texture, Look::Solid)
     }

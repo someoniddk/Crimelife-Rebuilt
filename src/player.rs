@@ -678,6 +678,11 @@ pub struct CameraRig {
     shoulder: f32,
     /// How far the eye has come down with a player who crouches.
     lowered: f32,
+    /// In a headset one looks out of the player's own eyes,
+    pub eyes: bool,
+    /// and aims with the hand: the end of the barrel and where it points, in
+    /// room coordinates.
+    pub hand: Option<(Vec3, Vec3)>,
 }
 
 impl Default for CameraRig {
@@ -693,6 +698,8 @@ impl Default for CameraRig {
             scoped: false,
             shoulder: 0.0,
             lowered: 0.0,
+            eyes: false,
+            hand: None,
         }
     }
 }
@@ -700,6 +707,9 @@ impl Default for CameraRig {
 impl CameraRig {
     /// Eye and viewing direction on foot, in room coordinates.
     pub fn sight(&self, at: Vec3) -> (Vec3, Vec3) {
+        if let Some(hand) = self.hand {
+            return hand;
+        }
         let (sin, cos) = self.pitch.to_radians().sin_cos();
         let way = (direction_vector(self.yaw) * cos).extend(sin);
         let right = direction_vector(self.yaw - 90.0) * AIM_SHOULDER * self.shoulder;
@@ -829,7 +839,7 @@ pub fn lock_mouse(
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
-    if touch.on {
+    if touch.on || crate::in_headset() {
         // Fingers have no pointer.
         return;
     }
@@ -868,7 +878,7 @@ pub fn look_around(
     (pad, touch): (Res<Pad>, Res<Touch>),
     mut rig: ResMut<CameraRig>,
 ) {
-    if dialogs.map || dialogs.menu_open() || dialogs.scene {
+    if dialogs.map || dialogs.menu_open() || dialogs.scene || crate::in_headset() {
         return;
     }
     let locked = touch.on || windows
@@ -1033,7 +1043,7 @@ pub fn walk(
     } else {
         (input, 1.0)
     };
-    let running = doing.pressed(Action::Run) && !weapons.aiming();
+    let running = doing.pressed(Action::Run) && (rig.eyes || !weapons.aiming());
     if state.flying && state.x < INDOORS {
         state.deck = None;
         (state.crouched, state.roll) = (false, None);
@@ -1106,7 +1116,7 @@ pub fn walk(
 
     if let Some(roll) = state.roll {
         state.dir = vector_direction(roll.way);
-    } else if weapons.aiming() {
+    } else if weapons.aiming() || rig.eyes {
         state.dir = rig.yaw;
     } else if let Some(facing) = fists.facing() {
         state.dir = facing;

@@ -192,7 +192,7 @@ pub struct Touch {
 impl Default for Touch {
     fn default() -> Self {
         Self {
-            on: cfg!(target_os = "android") || std::env::var_os("CL3_TOUCH").is_some(),
+            on: cfg!(target_os = "android") && !crate::in_headset() || std::env::var_os("CL3_TOUCH").is_some(),
             fingers: HashMap::new(),
             aims: false,
             away: false,

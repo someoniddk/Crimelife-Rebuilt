@@ -58,6 +58,9 @@ pub enum Brand {
     Xbox,
     PlayStation,
     Nintendo,
+    /// The two halves that come with a headset, see `vr/`.
+    #[cfg(feature = "vr")]
+    Quest,
 }
 
 impl Brand {
@@ -122,13 +125,26 @@ impl PadButton {
             Self::Right => ["D-PAD RIGHT"; 3],
         };
         match brand {
+            #[cfg(feature = "vr")]
+            Brand::Quest => match self {
+                Self::LeftShoulder => "LEFT GRIP",
+                Self::RightShoulder => "RIGHT GRIP",
+                Self::LeftTrigger => "LEFT TRIGGER",
+                Self::RightTrigger => "RIGHT TRIGGER",
+                Self::Select => "HOLD MENU",
+                Self::Up => "R STICK UP",
+                Self::Down => "R STICK DOWN",
+                Self::Left => "R STICK LEFT",
+                Self::Right => "R STICK RIGHT",
+                _ => xbox,
+            },
             Brand::Xbox => xbox,
             Brand::PlayStation => playstation,
             Brand::Nintendo => nintendo,
         }
     }
 
-    fn bit(self) -> u16 {
+    pub fn bit(self) -> u16 {
         1 << self as u16
     }
 
@@ -217,6 +233,17 @@ pub fn buttons(action: Action, driving: bool) -> &'static [PadButton] {
     }
 }
 
+/// What is written on the button for an action.
+pub fn name(action: Action, driving: bool, brand: Brand) -> &'static str {
+    #[cfg(feature = "vr")]
+    if let (Brand::Quest, false) = (brand, driving) {
+        if let Some(name) = crate::vr::control::name(action) {
+            return name;
+        }
+    }
+    buttons(action, driving).first().map_or("?", |button| button.label(brand))
+}
+
 /// What the settings page tells about the buttons.
 pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
     let name = |action, driving: bool| {
@@ -227,7 +254,7 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
     let foot = |action| name(action, false);
     let wheel = |action| name(action, true);
     let both = [PadButton::LeftShoulder, PadButton::RightShoulder].map(|button| button.label(brand));
-    [
+    let on_foot = || {
         vec![
             ("Walk", "LEFT STICK".into()),
             ("Look around", "RIGHT STICK".into()),
@@ -241,7 +268,12 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
             ("Put it away", foot(Action::PutAway)),
             ("Buy / pay", foot(Action::Pay)),
             ("Horizon phone", foot(Action::Phone)),
-        ],
+        ]
+    };
+    #[cfg(feature = "vr")]
+    let on_foot = || if brand == Brand::Quest { crate::vr::control::layout() } else { on_foot() };
+    [
+        on_foot(),
         vec![
             ("Steer", "LEFT STICK".into()),
             ("Accelerate", wheel(Action::Accelerate)),
@@ -264,10 +296,21 @@ pub fn layout(brand: Brand) -> [Vec<(&'static str, String)>; 2] {
 
 /// What one controller is doing.
 #[derive(Clone, Copy, Debug, Default)]
-struct One {
-    held: u16,
-    left: Vec2,
-    right: Vec2,
+pub struct One {
+    pub held: u16,
+    pub left: Vec2,
+    pub right: Vec2,
+}
+
+/// What the controllers of a headset do, see `vr/control.rs`.
+#[cfg(feature = "vr")]
+#[derive(Clone, Debug, Default)]
+pub struct Given {
+    pub one: One,
+    /// On foot the hands do these things themselves, whatever is on the
+    /// buttons of other controllers.
+    pub does: Option<Vec<Action>>,
+    pub next_weapon: i32,
 }
 
 impl One {
@@ -340,6 +383,8 @@ pub struct Pad {
     /// What the buttons do in a box that is typed in, which keys pressed
     /// here cannot do: those are not typed.
     pub typing: Typing,
+    #[cfg(feature = "vr")]
+    pub given: Option<Given>,
 }
 
 /// The buttons in a box that is typed in, pressed in this frame.
@@ -352,6 +397,10 @@ pub struct Typing {
 
 impl Pad {
     pub fn doing(&self, action: Action, driving: bool) -> bool {
+        #[cfg(feature = "vr")]
+        if let Some(does) = self.given.as_ref().and_then(|given| given.does.as_ref()) {
+            return self.spent == 0 && does.contains(&action);
+        }
         let active = self.held & !self.spent;
         let rolls = !driving && active & ROLL == ROLL;
         match action {
@@ -631,6 +680,12 @@ pub fn read_pad(
     if !windows.single().is_ok_and(|window| window.focused) {
         now = One::default();
     }
+    #[cfg(feature = "vr")]
+    if let Some(given) = &pad.given {
+        now = given.one;
+        pad.brand = Brand::Quest;
+        pad.names = vec!["The headset's controllers".into()];
+    }
     pad.before = std::mem::replace(&mut pad.held, now.held);
     (pad.left, pad.right) = (now.left, now.right);
 
@@ -692,6 +747,10 @@ pub fn read_pad(
     } else {
         0
     };
+    #[cfg(feature = "vr")]
+    if let Some(given) = pad.given.as_ref().filter(|_| scene == Scene::Game) {
+        pad.next_weapon = given.next_weapon;
+    }
     pad.running = (pad.running || fresh(PadButton::LeftStick))
         && !sits
         && scene == Scene::Game

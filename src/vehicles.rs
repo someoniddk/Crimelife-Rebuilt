@@ -253,6 +253,17 @@ impl VehicleSpec {
         self.floats
     }
 
+    /// Where the eyes of whoever rides it are, from the ground below its
+    /// middle: ahead, up and to the right. `None` inside of a car.
+    #[cfg(feature = "vr")]
+    pub fn eyes(&self) -> Option<Vec3> {
+        let ride = self.ride.as_ref()?;
+        let [ahead, up] = ride.head.0;
+        // Those of a standing figure are 14 above the middle of its body.
+        let up = self.body_height + ride.seat[2] + up * self.scale + 14.0;
+        Some(Vec3::new(ride.seat[0] + ahead * self.scale + 3.0, up, ride.seat[1]))
+    }
+
     pub fn flies(&self) -> bool {
         self.flies
     }

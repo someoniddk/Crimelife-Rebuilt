@@ -210,6 +210,13 @@ fn hospital_shot(clock: f32, root: Vec3, facing: f32) -> Transform {
     look(root + Vec3::Z * 32.0, yaw, mix(-25.0, -10.0, near), distance)
 }
 
+impl Film {
+    #[cfg(feature = "vr")]
+    pub fn running(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
 /// Runs after `camera_follow` and replaces its view while the film is on.
 pub fn film_view(
     mut film: ResMut<Film>,

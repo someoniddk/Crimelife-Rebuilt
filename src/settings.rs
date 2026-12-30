@@ -131,6 +131,9 @@ pub struct Settings {
     pub radio: Source,
     /// The folder with the player's own music.
     pub music: Option<String>,
+    /// What the player likes in a headset.
+    #[cfg(feature = "vr")]
+    pub headset: crate::vr::control::Comfort,
 }
 
 impl Default for Settings {
@@ -146,7 +149,7 @@ impl Default for Settings {
             size: FIRST_SIZE,
             // A phone has less to give.
             distance: if cfg!(target_os = "android") { 1 } else { 2 },
-            smoothing: if cfg!(target_os = "android") { 0 } else { SMOOTHING.len() - 1 },
+            smoothing: if cfg!(all(target_os = "android", not(feature = "vr"))) { 0 } else { SMOOTHING.len() - 1 },
             resolution: RESOLUTIONS.len() - 1,
             limit: 0,
             weather: 1,
@@ -161,6 +164,8 @@ impl Default for Settings {
             volumes: [100; BUSES],
             radio: Source::default(),
             music: None,
+            #[cfg(feature = "vr")]
+            headset: default(),
         }
     }
 }
@@ -286,8 +291,13 @@ impl Settings {
             return text.to_string();
         }
         if let Some(brand) = self.pad {
-            let name = |action, driving| {
-                pad::buttons(action, driving).first().map_or("?", |button| button.label(brand))
+            let name = |action, driving| pad::name(action, driving, brand);
+            #[cfg(feature = "vr")]
+            let text = &match brand {
+                Brand::Quest => text
+                    .replace("{crouch}", "Ducking, or pulling the RIGHT STICK down,")
+                    .replace("{dodge}", "pushing it up while you are down"),
+                _ => text.to_string(),
             };
             let (yes, no) = (brand.yes().label(brand), brand.no().label(brand));
             return text
@@ -370,6 +380,10 @@ impl Settings {
             row(&format!("volume.{bus:?}"), self.volumes[bus as usize].to_string());
         }
         row("radio", format!("{:?}", self.radio));
+        #[cfg(feature = "vr")]
+        for (name, value) in self.headset.rows() {
+            row(name, value.to_string());
+        }
         if let Some(folder) = &self.music {
             // Names may begin or end with a space.
             row("music", format!("\"{folder}\""));
@@ -394,6 +408,10 @@ impl Settings {
                 *to = value.clamp(low, high);
             }
         };
+        #[cfg(feature = "vr")]
+        {
+            settings.headset = crate::vr::control::Comfort::from_rows(number);
+        }
         percent("mouse", MOUSE_RANGE, &mut settings.mouse);
         percent("stick", MOUSE_RANGE, &mut settings.stick);
         percent("master", [0, 100], &mut settings.master);
@@ -538,7 +556,8 @@ pub fn apply_settings(
             if window.mode != mode {
                 window.mode = mode;
             }
-            let present = present_mode(&settings);
+            // The headset has a beat of its own, which the window must not slow down.
+            let present = if crate::in_headset() { PresentMode::AutoNoVsync } else { present_mode(&settings) };
             if window.present_mode != present {
                 window.present_mode = present;
             }

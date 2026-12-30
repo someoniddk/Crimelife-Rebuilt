@@ -284,6 +284,25 @@ impl Joint {
         }
     }
 
+    /// Where a joint of the arms has to be, right ones first, for upper arms
+    /// and forearms to be at these places below the figure's root. Both of an
+    /// arm have the same size.
+    #[cfg(feature = "vr")]
+    pub fn reach(&self, upper: [Transform; 2], fore: [Transform; 2]) -> Option<Transform> {
+        let side = |joint: usize| usize::from(joint >= LEFT_ARM);
+        Some(match self.kind {
+            JointKind::ArmBase | JointKind::ForearmBase => Transform::IDENTITY,
+            JointKind::Shoulder(joint) => upper[side(joint)],
+            JointKind::Elbow(joint, _) => {
+                let (upper, fore) = (upper[side(joint)], fore[side(joint)]);
+                let back = upper.rotation.inverse();
+                Transform::from_translation(back * (fore.translation - upper.translation) / upper.scale)
+                    .with_rotation(back * fore.rotation)
+            }
+            _ => return None,
+        })
+    }
+
     pub fn belongs_to(&self, owner: Entity) -> bool {
         self.owner == owner
     }

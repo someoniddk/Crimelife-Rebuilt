@@ -380,6 +380,10 @@ The first build takes a while. Later starts are quick.
 On **Android** the game is still being set up. How to build the app, and what
 does not work yet: [packaging/android/README.md](packaging/android/README.md).
 
+There is also an **experimental VR version for Quest headsets**, played with your own
+hands. It is a work in progress:
+[packaging/quest/README.md](packaging/quest/README.md).
+
 ## Controls
 
 Every key can be changed under **Settings > Controls**.
@@ -618,6 +622,7 @@ systems, start each build once and put them on the releases page.
 - **Voices on the street:** Bongpal, Commander Blake, Jacob L., Joker, Quibble, Silas,
   Wilf, Blue, Lola and Seraphina, made with ElevenLabs; some of the men's screams by FilmCow
 - **Built with:** Rust, Bevy, Avian (physics), and OpenGMK for reading the original game's files
+- **In a headset:** bevy_oxr, and ideas from the Chasms VR Framework by chasmlol
 - **Menu font:** Liberation Sans (SIL Open Font License)
 
 ## Legal

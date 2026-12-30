@@ -6,6 +6,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 here=packaging/android
+# `packaging/quest/build.sh` has its own of these.
+manifest="${CL3_MANIFEST:-$here/AndroidManifest.xml}"
 API=28 TARGET_API=34
 
 fail() { echo "build.sh: $*" >&2; exit 1; }
@@ -50,6 +52,10 @@ for kind in "${kinds[@]}"; do
     mkdir -p "$stage/lib/$kind"
     "$clang/llvm-strip" --strip-unneeded -o "$stage/lib/$kind/libcrimelife_rebuilt.so" \
         "target/$target/release/libcrimelife_rebuilt.so"
+    # Libraries of others that go with it.
+    if [ -n "${CL3_LIBS:-}" ]; then
+        cp "$CL3_LIBS/$kind/"*.so "$stage/lib/$kind/"
+    fi
 done
 
 # The game unpacks its files by this list, see `src/android.rs`.
@@ -63,7 +69,7 @@ cp -r "$here/res/." "$stage/res/"
 cp assets/icon.png "$stage/res/mipmap-xxhdpi/icon.png"
 
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip"
-"$tools/aapt2" link -o "$stage/bare.apk" -I "$platform/android.jar" --manifest "$here/AndroidManifest.xml" \
+"$tools/aapt2" link -o "$stage/bare.apk" -I "$platform/android.jar" --manifest "$manifest" \
     -A "$stage/assets" --min-sdk-version "$API" --target-sdk-version "$TARGET_API" \
     --version-name "$version" --version-code "$number" "$stage/res.zip"
 packed="$(unzip -Z1 "$stage/bare.apk" 'assets/*' | wc -l)"
@@ -82,7 +88,7 @@ if [ ! -f "$key" ]; then
     keytool -genkeypair -keystore "$key" -storepass "$pass" -keypass "$pass" -alias crimelife \
         -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Crimelife Rebuilt test" 2> /dev/null
 fi
-apk="$out/crimelife-rebuilt-$version-$(IFS=-; echo "${kinds[*]}").apk"
+apk="$out/${CL3_APP:-crimelife-rebuilt}-$version-$(IFS=-; echo "${kinds[*]}").apk"
 CL3_PASS="$pass" "$tools/apksigner" sign --ks "$key" --ks-pass env:CL3_PASS --out "$apk" "$stage/aligned.apk"
 "$tools/apksigner" verify "$apk"
 rm -rf "$stage" "$apk.idsig"

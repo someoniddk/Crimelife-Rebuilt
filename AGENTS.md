@@ -22,6 +22,7 @@ Rust modules:
 
 - `src/lib.rs` — app setup, startup order, update-system order, screenshot/quit helpers. `src/main.rs` only calls its `run()`, as an Android app is a library.
 - `src/android.rs` — what a phone needs: unpacks the assets at the first start (`files.txt`), folders, hidden bars, starting again. Built by `packaging/android/build.sh`; read `packaging/android/README.md` first.
+- `src/vr/` — the game in a headset, only with the feature `vr` (`vendor/` has the changed OpenXR plugins). `crate::in_headset()` tells the rest of the game; without the feature it is always `false`. A new action needs a place in `vr/control.rs`, too. Read `packaging/quest/README.md` first.
 - `src/pad/touch.rs` — the controls on the screen, one more controller for `src/pad.rs`. `CL3_TOUCH=1` shows them on a computer, with the mouse as the finger. A new action needs a button there, too (a test checks it).
 - `src/pad/bluetooth.rs` — controllers on Android, where `gilrs` finds none: `__wrap_AInputQueue_getEvent` takes their events before winit sees them; `android::controllers` tells their names and axes. `pad::add_up` joins them as on a computer.
 - `src/backup.rs` (the user's wish) — when the player shoots at people, every other companion or friend (`joins`) shoots at them and the crowd around them for `LASTS` steps.

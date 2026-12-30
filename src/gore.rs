@@ -78,6 +78,10 @@ impl Limb {
         match model {
             "hittedped1legs" => return legs(20..72, &[0..20, 144..194]),
             "deadped1legs" => return legs(0..52, &[52..72, 134..175]),
+            // Franky's picture has the head to the left of the jacket, and the
+            // black below it in the corner.
+            #[cfg(feature = "vr")]
+            "fk_body" => return if uv.x > 0.28 || uv.y < 0.035 { Self::Trunk } else { Self::Head },
             _ => {}
         }
         // The skin of a head is the left half of the picture, and that of the

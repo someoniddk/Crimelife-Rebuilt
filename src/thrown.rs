@@ -34,6 +34,8 @@ pub struct Throw {
     pub direction: f32,
     pub pitch: f32,
     pub burns: bool,
+    /// How a real hand threw it, in pixels per step.
+    pub swing: Option<Vec3>,
 }
 
 #[derive(Component)]
@@ -48,6 +50,18 @@ pub struct Thrown {
 
 impl Thrown {
     fn new(throw: &Throw) -> Self {
+        if let Some(swing) = throw.swing {
+            let flat = swing.truncate();
+            return Self {
+                at: throw.from,
+                way: flat.normalize_or(direction_vector(throw.direction)),
+                // It goes off as soon as it lies still, but not in the hand.
+                speed: flat.length().clamp(3.0, 1.6 * SPEED),
+                climb: swing.z.clamp(-10.0, 14.0),
+                turn: 0.0,
+                burns: throw.burns,
+            };
+        }
         Self {
             at: throw.from,
             way: direction_vector(throw.direction),
@@ -266,6 +280,7 @@ mod tests {
             direction: 0.0,
             pitch: 0.0,
             burns: false,
+            swing: None,
         });
         let mut steps = 0;
         while thing.speed >= 1.0 {

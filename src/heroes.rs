@@ -9,6 +9,8 @@
 
 use bevy::prelude::*;
 
+#[cfg(feature = "vr")]
+use crate::gore::Limb;
 use crate::companions::tail_at;
 use crate::library::Library;
 use crate::paint::Paint;
@@ -197,6 +199,20 @@ impl Hero {
                 Some(part("llowleg", 5.5, [0.0, -0.4, 0.0], &legs)),
             ],
         }
+    }
+
+    /// The shapes of his body that have a head on them, and the same without.
+    #[cfg(feature = "vr")]
+    pub fn trunks(self, library: &mut Library) -> Vec<[Handle<Mesh>; 2]> {
+        let (models, scale, offset): (&[_], _, _) = match self {
+            Self::Eric => (&["body0", "body1", "body2"], [S; 3], [0.1, 0.0, 0.0]),
+            Self::Franky => (&["fk_body"], [1.0; 3], [0.0; 3]),
+            _ => (&[], [S; 3], [0.0; 3]),
+        };
+        let both = |model: &&str| {
+            [library.part(model, scale, offset), library.limb(model, Limb::Trunk, scale, offset)]
+        };
+        models.iter().map(both).collect()
     }
 
     /// The upper body with its arms on this gun.

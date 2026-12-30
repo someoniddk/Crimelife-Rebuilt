@@ -3,6 +3,10 @@ name = "crimelife-rebuilt"
 version = "1.0.0"
 edition = "2021"
 
+[features]
+# The VR version for headsets, see `packaging/quest/README.md`.
+vr = ["dep:bevy_mod_openxr", "dep:bevy_mod_xr", "dep:openxr", "dep:ndk-context"]
+
 [dependencies]
 bevy = { version = "0.19.1", default-features = false, features = [
     "std", "async_executor", "multi_threaded",
@@ -28,6 +32,10 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 ] }
 rhai = { version = "1.27", features = ["sync"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
+# Only for the feature `vr`; see `vendor/README.md`.
+bevy_mod_xr = { path = "vendor/bevy_mod_xr", optional = true }
+bevy_mod_openxr = { path = "vendor/bevy_mod_openxr", optional = true }
+openxr = { version = "0.21.1", optional = true }
 # Ragdolls, see `src/ragdoll.rs`. 0.7 is the one for Bevy 0.19.
 avian3d = { version = "0.7", default-features = false, features = ["3d", "f32", "parry-f32", "xpbd_joints"] }
 
@@ -39,6 +47,7 @@ rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] 
 [target.'cfg(target_os = "android")'.dependencies]
 bevy = { version = "0.19.1", default-features = false, features = ["android-native-activity"] }
 jni = "0.21"
+ndk-context = { version = "0.1", optional = true }
 
 [profile.dev]
 opt-level = 1
