@@ -9,10 +9,17 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use std::collections::HashSet;
 
+use crate::paint::{Paint, WholePictures};
+
 /// Building textures are atlases, so stop before neighbours bleed together.
 const MAX_LEVELS: u32 = 5;
 /// Matches `AlphaMode::Mask` of the map materials.
 const CUTOUT: f32 = 0.4;
+
+/// How often a pixel looks at a surface that is seen from the side. On the
+/// small screen of a phone more than this is not seen, but costs a sixth of the
+/// time for the picture.
+const SHARPNESS: u16 = if cfg!(target_os = "android") { 2 } else { 8 };
 
 /// Names of textures that repeat across a surface. All others end at their
 /// edges, so that cut-out trees and fences get no line along the top.
@@ -24,7 +31,8 @@ pub fn add_mipmaps(
     asset_server: Res<AssetServer>,
     tiles: Res<Tiles>,
     mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Paint>>,
+    mut whole: ResMut<WholePictures>,
 ) {
     let mut changed = false;
     for event in events.read() {
@@ -43,7 +51,9 @@ pub fn add_mipmaps(
             .file_stem()
             .is_some_and(|name| tiles.0.contains(&*name.to_string_lossy()));
         if let Some(mut image) = images.get_mut(*id) {
-            build_mipmaps(&mut image);
+            if build_mipmaps(&mut image) {
+                whole.0.insert(*id);
+            }
             if repeats {
                 let sampler = image.sampler.get_or_init_descriptor();
                 sampler.address_mode_u = ImageAddressMode::Repeat;
@@ -58,7 +68,8 @@ pub fn add_mipmaps(
     }
 }
 
-pub fn build_mipmaps(image: &mut Image) {
+/// Whether the picture has no holes: false also if it is left as it is.
+pub fn build_mipmaps(image: &mut Image) -> bool {
     let descriptor = &image.texture_descriptor;
     let (width, height) = (descriptor.size.width, descriptor.size.height);
     let supported = matches!(
@@ -66,11 +77,11 @@ pub fn build_mipmaps(image: &mut Image) {
         TextureFormat::Rgba8UnormSrgb | TextureFormat::Rgba8Unorm
     );
     let Some(data) = image.data.as_mut() else {
-        return;
+        return false;
     };
     if !supported || descriptor.mip_level_count != 1 || data.len() != (width * height * 4) as usize
     {
-        return;
+        return false;
     }
 
     let cutout = data.chunks_exact(4).any(|pixel| pixel[3] < 255);
@@ -98,9 +109,10 @@ pub fn build_mipmaps(image: &mut Image) {
         mag_filter: ImageFilterMode::Linear,
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
-        anisotropy_clamp: 8,
+        anisotropy_clamp: SHARPNESS,
         ..default()
     });
+    !cutout
 }
 
 /// Average 2x2 blocks, weighting colour by alpha so cut-out edges stay clean.

@@ -19,6 +19,7 @@ use crate::hud::Notices;
 use crate::interiors::{corner, Place, TORINA_ROOMS};
 use crate::library::Library;
 use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy};
+use crate::paint::Paint;
 use crate::player::{blocked_at, CameraRig, FollowCamera, Player, PlayerState};
 use crate::steps::Stepped;
 use crate::world::CollisionWorld;
@@ -424,9 +425,8 @@ fn spawn_screen(commands: &mut Commands, library: &mut Library, images: &mut Ass
     let image = images.add(image);
     let corners = screen_corners().map(|corner| corner.to_array());
     let mesh = build_mesh(corners.to_vec(), vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], vec![0, 1, 2, 0, 2, 3]);
-    let material = StandardMaterial {
+    let material = Paint {
         base_color_texture: Some(image.clone()),
-        unlit: true,
         // It shines through the dark of the hall.
         fog_enabled: false,
         cull_mode: None,

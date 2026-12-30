@@ -18,6 +18,7 @@ use crate::flames::set_alight;
 use crate::gore::{Flesh, Hit, Limb, Slain};
 use crate::hud::Notices;
 use crate::library::Library;
+use crate::paint::Paint;
 use crate::paths::{Around, Waypoint, Ways, WIDTH};
 use crate::modelfmt::gm_to_bevy;
 use crate::physics::{direction_vector, turn_between, vector_direction, STEPS_PER_SECOND};
@@ -1761,7 +1762,7 @@ pub fn char_figures(
     mut library: Library,
     figures: Query<Entity, With<Charring>>,
     children: Query<&Children>,
-    mut materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut materials: Query<&mut MeshMaterial3d<Paint>>,
 ) {
     for figure in &figures {
         let black = library.solid(CHARRED);
@@ -2672,7 +2673,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
+            .init_asset::<Paint>()
             .insert_resource(crate::modelfmt::load_model_cache())
             .init_resource::<crate::library::LibraryStore>();
         app.world_mut()
@@ -2758,7 +2759,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
+            .init_asset::<Paint>()
             .insert_resource(crate::modelfmt::load_model_cache())
             .init_resource::<crate::library::LibraryStore>()
             .insert_resource(crate::world::town_collision())

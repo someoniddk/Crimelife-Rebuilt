@@ -10,6 +10,7 @@ use crate::gore::Limb;
 use crate::modelfmt::{
     build_mesh, build_parts_mesh, cutout_material, floor_mesh, gm_to_bevy, ModelCache, Part,
 };
+use crate::paint::Paint;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Look {
@@ -36,7 +37,7 @@ pub struct LibraryStore {
     picture: Option<Handle<Mesh>>,
     standing_picture: Option<Handle<Mesh>>,
     ball: Option<Handle<Mesh>>,
-    materials: HashMap<(String, Look), Handle<StandardMaterial>>,
+    materials: HashMap<(String, Look), Handle<Paint>>,
 }
 
 #[derive(SystemParam)]
@@ -45,7 +46,7 @@ pub struct Library<'w> {
     server: Res<'w, AssetServer>,
     store: ResMut<'w, LibraryStore>,
     pub meshes: ResMut<'w, Assets<Mesh>>,
-    pub materials: ResMut<'w, Assets<StandardMaterial>>,
+    pub materials: ResMut<'w, Assets<Paint>>,
 }
 
 impl Library<'_> {
@@ -175,7 +176,7 @@ impl Library<'_> {
         self.server.load(format!("textures/{texture}.png"))
     }
 
-    fn material(&mut self, texture: &str, look: Look) -> Handle<StandardMaterial> {
+    fn material(&mut self, texture: &str, look: Look) -> Handle<Paint> {
         let key = (texture.to_string(), look);
         if let Some(material) = self.store.materials.get(&key) {
             return material.clone();
@@ -215,29 +216,29 @@ impl Library<'_> {
         material
     }
 
-    pub fn solid(&mut self, texture: &str) -> Handle<StandardMaterial> {
+    pub fn solid(&mut self, texture: &str) -> Handle<Paint> {
         self.material(texture, Look::Solid)
     }
 
-    pub fn blended(&mut self, texture: &str) -> Handle<StandardMaterial> {
+    pub fn blended(&mut self, texture: &str) -> Handle<Paint> {
         self.tinted(texture, [255; 3], 255)
     }
 
-    pub fn tinted(&mut self, texture: &str, colour: [u8; 3], alpha: u8) -> Handle<StandardMaterial> {
+    pub fn tinted(&mut self, texture: &str, colour: [u8; 3], alpha: u8) -> Handle<Paint> {
         self.material(texture, Look::Blended(colour, alpha))
     }
 
-    pub fn coloured(&mut self, texture: &str, colour: [u8; 3]) -> Handle<StandardMaterial> {
+    pub fn coloured(&mut self, texture: &str, colour: [u8; 3]) -> Handle<Paint> {
         self.material(texture, Look::Coloured(colour))
     }
 
     /// What `d3d_set_hidden(false)` drew: a shell for an outline.
-    pub fn outline(&mut self, texture: &str, colour: [u8; 3]) -> Handle<StandardMaterial> {
+    pub fn outline(&mut self, texture: &str, colour: [u8; 3]) -> Handle<Paint> {
         self.material(texture, Look::Outline(colour))
     }
 
     /// Rain, snow and the moon.
-    pub fn weather(&mut self, texture: &str, alpha: f32) -> Handle<StandardMaterial> {
+    pub fn weather(&mut self, texture: &str, alpha: f32) -> Handle<Paint> {
         self.material(texture, Look::Airy((alpha * 255.0) as u8))
     }
 
@@ -257,17 +258,17 @@ impl Library<'_> {
         self.meshes.add(standing_wall_mesh(size))
     }
 
-    pub fn shining(&mut self, texture: &str, colour: [u8; 3]) -> Handle<StandardMaterial> {
+    pub fn shining(&mut self, texture: &str, colour: [u8; 3]) -> Handle<Paint> {
         self.material(texture, Look::Glowing(colour))
     }
 
     /// GameMaker adds light to colours as they are stored, which shows on
     /// bright paint too. Here it takes this much more light to do that.
-    pub fn beaming(&mut self, texture: &str, strength: u8) -> Handle<StandardMaterial> {
+    pub fn beaming(&mut self, texture: &str, strength: u8) -> Handle<Paint> {
         self.material(texture, Look::Beaming(strength))
     }
 
-    pub fn glowing(&mut self, texture: &str) -> Handle<StandardMaterial> {
+    pub fn glowing(&mut self, texture: &str) -> Handle<Paint> {
         self.shining(texture, [255; 3])
     }
 }

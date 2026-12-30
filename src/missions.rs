@@ -15,6 +15,7 @@ use crate::interiors::Place;
 use crate::jobs::Jobs;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
+use crate::paint::Paint;
 use crate::roads::Lane;
 use crate::scene::Scene;
 use crate::vehicles::{self, Autopilot, Driver};
@@ -173,7 +174,7 @@ impl Story {
 #[derive(Resource)]
 pub struct Props {
     case: Handle<Mesh>,
-    leather: Handle<StandardMaterial>,
+    leather: Handle<Paint>,
 }
 
 pub fn setup_missions(mut commands: Commands, mut library: Library) {

@@ -663,8 +663,10 @@ pub(crate) fn update_hud(
         .filter(|(_, at)| at.distance(player.position()) < SIGNS_FROM)
         .collect();
 
-    for (part, mut node, mut visibility, text, image, background, turn) in &mut parts {
+    for (part, mut laid_out, mut visibility, text, image, background, turn) in &mut parts {
         let mut visible = true;
+        // Whatever is touched is laid out anew, and everything around it.
+        let mut node = laid_out.clone();
         let say = |message: String| {
             if let Some(mut text) = text {
                 if **text != message {
@@ -712,10 +714,7 @@ pub(crate) fn update_hud(
                 let tank = driving.active_name == Some(TANK.name);
                 visible = tank || gun.is_some() && weapons.aiming() && !camera.scoped;
                 // `draw_sprite(13, 320, 190, -1)` for the gun of the tank.
-                let top = Val::Percent(if tank { 100.0 * 190.0 / SCREEN_HEIGHT } else { 50.0 });
-                if node.top != top {
-                    node.top = top;
-                }
+                node.top = Val::Percent(if tank { 100.0 * 190.0 / SCREEN_HEIGHT } else { 50.0 });
             }
             HudPart::Prompt => say(settings.fill(&prompt(&driving, &shop, &notices))),
             HudPart::Pain => {
@@ -849,6 +848,7 @@ pub(crate) fn update_hud(
                 }
             }
         }
+        laid_out.set_if_neq(node);
         // While the player is dead, the screen belongs to `wasted.rs`, and
         // while they play at the arcade machine to `arcade.rs`; so it does to
         // `wardrobe.rs` in front of the mirror.

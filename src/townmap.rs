@@ -344,7 +344,10 @@ pub(crate) fn show_map(
     for (part, mut node, mut visibility, image, turn, text) in &mut parts {
         let mut visible = true;
         let mut put = |at: Vec2| {
-            (node.left, node.top) = (Val::Px(at.x), Val::Px(at.y));
+            let (left, top) = (Val::Px(at.x), Val::Px(at.y));
+            if (node.left, node.top) != (left, top) {
+                (node.left, node.top) = (left, top);
+            }
         };
         match part {
             MapPart::Screen => {

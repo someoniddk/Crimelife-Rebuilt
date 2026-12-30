@@ -13,6 +13,7 @@ use crate::ground::{ground_at, Ground};
 use crate::island::is_warm;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
+use crate::paint::Paint;
 use crate::physics::{direction_vector, vector_direction};
 use crate::player::PlayerState;
 use crate::steps::Stepped;
@@ -43,7 +44,7 @@ pub(crate) struct Mark {
     age: u32,
 }
 
-fn mark_material(library: &mut Library, frame: u32) -> Handle<StandardMaterial> {
+fn mark_material(library: &mut Library, frame: u32) -> Handle<Paint> {
     library.tinted(&format!("cl2_skid_{frame}"), [255; 3], 150)
 }
 
@@ -176,7 +177,7 @@ pub fn kick_up(
 pub fn wear_off(
     mut commands: Commands,
     mut library: Library,
-    mut marks: Query<(Entity, &mut Mark, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut marks: Query<(Entity, &mut Mark, &mut MeshMaterial3d<Paint>)>,
 ) {
     for (entity, mut mark, mut material) in &mut marks {
         mark.age += 1;

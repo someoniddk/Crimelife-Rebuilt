@@ -2,7 +2,9 @@
 
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::AccumulatedMouseMotion;
+use bevy::light::cluster::ClusterConfig;
 use bevy::prelude::*;
+use bevy::render::view::NoIndirectDrawing;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use rand::Rng;
 use std::f32::consts::PI;
@@ -787,6 +789,10 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
         FollowCamera,
         Camera3d::default(),
         Tonemapping::None,
+        // For a few hundred things to draw it only costs time.
+        NoIndirectDrawing,
+        // There is no light in the game to sort. `None` crashes Bevy 0.19.
+        ClusterConfig::Single,
         Projection::Perspective(PerspectiveProjection {
             fov: NORMAL_VIEW.to_radians(),
             near: 1.0,

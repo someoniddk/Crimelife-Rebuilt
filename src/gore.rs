@@ -20,6 +20,7 @@ use crate::audio::{GameAudio, Wet};
 use crate::effects::{Effect, Stain};
 use crate::modelfmt::{build_mesh, gm_to_bevy, ModelData};
 use crate::npcs::{Cause, Harm, Ped};
+use crate::paint::Paint;
 use crate::player::PlayerState;
 use crate::settings::{Gore, Settings};
 use crate::steps::Stepped;
@@ -167,9 +168,9 @@ pub struct Body {
 struct Skin {
     size: UVec2,
     pixels: Vec<u8>,
-    material: Handle<StandardMaterial>,
+    material: Handle<Paint>,
     /// What everybody with this skin shows.
-    plain: Handle<StandardMaterial>,
+    plain: Handle<Paint>,
     fresh: bool,
 }
 
@@ -334,7 +335,7 @@ pub struct Anatomy<'w, 's> {
             Entity,
             &'static Flesh,
             &'static Mesh3d,
-            &'static MeshMaterial3d<StandardMaterial>,
+            &'static MeshMaterial3d<Paint>,
             &'static Visibility,
         ),
     >,
@@ -345,7 +346,7 @@ pub struct Anatomy<'w, 's> {
         Without<Piece>,
     >,
     meshes: Res<'w, Assets<Mesh>>,
-    materials: ResMut<'w, Assets<StandardMaterial>>,
+    materials: ResMut<'w, Assets<Paint>>,
     images: ResMut<'w, Assets<Image>>,
 }
 
@@ -674,7 +675,7 @@ fn width(limb: Limb) -> f32 {
 #[derive(Resource)]
 pub struct Meat {
     mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
+    material: Handle<Paint>,
 }
 
 pub fn setup_gore(mut commands: Commands, mut library: crate::library::Library) {
@@ -1106,7 +1107,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
+            .init_asset::<Paint>()
             .insert_resource(load_model_cache())
             .init_resource::<crate::library::LibraryStore>()
             .insert_resource(crate::world::town_collision())
@@ -1188,7 +1189,7 @@ mod tests {
         // What he is seen in shows it.
         let world = app.world_mut();
         let skin = world.get::<Body>(figure).unwrap().skins[&Limb::Trunk].material.clone();
-        let mut shown = world.query::<(&Flesh, &MeshMaterial3d<StandardMaterial>)>();
+        let mut shown = world.query::<(&Flesh, &MeshMaterial3d<Paint>)>();
         let trunk = shown.iter(world).find(|(flesh, _)| flesh.limb == Limb::Trunk).unwrap();
         assert_eq!(trunk.1 .0, skin);
     }
@@ -1229,7 +1230,7 @@ mod tests {
         world.spawn((
             Flesh::new(figure, Limb::Head),
             Mesh3d::default(),
-            MeshMaterial3d::<StandardMaterial>::default(),
+            MeshMaterial3d::<Paint>::default(),
             Visibility::default(),
             ChildOf(figure),
         ));
@@ -1258,9 +1259,9 @@ mod tests {
 
         // Wounds alone are washed off.
         let (mut app, man, figure) = town();
-        let worn = |app: &mut App| -> Vec<Handle<StandardMaterial>> {
+        let worn = |app: &mut App| -> Vec<Handle<Paint>> {
             let world = app.world_mut();
-            world.query::<(&Flesh, &MeshMaterial3d<StandardMaterial>)>().iter(world).map(|(_, worn)| worn.0.clone()).collect()
+            world.query::<(&Flesh, &MeshMaterial3d<Paint>)>().iter(world).map(|(_, worn)| worn.0.clone()).collect()
         };
         let clean = worn(&mut app);
         harm(&mut app, man, Cause::Bullet, 23.0, false);

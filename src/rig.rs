@@ -7,6 +7,7 @@ use bevy::prelude::*;
 
 use crate::gore::{Flesh, Limb};
 use crate::modelfmt::gm_to_bevy;
+use crate::paint::Paint;
 use crate::steps::Stepped;
 
 pub const RIGHT_THIGH: usize = 0;
@@ -300,7 +301,7 @@ pub fn pose_joints(poses: Query<&Pose>, mut joints: Query<(&Joint, &mut Stepped)
     }
 }
 
-pub type Shape = (Handle<Mesh>, Handle<StandardMaterial>);
+pub type Shape = (Handle<Mesh>, Handle<Paint>);
 
 /// What a figure wears; every list may hold several meshes.
 #[derive(Default)]

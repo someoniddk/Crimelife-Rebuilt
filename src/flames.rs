@@ -15,6 +15,7 @@ use crate::effects::Effect;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{Cause, Harm, Ped};
+use crate::paint::Paint;
 use crate::player::FollowCamera;
 use crate::ragdoll::Ragdoll;
 use crate::steps::Stepped;
@@ -208,8 +209,8 @@ pub fn burn_on(
     mut effects: MessageWriter<Effect>,
     mut harm: MessageWriter<Harm>,
     peds: Query<(Entity, &Ped)>,
-    mut jets: Query<(Entity, &mut Jet, &mut Stepped, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut fires: Query<(Entity, &Fire, &mut MeshMaterial3d<StandardMaterial>), Without<Jet>>,
+    mut jets: Query<(Entity, &mut Jet, &mut Stepped, &mut MeshMaterial3d<Paint>)>,
+    mut fires: Query<(Entity, &Fire, &mut MeshMaterial3d<Paint>), Without<Jet>>,
 ) {
     let mut rng = rand::thread_rng();
     for (entity, mut jet, mut stepped, mut material) in &mut jets {

@@ -12,6 +12,7 @@ use crate::interiors::Place;
 use crate::island;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
+use crate::paint::Paint;
 use crate::player::{FollowCamera, PlayerState};
 use crate::settings::Settings;
 use crate::textures::Tiles;
@@ -196,7 +197,7 @@ pub(crate) struct Snowflake {
 pub(crate) struct Moon;
 
 #[derive(Resource)]
-pub(crate) struct RainPictures([Handle<StandardMaterial>; 3]);
+pub(crate) struct RainPictures([Handle<Paint>; 3]);
 
 pub fn setup_clock(
     mut commands: Commands,
@@ -324,11 +325,11 @@ pub fn show_sky(
     audio: Res<GameAudio>,
     pictures: Res<RainPictures>,
     mut camera: Query<(&Transform, &mut DistanceFog), With<FollowCamera>>,
-    domes: Query<(&SkyDome, &MeshMaterial3d<StandardMaterial>)>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    domes: Query<(&SkyDome, &MeshMaterial3d<Paint>)>,
+    mut materials: ResMut<Assets<Paint>>,
     mut veils: Query<(&Veil, &mut BackgroundColor)>,
     mut rain: Query<
-        (&RainWall, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
+        (&RainWall, &mut Transform, &mut Visibility, &mut MeshMaterial3d<Paint>),
         (Without<FollowCamera>, Without<SkyDome>),
     >,
     mut snow: Query<

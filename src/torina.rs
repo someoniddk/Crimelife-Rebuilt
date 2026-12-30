@@ -15,6 +15,7 @@ use crate::layers::{separate, Triangle};
 use crate::library::Library;
 use crate::menu::MainMenu;
 use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy, ModelCache};
+use crate::paint::Paint;
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::progress::Progress;
 use crate::quality::Scenery;
@@ -271,7 +272,7 @@ struct Look {
 const OUTLINE: u8 = 16;
 
 impl Look {
-    fn material(&self, library: &mut Library, snowing: bool) -> Handle<StandardMaterial> {
+    fn material(&self, library: &mut Library, snowing: bool) -> Handle<Paint> {
         let texture = &winter::ground(&self.texture, snowing);
         let white = self.colour == [255; 3];
         match (self.mode, self.alpha) {
@@ -512,7 +513,7 @@ impl Drawing {
     }
 
     /// A mesh and material for each look, to be spawned as often as needed.
-    pub fn pieces(&self, library: &mut Library) -> Vec<(Mesh3d, MeshMaterial3d<StandardMaterial>)> {
+    pub fn pieces(&self, library: &mut Library) -> Vec<(Mesh3d, MeshMaterial3d<Paint>)> {
         let mut batches: HashMap<usize, (Vec<[f32; 3]>, Vec<[f32; 2]>)> = HashMap::new();
         for part in &self.parts {
             let (positions, uvs) = batches.entry(part.look).or_default();

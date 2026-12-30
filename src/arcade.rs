@@ -29,6 +29,7 @@ use crate::interiors::{corner, Place, TORINA_ROOMS};
 use crate::library::Library;
 use crate::modelfmt::{asset, gm_to_bevy};
 use crate::pad::Pad;
+use crate::paint::Paint;
 use crate::player::{FollowCamera, Player, PlayerState};
 use crate::progress::{data_file, replace_file, Progress};
 use crate::settings::Settings;
@@ -684,7 +685,7 @@ pub struct Arcade {
     stage: Stage,
     levels: Vec<Level>,
     shapes: HashMap<String, Drawing>,
-    pieces: HashMap<String, Vec<(Mesh3d, MeshMaterial3d<StandardMaterial>)>>,
+    pieces: HashMap<String, Vec<(Mesh3d, MeshMaterial3d<Paint>)>>,
     looks: Looks,
     scores: Option<Scores>,
     /// Where the player stood, to stand there again afterwards.
@@ -974,7 +975,7 @@ pub(crate) enum Screen {
     TableHint,
 }
 
-fn spawn_shape(commands: &mut Commands, pieces: &[(Mesh3d, MeshMaterial3d<StandardMaterial>)], parent: Entity, shown: Shown) {
+fn spawn_shape(commands: &mut Commands, pieces: &[(Mesh3d, MeshMaterial3d<Paint>)], parent: Entity, shown: Shown) {
     let entity = commands.spawn((shown, Transform::IDENTITY, Visibility::Hidden, ChildOf(parent))).id();
     for (mesh, material) in pieces {
         commands.spawn((mesh.clone(), material.clone(), Transform::IDENTITY, ChildOf(entity)));

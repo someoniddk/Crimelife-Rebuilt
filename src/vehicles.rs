@@ -18,6 +18,7 @@ use crate::library::Library;
 use crate::modelfmt::{gm_to_bevy, ModelCache};
 use crate::npcs::{Crew, NewPed, PedKind};
 use crate::pad::Pad;
+use crate::paint::Paint;
 use crate::physics::{self, direction_vector, CarMotion, Controls, Handling};
 use crate::player::{
     blocked_at, solid_at, CameraRig, Player, PlayerState, Swim, HATS, SPAWN_X, SPAWN_Y,
@@ -1458,7 +1459,7 @@ pub fn wreck_parts(
     library: &mut Library,
     spec: &VehicleSpec,
     paint: usize,
-) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> {
+) -> Vec<(Handle<Mesh>, Handle<Paint>, Transform)> {
     let at = Transform::from_xyz(0.0, spec.body_height, 0.0);
     let turn = Transform::from_rotation(Quat::from_rotation_y(spec.model_rotation.to_radians()));
     let painted = library.coloured(&spec.paint(paint), BURNT);

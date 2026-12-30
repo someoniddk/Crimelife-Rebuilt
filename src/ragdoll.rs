@@ -1185,6 +1185,7 @@ pub fn fall_limp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::Paint;
     use crate::audio::GameAudio;
     use crate::cities::City;
     use crate::gore::{Hit, Slain};
@@ -1202,7 +1203,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
+            .init_asset::<Paint>()
             .insert_resource(crate::modelfmt::load_model_cache())
             .init_resource::<crate::library::LibraryStore>()
             .insert_resource(crate::world::town_collision())

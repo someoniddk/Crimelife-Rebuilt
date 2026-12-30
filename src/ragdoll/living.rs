@@ -365,6 +365,7 @@ pub fn hang_limbs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paint::Paint;
     use crate::audio::GameAudio;
     use crate::controls::Doing;
     use crate::crime::Crime;
@@ -393,7 +394,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .init_asset::<Mesh>()
             .init_asset::<Image>()
-            .init_asset::<StandardMaterial>()
+            .init_asset::<Paint>()
             .insert_resource(crate::modelfmt::load_model_cache())
             .init_resource::<LibraryStore>()
             .insert_resource(crate::world::town_collision())

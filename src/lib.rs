@@ -49,6 +49,7 @@ mod mixer;
 mod modelfmt;
 mod npcs;
 mod pad;
+mod paint;
 mod paths;
 mod phone;
 mod physics;
@@ -145,7 +146,7 @@ pub fn run() {
                     ..default()
                 }),
         )
-        .add_plugins(audio::GameAudioPlugin)
+        .add_plugins((audio::GameAudioPlugin, paint::PaintPlugin))
         .insert_resource(Time::<Fixed>::from_hz(physics::STEPS_PER_SECOND as f64))
         .insert_resource(settings)
         .init_resource::<library::LibraryStore>()
@@ -487,7 +488,7 @@ pub fn run() {
                     menu::show_menu,
                     menu::move_pictures,
                     world::move_garage_doors,
-                    textures::add_mipmaps,
+                    (textures::add_mipmaps, paint::find_solid).chain(),
                     debug_screenshot,
                 )
                     .chain(),

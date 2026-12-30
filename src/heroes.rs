@@ -11,6 +11,7 @@ use bevy::prelude::*;
 
 use crate::companions::tail_at;
 use crate::library::Library;
+use crate::paint::Paint;
 use crate::player::{Headgear, Player, PlayerState};
 use crate::progress::Progress;
 use crate::rig::{Outfit, Shape, Sockets};
@@ -142,7 +143,7 @@ impl Hero {
     }
 
     /// The material of his first clothes.
-    pub fn first(self, library: &mut Library, piece: usize) -> Handle<StandardMaterial> {
+    pub fn first(self, library: &mut Library, piece: usize) -> Handle<Paint> {
         library.solid(&self.texture(piece, self.first_clothes()[piece]))
     }
 
@@ -151,7 +152,7 @@ impl Hero {
         let body = self.first(library, TORSO);
         let legs = self.first(library, LEGS);
         if self == Self::Franky {
-            let mut part = |model: &str, material: &Handle<StandardMaterial>| -> Shape {
+            let mut part = |model: &str, material: &Handle<Paint>| -> Shape {
                 (library.part(&format!("fk_{model}"), [1.0; 3], [0.0; 3]), material.clone())
             };
             return Outfit {
@@ -318,7 +319,7 @@ pub fn wag_tail(
 pub fn mark_clothes(
     mut commands: Commands,
     mut library: Library,
-    new: Query<(Entity, &MeshMaterial3d<StandardMaterial>), Added<MeshMaterial3d<StandardMaterial>>>,
+    new: Query<(Entity, &MeshMaterial3d<Paint>), Added<MeshMaterial3d<Paint>>>,
     parents: Query<&ChildOf>,
     looks: Query<&Look>,
 ) {
@@ -364,7 +365,7 @@ pub fn show_hero(
 pub fn wear_clothes(
     progress: Res<Progress>,
     mut library: Library,
-    mut pieces: Query<(&mut Cloth, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut pieces: Query<(&mut Cloth, &mut MeshMaterial3d<Paint>)>,
     mut hats: Query<(&Headgear, &mut Visibility)>,
 ) {
     for (hat, mut visibility) in &mut hats {

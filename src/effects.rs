@@ -9,6 +9,7 @@ use crate::crime::Crime;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{Cause, Harm, Ped};
+use crate::paint::Paint;
 use crate::player::{FollowCamera, PlayerState};
 use crate::settings::{Gore, Settings};
 use crate::steps::Stepped;
@@ -103,7 +104,7 @@ enum Look {
 
 impl Look {
     /// Material at a point of its life, from 0 to 1.
-    fn material(self, library: &mut Library, age: f32) -> Handle<StandardMaterial> {
+    fn material(self, library: &mut Library, age: f32) -> Handle<Paint> {
         let frame = |count: usize| ((age * count as f32) as usize).min(count - 1);
         // Ten shades are enough for a smooth fade, and they can be shared.
         let fading = 9 - frame(10) as u8;
@@ -440,7 +441,7 @@ fn spawn_puff(
     ));
 }
 
-fn spot_material(library: &mut Library, picture: u8) -> Handle<StandardMaterial> {
+fn spot_material(library: &mut Library, picture: u8) -> Handle<Paint> {
     library.tinted(&format!("cl2_blood_{picture}"), [255; 3], 225)
 }
 
@@ -475,7 +476,7 @@ pub fn move_effects(
             Entity,
             &mut Puff,
             &mut Stepped,
-            &mut MeshMaterial3d<StandardMaterial>,
+            &mut MeshMaterial3d<Paint>,
         ),
         Without<Remains>,
     >,

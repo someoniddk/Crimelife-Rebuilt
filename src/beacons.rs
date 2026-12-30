@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use crate::heroes::Hero;
 use crate::library::Library;
 use crate::modelfmt::{build_mesh, gm_to_bevy};
+use crate::paint::Paint;
 use crate::player::PlayerState;
 use crate::vehicles::DrivingState;
 use crate::wardrobe::Wardrobe;
@@ -221,7 +222,7 @@ pub fn draw_beacons(
     (beacons, wardrobe): (Res<Beacons>, Res<Wardrobe>),
     mut mesh: Local<Option<Handle<Mesh>>>,
     mut pool: Query<
-        (&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
+        (&mut Transform, &mut Visibility, &mut MeshMaterial3d<Paint>),
         With<Cylinder>,
     >,
 ) {
@@ -266,7 +267,7 @@ pub fn draw_letters(
     time: Res<Time>,
     beacons: Res<Beacons>,
     mut plates: Query<
-        (&mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>),
+        (&mut Transform, &mut Visibility, &mut MeshMaterial3d<Paint>),
         With<Plate>,
     >,
 ) {

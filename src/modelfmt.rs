@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::paint::Paint;
+
 #[derive(Clone, Debug)]
 pub struct ModelData {
     pub verts: Vec<[f32; 3]>,
@@ -204,13 +206,11 @@ fn quad_mesh(corners: [[f32; 3]; 4]) -> Mesh {
 }
 
 /// The usual material: textured, unlit, seen from both sides.
-pub fn cutout_material(texture: Handle<Image>) -> StandardMaterial {
-    StandardMaterial {
+pub fn cutout_material(texture: Handle<Image>) -> Paint {
+    Paint {
         base_color_texture: Some(texture),
-        unlit: true,
         cull_mode: None,
         alpha_mode: AlphaMode::Mask(0.25),
-        perceptual_roughness: 1.0,
         ..default()
     }
 }

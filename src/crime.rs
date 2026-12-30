@@ -6,6 +6,7 @@ use rand::Rng;
 use crate::achievements::Achievement;
 use crate::audio::{GameAudio, Sfx};
 use crate::library::Library;
+use crate::paint::Paint;
 use crate::steps::Presses;
 use crate::vehicles::{Bodywork, DrivingState, Vehicle};
 use crate::world::room_objects;
@@ -288,7 +289,7 @@ pub fn visit_paint_shop(
     mut achieved: MessageWriter<Achievement>,
     mut library: Library,
     mut vehicles: Query<&mut Vehicle>,
-    mut bodywork: Query<(&Bodywork, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut bodywork: Query<(&Bodywork, &mut MeshMaterial3d<Paint>)>,
 ) {
     let pays = std::mem::take(&mut presses.pay);
     shop.offer = None;

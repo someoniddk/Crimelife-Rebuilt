@@ -6,6 +6,7 @@ use rand::Rng;
 
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
+use crate::paint::Paint;
 use crate::physics::direction_vector;
 use crate::player::{FollowCamera, PlayerBody, PlayerShadow, PlayerState};
 use crate::vehicles::{DrivingState, Vehicle};
@@ -32,9 +33,9 @@ pub struct Splash(pub Vec2);
 #[derive(Resource)]
 pub struct Sea {
     pub frames: Vec<Handle<Image>>,
-    pub material: Handle<StandardMaterial>,
+    pub material: Handle<Paint>,
     pub surf: Vec<Handle<Image>>,
-    pub surf_materials: Vec<Handle<StandardMaterial>>,
+    pub surf_materials: Vec<Handle<Paint>>,
 }
 
 /// How far the waves and the surf have rolled on.
@@ -135,7 +136,7 @@ pub fn race_jet_skis(
     driving: Res<DrivingState>,
     mut splashes: MessageWriter<Splash>,
     vehicles: Query<(Entity, &Vehicle)>,
-    mut wakes: Query<(Entity, &Wake, &mut Transform, &mut Visibility, &mut MeshMaterial3d<StandardMaterial>)>,
+    mut wakes: Query<(Entity, &Wake, &mut Transform, &mut Visibility, &mut MeshMaterial3d<Paint>)>,
 ) {
     let mut rng = rand::thread_rng();
     for (entity, wake, mut place, mut visibility, mut material) in &mut wakes {
@@ -180,8 +181,8 @@ pub fn splash_about(
     mut commands: Commands,
     mut library: Library,
     mut splashes: MessageReader<Splash>,
-    mut sprays: Query<(Entity, &mut Spray, &mut Transform, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut ripples: Query<(Entity, &mut Ripple, &mut MeshMaterial3d<StandardMaterial>), Without<Spray>>,
+    mut sprays: Query<(Entity, &mut Spray, &mut Transform, &mut MeshMaterial3d<Paint>)>,
+    mut ripples: Query<(Entity, &mut Ripple, &mut MeshMaterial3d<Paint>), Without<Spray>>,
 ) {
     let mut rng = rand::thread_rng();
     for (entity, mut spray, mut place, mut material) in &mut sprays {
@@ -215,7 +216,7 @@ pub fn splash_about(
 }
 
 /// Added light fades with its alpha; twenty shades are shared by all drops.
-fn spray_material(library: &mut Library, alpha: f32) -> Handle<StandardMaterial> {
+fn spray_material(library: &mut Library, alpha: f32) -> Handle<Paint> {
     let shade = ((alpha.clamp(0.0, 1.0) * 20.0).round() * 255.0 / 20.0) as u8;
     library.shining("s_sprite5116_0", [shade; 3])
 }
@@ -235,7 +236,7 @@ pub fn face_spray(
 pub fn roll_waves(
     mut waves: ResMut<Waves>,
     sea: Option<Res<Sea>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Paint>>,
 ) {
     let before = waves.frames();
     waves.roll();

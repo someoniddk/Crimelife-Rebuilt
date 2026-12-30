@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::cities::City;
 use crate::clock::Clock;
+use crate::paint::Paint;
 use crate::torina::TorinaPlan;
 use crate::island;
 use crate::layers::{separate, Triangle};
@@ -480,7 +481,7 @@ fn spawn_garage_fronts(
     room: &str,
     asset_server: &AssetServer,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<Paint>,
 ) {
     let mut material = |texture: &str| {
         materials.add(cutout_material(
@@ -556,7 +557,7 @@ pub fn setup_world(
     cache: Res<ModelCache>,
     asset_server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Paint>>,
     mut tiles: ResMut<Tiles>,
     clock: Res<Clock>,
 ) {
@@ -591,7 +592,7 @@ pub fn setup_world(
     }
 
     let mut image_cache: HashMap<String, Handle<Image>> = HashMap::new();
-    let mut material_cache: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
+    let mut material_cache: HashMap<String, Handle<Paint>> = HashMap::new();
     // Place every model of every room instance, in the original's draw order.
     let room = include_str!("../assets/room399.tsv");
     let skip: Vec<String> = std::env::var("CL3_SKIP")
@@ -724,14 +725,12 @@ pub fn setup_world(
         .filter(|(key, _)| key.starts_with("s_tex_seaside_"))
         .map(|(_, material)| material.clone())
         .collect();
-    let sea_material = materials.add(StandardMaterial {
+    let sea_material = materials.add(Paint {
         // `draw_set_alpha(0.6)` in obj_SkySea lets the sky show through.
         base_color: Color::srgba(1.0, 1.0, 1.0, 0.6),
         base_color_texture: Some(frames[0].clone()),
         alpha_mode: AlphaMode::Blend,
-        unlit: true,
         cull_mode: None,
-        perceptual_roughness: 1.0,
         ..default()
     });
     let sea_mesh = meshes.add(make_sea_mesh());
@@ -757,14 +756,12 @@ pub fn setup_world(
         (SkyLayer::Rain, "b_back_rainny", 0.98, AlphaMode::Blend),
     ] {
         let visible = if layer == SkyLayer::Clear { 1.0 } else { 0.0 };
-        let material = materials.add(StandardMaterial {
+        let material = materials.add(Paint {
             base_color: Color::WHITE.with_alpha(visible),
             base_color_texture: Some(asset_server.load(format!("textures/{texture}.png"))),
-            unlit: true,
             fog_enabled: false,
             cull_mode: None,
             alpha_mode,
-            perceptual_roughness: 1.0,
             ..default()
         });
         commands.spawn((
@@ -990,10 +987,10 @@ fn material_for(
     row: &DrawRow,
     snowing: bool,
     asset_server: &AssetServer,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<Paint>,
     image_cache: &mut HashMap<String, Handle<Image>>,
-    material_cache: &mut HashMap<String, Handle<StandardMaterial>>,
-) -> Handle<StandardMaterial> {
+    material_cache: &mut HashMap<String, Handle<Paint>>,
+) -> Handle<Paint> {
     if let Some(handle) = material_cache.get(key) {
         return handle.clone();
     }
@@ -1019,12 +1016,10 @@ fn material_for(
     } else {
         AlphaMode::Opaque
     };
-    let material = materials.add(StandardMaterial {
+    let material = materials.add(Paint {
         base_color_texture: Some(image),
-        unlit: true,
         // The original camera disables backface culling for the map meshes.
         cull_mode: None,
-        perceptual_roughness: 1.0,
         alpha_mode,
         // Fog would light up the black parts of an additive texture.
         fog_enabled: !additive,

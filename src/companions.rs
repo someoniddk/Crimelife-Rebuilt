@@ -26,6 +26,7 @@ use crate::interiors::{Place, BURGERS, GUN_SHOP_SIGN, ONLINE};
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{fall_dead, spawn_shadow, Ped};
+use crate::paint::Paint;
 use crate::paths::{Around, Waypoint, Ways};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, solid_at, CameraRig, PlayerState, BODIES};
@@ -918,7 +919,7 @@ fn spawn(commands: &mut Commands, library: &mut Library, friend: Friend, at: Vec
 }
 
 /// The upper body that aims with this gun, and its texture.
-fn aiming_shapes(library: &mut Library, friend: Friend, gun: WeaponKind) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>)> {
+fn aiming_shapes(library: &mut Library, friend: Friend, gun: WeaponKind) -> Vec<(Handle<Mesh>, Handle<Paint>)> {
     let held = library.part(gun.aimed_model(), [SCALE; 3], [0.1, 0.0, 0.0]);
     let mut shapes = vec![(held, library.solid(gun.texture()))];
     shapes.extend(friend.hero().aiming(library, gun));
