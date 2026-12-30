@@ -13,6 +13,7 @@ use crate::island;
 use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::player::{FollowCamera, PlayerState};
+use crate::settings::Settings;
 use crate::textures::Tiles;
 use crate::vehicles::{Driver, Headlights, Vehicle};
 use crate::world::{SkyDome, SkyLayer};
@@ -318,7 +319,7 @@ pub fn tick(
 /// Everything time and weather do to the picture.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn show_sky(
-    clock: Res<Clock>,
+    (clock, settings): (Res<Clock>, Res<Settings>),
     place: Res<Place>,
     audio: Res<GameAudio>,
     pictures: Res<RainPictures>,
@@ -387,7 +388,9 @@ pub fn show_sky(
         Quat::from_rotation_y(away.x.atan2(away.z))
     };
     let raining = outdoors && clock.raining;
-    for (wall, mut transform, mut visibility, mut material) in &mut rain {
+    let walls = settings.weather(RAIN_WALLS);
+    for (number, (wall, mut transform, mut visibility, mut material)) in rain.iter_mut().enumerate() {
+        let raining = raining && number < walls;
         visibility.set_if_neq(show(raining));
         if raining {
             let at = gm_to_bevy([wall.place.x, wall.place.y, 400.0]);
@@ -400,9 +403,10 @@ pub fn show_sky(
     let strength = if clock.raining { 0.3 + 0.7 * clock.clouds } else { 0.0 };
     audio.rain(if outdoors { strength } else { strength * 0.25 });
 
-    for (flake, mut transform, mut visibility) in &mut snow {
+    let flakes = settings.weather(SNOWFLAKES);
+    for (number, (flake, mut transform, mut visibility)) in snow.iter_mut().enumerate() {
         // Nobody goes on holiday to where it snows.
-        visibility.set_if_neq(show(outdoors && !island::is_warm(flake.at.truncate())));
+        visibility.set_if_neq(show(outdoors && number < flakes && !island::is_warm(flake.at.truncate())));
         let at = gm_to_bevy(flake.at.to_array());
         *transform = Transform::from_translation(at).with_rotation(towards_eye(at));
     }

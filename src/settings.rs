@@ -1,6 +1,8 @@
 //! What the player has chosen in the settings, and the file that remembers it.
 
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::renderer::RenderAdapter;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 use std::collections::HashMap;
 use std::fs;
@@ -33,10 +35,29 @@ pub const SMOOTHING: [(&str, Msaa); 3] =
 /// Where the haze begins and where it hides everything. The last one is the
 /// original's `d3d_set_fog`; the others have its proportions of 800, 1200 and
 /// 1600 for `global.viewdist`.
-pub const DISTANCES: [(&str, [f32; 2]); 3] = [
+/// The nearest one came later, and the numbers are in the players' files.
+pub const DISTANCES: [(&str, [f32; 2]); 4] = [
     ("Low", [750.0, 1500.0]),
     ("Normal", [1125.0, 2250.0]),
     ("High", [1500.0, 3000.0]),
+    ("Very low", [450.0, 900.0]),
+];
+/// The distances from near to far.
+pub const NEAR_TO_FAR: [usize; 4] = [3, 0, 1, 2];
+/// Of the 3D picture, in percent of the window. HUD and menus stay sharp.
+pub const RESOLUTIONS: [u32; 4] = [50, 67, 75, 100];
+/// Frames per second at most.
+pub const LIMITS: [Option<u32>; 5] = [None, Some(30), Some(60), Some(120), Some(144)];
+/// Rain and snow, in percent.
+pub const WEATHER: [(&str, usize); 2] = [("Less", 34), ("Full", 100)];
+/// So many people fall limp at the same time.
+pub const RAGDOLLS: [usize; 3] = [6, 12, 36];
+/// Resolution, distance, smoothing, weather and ragdolls at once, each a
+/// number in its list.
+pub const PRESETS: [(&str, [usize; 5]); 3] = [
+    ("Low", [1, 0, 0, 0, 0]),
+    ("Medium", [3, 1, 1, 1, 1]),
+    ("High", [3, 2, 2, 1, 2]),
 ];
 /// How much violence is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +104,14 @@ pub struct Settings {
     pub distance: usize,
     /// Number in `SMOOTHING`.
     pub smoothing: usize,
+    /// Number in `RESOLUTIONS`.
+    pub resolution: usize,
+    /// Number in `LIMITS`.
+    pub limit: usize,
+    /// Number in `WEATHER`.
+    pub weather: usize,
+    /// Number in `RAGDOLLS`.
+    pub falling: usize,
     /// Number in `GORE`.
     pub gore: usize,
     /// Number in `CROWDS`.
@@ -116,8 +145,12 @@ impl Default for Settings {
             fullscreen: false,
             size: FIRST_SIZE,
             // A phone has less to give.
-            distance: if cfg!(target_os = "android") { 1 } else { DISTANCES.len() - 1 },
+            distance: if cfg!(target_os = "android") { 1 } else { 2 },
             smoothing: if cfg!(target_os = "android") { 0 } else { SMOOTHING.len() - 1 },
+            resolution: RESOLUTIONS.len() - 1,
+            limit: 0,
+            weather: 1,
+            falling: RAGDOLLS.len() - 1,
             gore: 0,
             crowd: FIRST_CROWD,
             ragdolls: true,
@@ -135,6 +168,52 @@ impl Default for Settings {
 impl Settings {
     pub fn keys(&self, action: Action) -> Pair {
         self.keys.get(&action).copied().unwrap_or([None, None])
+    }
+
+    fn chosen(&mut self) -> [&mut usize; 5] {
+        [
+            &mut self.resolution,
+            &mut self.distance,
+            &mut self.smoothing,
+            &mut self.weather,
+            &mut self.falling,
+        ]
+    }
+
+    /// Number in `PRESETS`, if everything is as one of them has it.
+    pub fn preset(&self) -> Option<usize> {
+        let mut own = self.clone();
+        let chosen = own.chosen().map(|number| *number);
+        PRESETS.iter().position(|(_, numbers)| *numbers == chosen)
+    }
+
+    pub fn use_preset(&mut self, preset: usize) {
+        for (number, to) in self.chosen().into_iter().zip(PRESETS[preset].1) {
+            *number = to;
+        }
+    }
+
+    /// Percent.
+    pub fn resolution(&self) -> u32 {
+        RESOLUTIONS[self.resolution]
+    }
+
+    pub fn frame_limit(&self) -> Option<u32> {
+        LIMITS[self.limit]
+    }
+
+    /// The haze hides nothing that would not be missed.
+    pub fn sees_all(&self) -> bool {
+        self.distance == 2
+    }
+
+    /// So many drops or flakes instead of `count`.
+    pub fn weather(&self, count: usize) -> usize {
+        (count * WEATHER[self.weather].1).div_ceil(100)
+    }
+
+    pub fn most_falling(&self) -> usize {
+        RAGDOLLS[self.falling]
     }
 
     pub fn gore(&self) -> Gore {
@@ -276,6 +355,10 @@ impl Settings {
         row("window", format!("{} {}", SIZES[self.size][0], SIZES[self.size][1]));
         row("distance", self.distance.to_string());
         row("smoothing", self.smoothing.to_string());
+        row("resolution", self.resolution.to_string());
+        row("fps_limit", self.limit.to_string());
+        row("weather", self.weather.to_string());
+        row("falling", self.falling.to_string());
         row("gore", self.gore.to_string());
         row("crowd", self.crowd.to_string());
         row("ragdolls", (self.ragdolls as u8).to_string());
@@ -333,6 +416,10 @@ impl Settings {
         for (name, to, count) in [
             ("distance", &mut settings.distance, DISTANCES.len()),
             ("smoothing", &mut settings.smoothing, SMOOTHING.len()),
+            ("resolution", &mut settings.resolution, RESOLUTIONS.len()),
+            ("fps_limit", &mut settings.limit, LIMITS.len()),
+            ("weather", &mut settings.weather, WEATHER.len()),
+            ("falling", &mut settings.falling, RAGDOLLS.len()),
             ("gore", &mut settings.gore, GORE.len()),
             ("crowd", &mut settings.crowd, CROWDS.len()),
             ("wallpaper", &mut settings.wallpaper, crate::phone::WALLPAPERS.len()),
@@ -414,6 +501,17 @@ pub fn present_mode(settings: &Settings) -> PresentMode {
     }
 }
 
+/// Every card draws with one or four samples; some lack two.
+fn smoothing(wanted: Msaa, can: impl Fn(u32) -> bool) -> Msaa {
+    if wanted == Msaa::Off || can(wanted.samples()) { wanted } else { Msaa::Sample4 }
+}
+
+fn can_smooth(adapter: &RenderAdapter, count: u32) -> bool {
+    [TextureFormat::Rgba8UnormSrgb, TextureFormat::Depth32Float]
+        .into_iter()
+        .all(|format| adapter.get_texture_format_features(format).flags.sample_count_supported(count))
+}
+
 /// Makes the choices come true, and writes them down once the mouse lets go.
 #[allow(clippy::type_complexity)]
 pub fn apply_settings(
@@ -422,6 +520,7 @@ pub fn apply_settings(
     audio: Res<GameAudio>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cameras: Query<(&mut DistanceFog, &mut Msaa), With<FollowCamera>>,
+    adapter: Option<Res<RenderAdapter>>,
     mut applied: Local<Option<Settings>>,
     mut written: Local<Option<String>>,
     mut unsaved: Local<bool>,
@@ -457,7 +556,9 @@ pub fn apply_settings(
         if let Ok((mut fog, mut msaa)) = cameras.single_mut() {
             let [start, end] = DISTANCES[settings.distance].1;
             fog.falloff = FogFalloff::Linear { start, end };
-            msaa.set_if_neq(SMOOTHING[settings.smoothing].1);
+            msaa.set_if_neq(smoothing(SMOOTHING[settings.smoothing].1, |count| {
+                adapter.as_ref().is_none_or(|adapter| can_smooth(adapter, count))
+            }));
         }
         *applied = Some(settings.clone());
         *unsaved = true;
@@ -532,6 +633,38 @@ mod tests {
         assert_eq!((settings.crowd(8), settings.crowd(3)), (4, 2));
         settings.crowd = CROWDS.len() - 1;
         assert_eq!(settings.crowd(8), 40);
+    }
+
+    #[test]
+    fn a_card_that_lacks_a_smoothing_gets_the_next_better_one() {
+        for (_, wanted) in SMOOTHING {
+            assert_eq!(smoothing(wanted, |_| true), wanted);
+        }
+        assert_eq!(smoothing(Msaa::Sample2, |count| count != 2), Msaa::Sample4);
+        assert_eq!(smoothing(Msaa::Off, |count| count == 4), Msaa::Off);
+    }
+
+    #[test]
+    fn choices_about_performance_are_kept_and_old_files_mean_the_same() {
+        let old = Settings::read("distance 0\nsmoothing 1\nvsync 0\n");
+        assert_eq!(DISTANCES[old.distance].0, "Low");
+        assert_eq!((old.resolution(), old.frame_limit(), old.vsync), (100, None, false));
+        assert_eq!((old.weather(260), old.most_falling()), (260, 36));
+        for preset in 0..PRESETS.len() {
+            let mut settings = Settings { limit: 2, ..default() };
+            settings.use_preset(preset);
+            let read = Settings::read(&settings.write());
+            assert_eq!((read.preset(), read.frame_limit()), (Some(preset), Some(60)));
+            assert_eq!(read, settings);
+        }
+        let mut few = Settings::default();
+        few.use_preset(0);
+        assert_eq!((few.weather(7), few.most_falling()), (3, 6));
+        // Nonsense is left alone.
+        assert_eq!(Settings::read("resolution 9\nfps_limit -1\n"), Settings::default());
+        let mut order = NEAR_TO_FAR.map(|number| DISTANCES[number].1[1]);
+        order.sort_by(f32::total_cmp);
+        assert_eq!(order, NEAR_TO_FAR.map(|number| DISTANCES[number].1[1]));
     }
 
     #[test]

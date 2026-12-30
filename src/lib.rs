@@ -56,6 +56,7 @@ mod pickups;
 mod player;
 mod progress;
 mod radio;
+mod quality;
 mod ragdoll;
 mod rig;
 mod roads;
@@ -265,6 +266,7 @@ pub fn run() {
         .add_systems(FixedFirst, steps::begin_step)
         .add_systems(Update, (trainer::open_trainer, trainer::use_trainer).chain())
         .add_systems(Update, (brand::set_icon, pad::touch::show_touch))
+        .add_systems(Last, quality::limit_frames)
         .add_systems(Update, scripting::collect_keys)
         // One room step of the original.
         .add_systems(
@@ -356,7 +358,7 @@ pub fn run() {
                     (backup::call_backup, npcs::live).chain(),
                     (
                         (npcs::char_figures, gore::keep_wounds, gore::move_pieces, gore::tidy).chain(),
-                        (ragdoll::go_limp, ragdoll::fall_limp).chain(),
+                        ragdoll::go_limp,
                     )
                         .chain(),
                     actors::run_actors_over,
@@ -391,12 +393,22 @@ pub fn run() {
                     progress::save_game,
                 )
                     .chain(),
+                // Also in quiet rooms, so that nobody hangs in the air there.
+                (
+                    (player::go_limp, companions::go_limp),
+                    ragdoll::let_fall,
+                    ragdoll::fall_limp,
+                    ragdoll::get_up,
+                    (player::follow_body, companions::follow_bodies),
+                )
+                    .chain(),
                 (
                     vehicles::tilt_vehicles,
                     weapons::hold_weapon,
                     player::roll_over,
                     (npcs::swap_bodies, companions::dress_friends, heroes::wag_tail),
                     rig::pose_joints,
+                    ragdoll::hang_limbs,
                 )
                     .chain(),
             )
@@ -408,7 +420,7 @@ pub fn run() {
             Update,
             (
                 (
-                    (settings::apply_settings, torina::open_city).chain(),
+                    (settings::apply_settings, quality::shrink_picture, torina::open_city).chain(),
                     menu::play_theme,
                     (wasted::play, triumph::play).chain(),
                     intro::accompany,
@@ -456,7 +468,7 @@ pub fn run() {
                         chatter::listen,
                     )
                         .chain(),
-                    world::follow_sky_dome,
+                    (world::follow_sky_dome, quality::hide_far_scenery).chain(),
                 )
                     .chain(),
                 (

@@ -17,6 +17,7 @@ use crate::menu::MainMenu;
 use crate::modelfmt::{asset_root, build_mesh, gm_to_bevy, ModelCache};
 use crate::player::{CameraRig, Player, PlayerState};
 use crate::progress::Progress;
+use crate::quality::Scenery;
 use crate::steps::Stepped;
 use crate::street::{self, Lamp};
 use crate::textures::Tiles;
@@ -491,8 +492,10 @@ impl Drawing {
                 uvs.extend(pictures[member]);
             }
             let indices = (0..positions.len() as u32).collect();
+            let mesh = build_mesh(positions, uvs, indices);
             commands.spawn((
-                Mesh3d(library.meshes.add(build_mesh(positions, uvs, indices))),
+                Scenery::of(&mesh, centre),
+                Mesh3d(library.meshes.add(mesh)),
                 MeshMaterial3d(material),
                 Transform::from_translation(centre),
             ));

@@ -30,10 +30,12 @@ use crate::paths::{Around, Waypoint, Ways};
 use crate::physics::{direction_vector, turn_between, vector_direction};
 use crate::player::{blocked_at, solid_at, CameraRig, PlayerState, BODIES};
 use crate::progress::{Began, Progress};
+use crate::ragdoll::{Limp, Throw};
 use crate::rig::{
     figure_at, spawn_figure, BodyPart, Pose, LEAN, LEFT_SHIN, LEFT_THIGH, PLAYER_RUN,
     PLAYER_WALK, RIGHT_SHIN, RIGHT_THIGH,
 };
+use crate::settings::Settings;
 use crate::steps::{Presses, Stepped};
 use crate::tactics::shielded;
 use crate::vehicles::{DrivingState, Vehicle};
@@ -116,6 +118,8 @@ const WARNS_AGAIN: u32 = 1800;
 /// Whoever was sent home is gone after so many steps.
 const LEAVES: u32 = 150;
 const STEPS_PER_SECOND: f32 = 30.0;
+/// Their knees give way for so many steps before they go limp.
+const BUCKLES: u32 = 8;
 /// The tail swings on this joint, in model units.
 const TAIL: Vec3 = Vec3::new(-0.2, 0.0, -0.2);
 
@@ -701,6 +705,12 @@ pub struct Companion {
     lost_gun: bool,
     health: f32,
     state: State,
+    /// `ragdoll.rs` moves the body.
+    limp: bool,
+    /// Where one can stand to help them, while they are limp.
+    beside: Vec2,
+    /// What has just struck them down throws them, in pixels per second.
+    thrown: Option<Vec3>,
     /// Steps since they were hurt.
     unhurt: u32,
     /// Sits in the player's car.
@@ -725,6 +735,34 @@ impl Companion {
         Self::new(Friend::Binnibon, position, 0.0)
     }
 
+    #[cfg(test)]
+    pub fn fell_for_tests(&mut self, thrown: bool) {
+        self.strike(1000.0, Vec3::new(200.0, 0.0, 120.0));
+        if !thrown {
+            (self.thrown, self.state) = (None, State::Down(BUCKLES));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn helped_for_tests(&mut self) {
+        self.help_up();
+    }
+
+    #[cfg(test)]
+    pub fn lies_for_tests(&mut self, beside: Option<Vec2>) {
+        self.limp = beside.is_some();
+        self.beside = beside.unwrap_or(self.position);
+    }
+
+    /// Where they are helped up: a body can lie on a rock.
+    pub fn beside(&self) -> Vec2 {
+        if self.limp { self.beside } else { self.position }
+    }
+
+    pub fn reached_from(&self, here: Vec2) -> bool {
+        self.position.distance(here).min(self.beside().distance(here)) < HELP_REACH
+    }
+
     fn new(friend: Friend, position: Vec2, direction: f32) -> Self {
         Self {
             friend,
@@ -741,6 +779,9 @@ impl Companion {
             lost_gun: false,
             health: HEALTH,
             state: State::Well,
+            limp: false,
+            beside: position,
+            thrown: None,
             unhurt: PEACE,
             rides: false,
             boarding: 0,
@@ -756,7 +797,7 @@ impl Companion {
 
     /// On their feet, where a bullet can reach them.
     pub fn stands(&self) -> bool {
-        !self.rides && !matches!(self.state, State::Down(_))
+        !self.rides && !self.limp && !matches!(self.state, State::Down(_))
     }
 
     /// Somewhere to be seen, for the map in the corner.
@@ -783,6 +824,15 @@ impl Companion {
         }
     }
 
+    /// Hurt by something that throws whoever it strikes down.
+    fn strike(&mut self, damage: f32, way: Vec3) {
+        let stood = self.stands();
+        self.hurt(damage);
+        if stood && !self.stands() {
+            self.thrown = Some(way);
+        }
+    }
+
     /// In one of the rooms, not in town.
     fn indoors(&self) -> bool {
         self.position.x > INDOORS
@@ -795,6 +845,7 @@ impl Companion {
         (self.stuck, self.best, self.detour) = (0, f32::MAX, 0);
         self.waypoint = Waypoint::default();
         self.walks = true;
+        self.limp = false;
     }
 
     fn face(&mut self, direction: f32, most: f32) {
@@ -819,7 +870,7 @@ pub(crate) struct Carried(Entity);
 
 /// Carries head and ears, which sit a little lower on an aiming body.
 #[derive(Component)]
-pub(crate) struct CatHead(Entity);
+pub(crate) struct CatHead(pub Entity);
 
 #[derive(Component)]
 pub(crate) struct Tail(Entity);
@@ -830,6 +881,7 @@ fn spawn(commands: &mut Commands, library: &mut Library, friend: Friend, at: Vec
     let place = figure_at(at, 0.0, direction);
     let root = commands
         .spawn((
+            Limp::default(),
             Companion::new(friend, at, direction),
             Pose { waist_change: 0.5, max_change: 5.0, ..default() },
             Visibility::default(),
@@ -941,7 +993,7 @@ pub fn help_up(
     let here = player.position();
     let near = friends
         .iter_mut()
-        .filter(|(one, _)| matches!(one.state, State::Down(_)) && one.position.distance(here) < HELP_REACH)
+        .filter(|(one, _)| matches!(one.state, State::Down(_)) && one.reached_from(here))
         .min_by(|(one, _), (other, _)| {
             one.position.distance(here).total_cmp(&other.position.distance(here))
         });
@@ -1173,7 +1225,7 @@ fn plan_rescue(friends: &Friends, player: Option<Vec2>, here: Vec2, indoors: boo
     let well = |at: Vec2| {
         friends
             .iter()
-            .filter(|(_, one, ..)| one.state == State::Well && (one.rides || one.indoors() == indoors))
+            .filter(|(_, one, ..)| one.state == State::Well && !one.limp && (one.rides || one.indoors() == indoors))
             .min_by(|a, b| a.1.position.distance(at).total_cmp(&b.1.position.distance(at)))
             .map(|(entity, one, ..)| (entity, one.position))
     };
@@ -1190,8 +1242,9 @@ fn plan_rescue(friends: &Friends, player: Option<Vec2>, here: Vec2, indoors: boo
     });
     fallen
         .filter_map(|(whom, one, ..)| {
-            let (helper, from) = well(one.position)?;
-            Some((from.distance(one.position), Rescue { helper, whom: Some(whom), at: one.position }))
+            let at = one.beside();
+            let (helper, from) = well(at)?;
+            Some((from.distance(at), Rescue { helper, whom: Some(whom), at }))
         })
         .filter(|(far, _)| *far < HELPS_FRIENDS)
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -1328,7 +1381,7 @@ pub fn accompany(
     let next_through = companions.door >= THROUGH_THE_DOOR && (companions.door - THROUGH_THE_DOOR) % NEXT_ONE == 0;
     let mut next_through = next_through && !(indoors && companions.wait_outside);
 
-    let rescue = plan_rescue(&friends, fallen.then_some(here), here, indoors, foes.is_empty() && companions.quiet > 45);
+    let rescue = plan_rescue(&friends, fallen.then(|| player.beside()), here, indoors, foes.is_empty() && companions.quiet > 45);
     let mut helped = None;
     let mut fights = false;
     let mut fell = None;
@@ -1373,7 +1426,8 @@ pub fn accompany(
         for (at, power) in &blasts {
             let distance = at.distance(one.position);
             if distance < 110.0 {
-                one.hurt(90.0 * power * (1.0 - distance / 130.0));
+                let away = (one.position - *at).normalize_or(Vec2::X) * 150.0;
+                one.strike(90.0 * power * (1.0 - distance / 130.0), away.extend(130.0));
             }
         }
         if one.stands() {
@@ -1386,7 +1440,9 @@ pub fn accompany(
                 }
                 // Not the player's, who only wants to park.
                 if !car.driven_by_player() && car.motion.speed() > 4.0 && one.unhurt > 20 {
-                    one.hurt(car.motion.speed() * 3.0);
+                    let way = car.motion.velocity * STEPS_PER_SECOND;
+                    let climb = (car.motion.speed() * 12.0).clamp(75.0, 200.0);
+                    one.strike(car.motion.speed() * 3.0, way.extend(climb));
                     audio.play_at(Sfx::PedestrianRunOver, one.position.distance(here));
                 }
             }
@@ -1414,7 +1470,9 @@ pub fn accompany(
                 } else if steps % 240 == 120 && there {
                     companions.say(friend.cries(hero, true), friend);
                 }
-                fall_dead(&mut pose, steps);
+                if !one.limp {
+                    fall_dead(&mut pose, steps);
+                }
                 if steps > WAITS || distance > LOST {
                     commands.entity(entity).despawn();
                     companions.status[friend as usize] = Status::Rests(RESTS);
@@ -1422,6 +1480,8 @@ pub fn accompany(
                 }
                 continue;
             }
+            // Still getting up.
+            _ if one.limp => continue,
             State::Leaves(steps) => {
                 let behind = one.position + (one.position - here).normalize_or(Vec2::X) * 200.0;
                 let was_riding = std::mem::take(&mut one.rides);
@@ -1451,7 +1511,7 @@ pub fn accompany(
                         one.rides = true;
                         audio.play_at(Sfx::CarDoor, distance.min(200.0));
                     }
-                } else if one.rides && on_foot && !player.down() {
+                } else if one.rides && on_foot && (fallen || !player.down()) {
                     let left = cars
                         .iter()
                         .copied()
@@ -1862,6 +1922,36 @@ pub fn dress_friends(
             let down = matches!(one.state, State::Down(_));
             stepped.set(tail_at(if down { 12.0 } else { swing }, speed * 5.0));
         }
+    }
+}
+
+/// With ragdolls: friends without any health go limp. Runs after `accompany`.
+pub fn go_limp(settings: Res<Settings>, mut friends: Query<(&mut Companion, &mut Limp, &Stepped)>) {
+    for (mut one, mut limp, stepped) in &mut friends {
+        let thrown = one.thrown.take();
+        if !one.limp && !limp.stands() {
+            limp.cancel();
+        }
+        let down = matches!(one.state, State::Down(_));
+        limp.may_rise = !down;
+        let State::Down(steps) = one.state else { continue };
+        if one.limp || !settings.ragdolls || thrown.is_none() && steps < BUCKLES {
+            continue;
+        }
+        one.limp = true;
+        let velocity = thrown.map_or(Vec3::ZERO, |way| gm_to_bevy(way.to_array()));
+        let throw = Throw { velocity, trips: thrown.is_some(), ..default() };
+        limp.fall(throw, stepped.target().translation.xz(), one.direction);
+    }
+}
+
+/// They are where their bodies lie, until they stand again.
+pub fn follow_bodies(mut friends: Query<(&mut Companion, &Limp, &Stepped)>) {
+    for (mut one, limp, stepped) in friends.iter_mut().filter(|(one, ..)| one.limp) {
+        one.position = stepped.target().translation.xz();
+        one.beside = limp.beside;
+        (one.direction, one.course) = (limp.direction, limp.direction);
+        one.limp = !limp.stands();
     }
 }
 

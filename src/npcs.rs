@@ -22,7 +22,7 @@ use crate::paths::{Around, Waypoint, Ways, WIDTH};
 use crate::modelfmt::gm_to_bevy;
 use crate::physics::{direction_vector, turn_between, vector_direction, STEPS_PER_SECOND};
 use crate::player::{blocked_at, CameraRig, PlayerState, BODIES};
-use crate::ragdoll::{Throw, MOST_FALLING};
+use crate::ragdoll::Throw;
 use crate::rig::{
     CROUCH, TUCKED, figure_at, spawn_figure, BodyPart, Outfit, Pose, LEAN, LEFT_SHIN, LEFT_THIGH,
     PED_RUN, PED_WALK, RIGHT_SHIN, RIGHT_THIGH,
@@ -1435,7 +1435,8 @@ pub fn suffer(
     mut peds: Query<&mut Ped>,
     everybody: Query<Entity, With<Ped>>,
 ) {
-    let limp = settings.is_some_and(|settings| settings.ragdolls);
+    let limp = settings.as_ref().is_some_and(|settings| settings.ragdolls);
+    let most_falling = settings.map_or(0, |settings| settings.most_falling());
     let mut falling = peds.iter().filter(|ped| ped.throw.is_some() && ped.state != State::Dead).count();
     let mut attacked = Vec::new();
     let mut run_over = Vec::new();
@@ -1530,7 +1531,7 @@ pub fn suffer(
         }
 
         ped.health = 0.0;
-        let ragdolls = limp && falling < MOST_FALLING;
+        let ragdolls = limp && falling < most_falling;
         slain.write(Slain {
             figure: ped.figure,
             cause: harm.cause,

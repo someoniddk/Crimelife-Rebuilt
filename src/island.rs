@@ -12,6 +12,7 @@ use crate::library::Library;
 use crate::modelfmt::{build_mesh, gm_to_bevy};
 use crate::npcs::NewPed;
 use crate::player::PlayerState;
+use crate::quality::Scenery;
 use crate::textures::Tiles;
 use crate::water::Sea;
 
@@ -469,8 +470,10 @@ pub fn setup_island(mut commands: Commands, mut library: Library, sea: Res<Sea>,
     let place = Transform::from_translation(gm_to_bevy([MIDDLE.x, MIDDLE.y, 0.0]));
     for (picture, (positions, uvs)) in Drawing::whole().0 {
         let order = (0..positions.len() as u32).collect();
+        let mesh = build_mesh(positions, uvs, order);
         commands.spawn((
-            Mesh3d(library.meshes.add(build_mesh(positions, uvs, order))),
+            Scenery::of(&mesh, place.translation),
+            Mesh3d(library.meshes.add(mesh)),
             MeshMaterial3d(library.solid(picture)),
             place,
         ));

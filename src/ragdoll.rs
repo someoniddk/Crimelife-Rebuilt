@@ -7,6 +7,10 @@
 //! solid is put in there around those who fall: walls out of `CollisionWorld`,
 //! lamp posts, vehicles, people, and those who lie there already.
 
+mod living;
+
+pub use living::*;
+
 use avian3d::dynamics::solver::SolverConfig;
 use avian3d::prelude::*;
 use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
@@ -35,17 +39,20 @@ pub const PARTS: usize = 9;
 
 /// Pixels per second, twice. Somebody is about 33 high, so this is a little
 /// more than on earth, and less than the original's 450.
-const GRAVITY: f32 = 340.0;
+pub const GRAVITY: f32 = 340.0;
 /// A metre, for Avian's tolerances.
 const METRE: f32 = 18.0;
 /// How often the physics runs in one step of the town, and its substeps.
 const RUNS: u32 = 3;
 const SUBSTEPS: u32 = 6;
 const FASTEST: f32 = 700.0;
+/// Out of the sky, until near the ground.
+const FALLS_FASTEST: f32 = 3000.0;
+const LANDS_FASTEST: f32 = 330.0;
+/// The living are seen this deep in the ground at most.
+const PRESSED: f32 = 0.5;
 /// Of more than so many, those who are down already stop early.
 const MOST_AWAKE: usize = 12;
-/// Whoever dies while so many are falling does it as in the original.
-pub const MOST_FALLING: usize = 36;
 /// They stay as they are after so many steps slower than this.
 const STILL_STEPS: u32 = 10;
 const STILL_SPEED: f32 = 9.0;
@@ -78,6 +85,8 @@ pub struct Throw {
     pub velocity: Vec3,
     /// What a bullet or a fist adds where it hits.
     pub hit: Option<(Vec3, Vec3)>,
+    /// Turns head over heels, in radians per second.
+    pub spin: Vec3,
     /// Hit low, by a bumper: the legs go first.
     pub trips: bool,
     /// Steps on failing knees before they go limp.
@@ -86,7 +95,7 @@ pub struct Throw {
     pub burnt: bool,
 }
 
-/// On a `Ped` who has gone limp.
+/// On whoever has gone limp: a `Ped`, or somebody with `Limp`.
 #[derive(Component)]
 pub struct Ragdoll {
     /// What is left of them: a holder below the figure, with the meshes on it.
@@ -104,6 +113,10 @@ pub struct Ragdoll {
     sinking: bool,
     /// The vehicle they lie on, and where it was.
     on: Option<(Entity, Vec2)>,
+    /// They may get up again: nothing is taken off their joints.
+    living: bool,
+    /// On the way out of the sky, where their middle has to be next.
+    guide: Option<Vec3>,
 }
 
 impl Ragdoll {
@@ -154,6 +167,46 @@ impl Ragdoll {
         let turn = rand::thread_rng().gen_range(0.0..std::f32::consts::TAU);
         let ways = (0..8).map(|number| Vec2::from_angle(turn + number as f32 * std::f32::consts::FRAC_PI_4));
         ways.max_by_key(|way| room(*way)).unwrap_or(Vec2::X)
+    }
+
+    fn new(places: [Transform; PARTS], holders: [Option<Entity>; PARTS]) -> Self {
+        Self {
+            holders,
+            places,
+            speeds: [(Vec3::ZERO, Vec3::ZERO); PARTS],
+            awake: true,
+            age: 0,
+            still: 0,
+            pushed: 0,
+            rested: false,
+            clear: false,
+            sinking: false,
+            on: None,
+            living: false,
+            guide: None,
+        }
+    }
+
+    fn send(&mut self, throw: &Throw, rng: &mut impl Rng) {
+        let spots: Vec<(usize, Vec3)> = (0..PARTS)
+            .filter(|part| self.holders[*part].is_some())
+            .map(|part| (part, self.places[part].transform_point(middle_of(part))))
+            .collect();
+        let far = |spot: Vec3| throw.hit.map_or(0.0, |(at, _)| at.distance_squared(spot));
+        let struck = spots.iter().min_by(|one, other| far(one.1).total_cmp(&far(other.1))).map(|one| one.0);
+        for (part, spot) in spots {
+            let mut velocity = throw.velocity + ragged(rng, 6.0);
+            if throw.trips {
+                let share = 1.25 - 0.5 * (spot.y / 32.0).clamp(0.0, 1.0);
+                velocity *= Vec3::new(share, 1.0, share);
+            }
+            if let Some((_, push)) = throw.hit {
+                velocity += push * if struck == Some(part) { 1.0 } else { 0.2 };
+            }
+            velocity += throw.spin.cross(spot - self.middle());
+            let own = if throw.spin == Vec3::ZERO { 0.8 } else { 4.0 };
+            self.speeds[part] = (velocity, throw.spin + ragged(rng, own));
+        }
     }
 
     fn wake(&mut self) {
@@ -428,6 +481,9 @@ fn layers(own: u32, others: u32) -> CollisionLayers {
 }
 
 fn limb_layers(doll: &Ragdoll) -> CollisionLayers {
+    if doll.guide.is_some() {
+        return layers(LIMB, LIMB);
+    }
     let ground = if doll.sinking { 0 } else { GROUND };
     let cars = if doll.clear { CAR } else { 0 };
     layers(LIMB, LIMB | WALL | PERSON | ground | cars)
@@ -507,8 +563,8 @@ impl Arena {
                     LinearVelocity(velocity),
                     AngularVelocity(spin),
                     LinearDamping(0.1),
-                    AngularDamping(1.5),
-                    MaxLinearSpeed(FASTEST),
+                    AngularDamping(if doll.guide.is_some() { 0.2 } else { 1.5 }),
+                    MaxLinearSpeed(if doll.living { FALLS_FASTEST } else { FASTEST }),
                     MaxAngularSpeed(20.0),
                     SleepingDisabled,
                 ));
@@ -525,6 +581,9 @@ impl Arena {
                     let out = if part < ARMS { 0.0 } else { -out * side(part) };
                     let lean = Quat::from_rotation_x(out.to_radians())
                         * Quat::from_rotation_z(forwards.to_radians());
+                    // The living have heads that are one with the torso.
+                    let stiff = doll.living && part == HEAD;
+                    let (cone, twist) = if stiff { (2.0, 2.0) } else { (cone, twist) };
                     let (cone, twist) = (cone.to_radians(), twist.to_radians());
                     self.world.spawn((
                         SphericalJoint::new(on, body)
@@ -663,6 +722,14 @@ impl Arena {
         }
         (doll.places, doll.speeds) = (places, speeds);
         doll.join();
+        if doll.living && doll.guide.is_none() {
+            // Whoever hits the ground hard is pressed into it for a moment,
+            // which nobody shall see.
+            let deep = -living::lowest(&doll.places) - PRESSED;
+            if deep > 0.0 {
+                doll.places.iter_mut().for_each(|place| place.translation.y += deep);
+            }
+        }
         true
     }
 
@@ -790,19 +857,7 @@ pub fn go_limp(
             place
         };
         let stands = *root.target();
-        let mut doll = Ragdoll {
-            holders: [None; PARTS],
-            places: [stands; PARTS],
-            speeds: [(Vec3::ZERO, Vec3::ZERO); PARTS],
-            awake: true,
-            age: 0,
-            still: 0,
-            pushed: 0,
-            rested: false,
-            clear: false,
-            sinking: false,
-            on: None,
-        };
+        let mut doll = Ragdoll::new([stands; PARTS], [None; PARTS]);
         // From now on the root only says where they are.
         let ground = Transform { translation: stands.translation * Vec3::new(1.0, 0.0, 1.0), ..stands };
         root.jump(ground);
@@ -854,24 +909,7 @@ pub fn go_limp(
             let local = Transform::from_matrix((back * doll.places[part].compute_affine()).into());
             commands.entity(holder).insert((Stepped::new(local), local, ChildOf(figure)));
         }
-
-        let spots: Vec<(usize, Vec3)> = (0..PARTS)
-            .filter(|part| doll.holders[*part].is_some())
-            .map(|part| (part, doll.places[part].transform_point(middle_of(part))))
-            .collect();
-        let far = |spot: Vec3| throw.hit.map_or(0.0, |(at, _)| at.distance_squared(spot));
-        let struck = spots.iter().min_by(|one, other| far(one.1).total_cmp(&far(other.1))).map(|one| one.0);
-        for (part, spot) in spots {
-            let mut velocity = throw.velocity + ragged(&mut rng, 6.0);
-            if throw.trips {
-                let share = 1.25 - 0.5 * (spot.y / 32.0).clamp(0.0, 1.0);
-                velocity *= Vec3::new(share, 1.0, share);
-            }
-            if let Some((_, push)) = throw.hit {
-                velocity += push * if struck == Some(part) { 1.0 } else { 0.2 };
-            }
-            doll.speeds[part] = (velocity, ragged(&mut rng, 0.8));
-        }
+        doll.send(&throw, &mut rng);
         commands.entity(who).insert(doll);
     }
 }
@@ -887,8 +925,8 @@ pub fn fall_limp(
     mut effects: MessageWriter<Effect>,
     vehicles: Query<(Entity, &Vehicle)>,
     people: Query<(Entity, &Ped), Without<Ragdoll>>,
-    mut dolls: Query<(Entity, &mut Ped, &mut Stepped, &mut Ragdoll)>,
-    mut holders: Query<&mut Stepped, Without<Ped>>,
+    mut dolls: Query<(Entity, Option<&mut Ped>, &mut Stepped, &mut Ragdoll)>,
+    mut holders: Query<&mut Stepped, Without<Ragdoll>>,
 ) {
     let arena = &mut *arena;
     if arena.is_empty() && dolls.is_empty() {
@@ -942,13 +980,13 @@ pub fn fall_limp(
     awake.sort_by_key(|(_, age, _)| std::cmp::Reverse(*age));
     let mut too_many = awake.len().saturating_sub(MOST_AWAKE);
     awake.retain(|(who, ..)| {
-        let Some((_, mut ped, _, mut doll)) = dolls.get_mut(*who).ok().filter(|_| too_many > 0) else { return true };
+        let Some((_, ped, _, mut doll)) = dolls.get_mut(*who).ok().filter(|_| too_many > 0) else { return true };
         if !doll.is_down() {
             return true;
         }
         too_many -= 1;
         doll.awake = false;
-        if !std::mem::replace(&mut doll.rested, true) {
+        if let (false, Some(mut ped)) = (std::mem::replace(&mut doll.rested, true), ped) {
             ped.lies_dead(&mut effects);
         }
         false
@@ -975,10 +1013,12 @@ pub fn fall_limp(
         present.insert(who);
         if doll.awake {
             arena.wall_up(&world, doll.ground(), &mut tiles);
-            let sinking = world.in_sea(doll.ground()) && doll.middle().y < 12.0;
+            // The living swim, or drift on the water.
+            let sinking = !doll.living && world.in_sea(doll.ground()) && doll.middle().y < 12.0;
             // Whoever is hit begins in the middle of the car.
-            let inside = !doll.clear
-                && doll.spots().any(|spot| vehicle_at(&cars, spot, -1.0, -1.0).is_some());
+            // And whoever a car drives right over is pressed into it.
+            let within = |margin: f32| doll.spots().filter(|spot| vehicle_at(&cars, *spot, margin, margin).is_some()).count();
+            let inside = if doll.clear { within(-2.0) >= PARTS / 2 + 1 } else { within(-1.0) > 0 };
             if (sinking, !inside) != (doll.sinking, doll.clear) {
                 (doll.sinking, doll.clear) = (sinking, !inside);
                 let layers = limb_layers(&doll);
@@ -991,6 +1031,14 @@ pub fn fall_limp(
             }
         }
         arena.put_in(who, &doll);
+        if let Some(goal) = doll.guide.filter(|_| doll.awake) {
+            let push = (goal - doll.middle()) * STEPS_PER_SECOND - doll.speeds[TRUNK].0;
+            arena.each_body(who, |body| {
+                if let Some(mut velocity) = body.get_mut::<LinearVelocity>() {
+                    velocity.0 += push;
+                }
+            });
+        }
         if doll.awake && !doll.clear {
             // Out of it on the nearest side, and up.
             let way = vehicle_at(&cars, doll.middle(), 6.0, 2.0).map(|(_, car)| {
@@ -1070,7 +1118,7 @@ pub fn fall_limp(
             continue;
         }
         let known = arena.read(who, &mut doll);
-        doll.age += 1;
+        doll.age = if doll.guide.is_some() { 0 } else { doll.age + 1 };
         let middle = doll.middle();
         if doll.sinking && middle.y < DROWNED {
             arena.take_out(who);
@@ -1115,12 +1163,15 @@ pub fn fall_limp(
         }
 
         let hips = doll.places[HIPS].transform_point(middle_of(HIPS));
-        ped.limp_at(hips.xz(), (hips.y - 4.0).max(0.0), fastest > 60.0 && hips.y > 9.0);
-        if !doll.awake && !std::mem::replace(&mut doll.rested, true) {
-            ped.lies_dead(&mut effects);
+        let height = (hips.y - 4.0).max(0.0);
+        if let Some(ped) = &mut ped {
+            ped.limp_at(hips.xz(), height, fastest > 60.0 && hips.y > 9.0);
+            if !doll.awake && !std::mem::replace(&mut doll.rested, true) {
+                ped.lies_dead(&mut effects);
+            }
         }
         let mut ground = *root.target();
-        ground.translation = flat(hips.xz(), 0.0);
+        ground.translation = flat(hips.xz(), if doll.living { height } else { 0.0 });
         root.set(ground);
         let back = ground.compute_affine().inverse();
         for part in 0..PARTS {

@@ -12,6 +12,7 @@ use crate::modelfmt::{
     asset_root, build_mesh, cutout_material, gm_to_bevy, wall_mesh, ModelCache,
 };
 use crate::player::{FollowCamera, PlayerState};
+use crate::quality::Scenery;
 use crate::street::{posts, stands_alone, Post};
 use crate::textures::Tiles;
 use crate::water::{Sea, SEA_FRAMES, SURF_FRAMES};
@@ -680,8 +681,10 @@ pub fn setup_world(
             &mut image_cache,
             &mut material_cache,
         );
+        let mesh = build_mesh(positions, uvs, indices);
         commands.spawn((
-            Mesh3d(meshes.add(build_mesh(positions, uvs, indices))),
+            Scenery::of(&mesh, centre),
+            Mesh3d(meshes.add(mesh)),
             MeshMaterial3d(material),
             Transform::from_translation(centre),
         ));

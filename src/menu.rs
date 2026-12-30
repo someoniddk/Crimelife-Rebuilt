@@ -22,7 +22,7 @@ use crate::modelfmt::asset;
 use crate::pad::{layout, Pad};
 use crate::progress::{bare_run, Begin, Beginning, Found, Place, Shelf, SLOTS};
 use crate::radio::{folder_name, Radio, Shelf as Music, Source};
-use crate::settings::{Settings, CROWDS, DISTANCES, GORE, MOUSE_RANGE, SIZES, SMOOTHING, STEP};
+use crate::settings::{Settings, CROWDS, DISTANCES, GORE, LIMITS, MOUSE_RANGE, NEAR_TO_FAR, PRESETS, RAGDOLLS, RESOLUTIONS, SIZES, SMOOTHING, STEP, WEATHER};
 
 /// "Livin' the Crime Life"
 pub const THEME: &str = "audio/theme.ogg";
@@ -69,16 +69,24 @@ const SKYLINE: Vec2 = Vec2::new(333.0, 100.0);
 const SKYLINE_SPEED: f32 = 0.4 * 60.0;
 
 /// The pages of the settings.
-const TABS: [(&str, Page); 5] = [
+const TABS: [(&str, Page); 6] = [
     ("CONTROLS", Page::Controls),
     ("CONTROLLER", Page::Controller),
     ("GRAPHICS", Page::Graphics),
+    ("PERFORMANCE", Page::Performance),
     ("AUDIO", Page::Audio),
     ("MODS", Page::Mods),
 ];
-/// The tabs share this much of the width of the page, with a gap between.
-const TAB_WIDTH: f32 = 104.0;
-const TAB_GAP: f32 = 6.0;
+const TAB_GAP: f32 = 4.0;
+
+/// Where a tab begins and how wide it is. Long words get more of the 520 there
+/// are.
+fn tab(number: usize) -> (f32, f32) {
+    let letters = |tabs: &[(&str, Page)]| tabs.iter().map(|(label, _)| label.len() + 4).sum::<usize>() as f32;
+    let share = (520.0 + TAB_GAP) / letters(&TABS);
+    let (before, own) = (letters(&TABS[..number]) * share, letters(&TABS[number..=number]) * share);
+    (60.0 + before, own - TAB_GAP)
+}
 /// The page of mods shows this many at once.
 const MOD_ROWS: usize = 5;
 const MOD_TOP: f32 = 148.0;
@@ -112,6 +120,7 @@ enum Page {
     Controls,
     Controller,
     Graphics,
+    Performance,
     Audio,
     Mods,
     Credits,
@@ -119,7 +128,7 @@ enum Page {
 
 impl Page {
     fn settings(self) -> bool {
-        matches!(self, Self::Controls | Self::Controller | Self::Graphics | Self::Audio | Self::Mods)
+        TABS.iter().any(|(_, page)| *page == self)
     }
 }
 
@@ -200,8 +209,13 @@ enum Deed {
 enum Choice {
     Fullscreen,
     Size,
+    Preset,
+    Resolution,
     Distance,
     Smoothing,
+    Weather,
+    Falling,
+    Limit,
     Gore,
     Crowd,
     Ragdolls,
@@ -496,7 +510,8 @@ impl MainMenu {
         let mut items = Vec::new();
         if page.settings() {
             for (number, (label, page)) in TABS.into_iter().enumerate() {
-                let area = [60.0 + number as f32 * TAB_WIDTH, 98.0, TAB_WIDTH - TAB_GAP, 24.0];
+                let (left, width) = tab(number);
+                let area = [left, 98.0, width, 24.0];
                 items.push(item(area, What::Tab(label, page)));
             }
         }
@@ -579,20 +594,31 @@ impl MainMenu {
                 let choices = [
                     Choice::Fullscreen,
                     Choice::Size,
-                    Choice::Distance,
-                    Choice::Smoothing,
                     Choice::Gore,
                     Choice::Crowd,
                     Choice::Ragdolls,
-                    Choice::Vsync,
                     Choice::Fps,
                 ];
                 // A phone has no window, only its whole screen.
                 let first = if cfg!(target_os = "android") { 2 } else { 0 };
                 for (number, choice) in choices.into_iter().skip(first).enumerate() {
-                    // One more than the other pages have room for.
-                    let area = [60.0, 142.0 + number as f32 * 34.0, 520.0, 28.0];
-                    items.push(item(area, What::Choice(choice)));
+                    items.push(item(row(number), What::Choice(choice)));
+                }
+                items.push(leave("RETURN"));
+            }
+            Page::Performance => {
+                let choices = [
+                    Choice::Preset,
+                    Choice::Resolution,
+                    Choice::Distance,
+                    Choice::Smoothing,
+                    Choice::Weather,
+                    Choice::Falling,
+                    Choice::Limit,
+                    Choice::Vsync,
+                ];
+                for (number, choice) in choices.into_iter().enumerate() {
+                    items.push(item(row(number), What::Choice(choice)));
                 }
                 items.push(leave("RETURN"));
             }
@@ -705,7 +731,20 @@ fn turn(choice: Choice, way: i32, settings: &mut Settings) {
     match choice {
         Choice::Fullscreen => settings.fullscreen ^= true,
         Choice::Size => settings.size = round(settings.size, SIZES.len()),
-        Choice::Distance => settings.distance = round(settings.distance, DISTANCES.len()),
+        Choice::Distance => {
+            let place = NEAR_TO_FAR.iter().position(|number| *number == settings.distance).unwrap_or(0);
+            settings.distance = NEAR_TO_FAR[round(place, NEAR_TO_FAR.len())];
+        }
+        Choice::Preset => {
+            // From a mixture of one's own to the lowest or the highest.
+            let last = PRESETS.len() - 1;
+            let from = settings.preset().unwrap_or(if way > 0 { last } else { 0 });
+            settings.use_preset(round(from, PRESETS.len()));
+        }
+        Choice::Resolution => settings.resolution = round(settings.resolution, RESOLUTIONS.len()),
+        Choice::Limit => settings.limit = round(settings.limit, LIMITS.len()),
+        Choice::Weather => settings.weather = round(settings.weather, WEATHER.len()),
+        Choice::Falling => settings.falling = round(settings.falling, RAGDOLLS.len()),
         Choice::Smoothing => settings.smoothing = round(settings.smoothing, SMOOTHING.len()),
         Choice::Gore => settings.gore = round(settings.gore, GORE.len()),
         Choice::Crowd => settings.crowd = round(settings.crowd, CROWDS.len()),
@@ -734,6 +773,15 @@ impl Choice {
             }
             Self::Distance => ("View distance", DISTANCES[settings.distance].0.into()),
             Self::Smoothing => ("Smooth edges", SMOOTHING[settings.smoothing].0.into()),
+            Self::Preset => {
+                ("Preset", settings.preset().map_or("Custom", |preset| PRESETS[preset].0).into())
+            }
+            Self::Resolution => ("3D resolution", format!("{}%", settings.resolution())),
+            Self::Limit => {
+                ("FPS limit", settings.frame_limit().map_or("Off".into(), |frames| frames.to_string()))
+            }
+            Self::Weather => ("Rain and snow", WEATHER[settings.weather].0.into()),
+            Self::Falling => ("Moving ragdolls at once", settings.most_falling().to_string()),
             Self::Gore => ("Gore and blood", GORE[settings.gore].0.into()),
             Self::Crowd => ("People and cops on foot", CROWDS[settings.crowd].0.into()),
             Self::Ragdolls => ("Ragdolls", on(settings.ragdolls)),
@@ -2051,11 +2099,11 @@ mod tests {
         assert!(rows(&menu).is_empty() && !draw(&menu, &Settings::default(), &Pad::default(), &Radio::default()).is_empty());
         // The mods page is one of the tabs.
         assert!(TABS.iter().any(|tab| tab.1 == Page::Mods) && Page::Mods.settings());
-        let last = [60.0 + (TABS.len() - 1) as f32 * TAB_WIDTH, TAB_WIDTH - TAB_GAP];
-        assert!(last[0] + last[1] <= 580.0);
+        let last = tab(TABS.len() - 1);
+        assert!(last.0 + last.1 <= 580.01);
     }
 
-    const PAGES: [Page; 12] = [
+    const PAGES: [Page; 13] = [
         Page::Main,
         Page::Hero,
         Page::City,
@@ -2065,10 +2113,35 @@ mod tests {
         Page::Controls,
         Page::Controller,
         Page::Graphics,
+        Page::Performance,
         Page::Audio,
         Page::Mods,
         Page::Credits,
     ];
+
+    #[test]
+    fn a_preset_changes_all_and_a_change_makes_it_custom() {
+        let mut settings = Settings::default();
+        let words = |settings: &Settings| Choice::Preset.words(settings).1;
+        settings.use_preset(2);
+        assert_eq!(words(&settings), "High");
+        turn(Choice::Preset, 1, &mut settings);
+        assert_eq!((words(&settings).as_str(), settings.resolution()), ("Low", 67));
+        turn(Choice::Weather, 1, &mut settings);
+        assert_eq!(words(&settings), "Custom");
+        turn(Choice::Preset, 1, &mut settings);
+        assert_eq!(words(&settings), "Low");
+        turn(Choice::Preset, -1, &mut settings);
+        assert_eq!(words(&settings), "High");
+        // From near to far, whatever their numbers.
+        settings.distance = 3;
+        let seen = [(); 4].map(|_| {
+            let name = DISTANCES[settings.distance].0;
+            turn(Choice::Distance, 1, &mut settings);
+            name
+        });
+        assert_eq!(seen, ["Very low", "Low", "Normal", "High"]);
+    }
 
     #[test]
     fn nothing_overlaps_and_everything_is_on_the_screen() {

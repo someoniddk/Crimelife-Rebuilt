@@ -143,6 +143,26 @@ impl Pose {
         [(up(0.5, 14.5), 3.5), (up(-0.5, 8.0), 3.0), (up(-0.5, 0.0), 3.0), a, b, c, d, e, f]
     }
 
+    /// Where torso, head, hips, arms, thighs and shins are, right ones first:
+    /// the parts of `ragdoll.rs`, below the figure's root.
+    pub fn parts(&self) -> [Transform; 9] {
+        let body = JointKind::Body.place(self);
+        let arm = |joint| JointKind::ArmBase.place(self) * JointKind::Shoulder(joint).place(self);
+        let thigh = |joint, side| JointKind::Hip(side).place(self) * JointKind::Thigh(joint).place(self);
+        let shin = |joint| thigh(joint, 0) * JointKind::Knee(joint + 1).place(self);
+        [
+            body,
+            body,
+            body,
+            arm(RIGHT_ARM),
+            arm(LEFT_ARM),
+            thigh(RIGHT_THIGH, 1),
+            thigh(LEFT_THIGH, -1),
+            shin(RIGHT_THIGH),
+            shin(LEFT_THIGH),
+        ]
+    }
+
     /// How high above the ground the figure is once it has been moved so.
     pub fn lowest(&self, moved: Transform) -> f32 {
         self.outline()
@@ -231,6 +251,36 @@ impl Joint {
     /// Moves a shin and nothing else.
     pub fn is_shin(&self) -> bool {
         matches!(self.kind, JointKind::Knee(_))
+    }
+
+    pub fn owner(&self) -> Entity {
+        self.owner
+    }
+
+    /// Where the joint has to be for the limbs to be at these `Pose::parts`,
+    /// with the elbows (right, left) bent so far.
+    pub fn hang(&self, parts: &[Transform; 9], elbows: [f32; 2]) -> Transform {
+        let side = |joint: usize, first: usize| usize::from(joint >= first + 2);
+        let within = |outer: Transform, inner: Transform| {
+            Transform::from_matrix((outer.compute_affine().inverse() * inner.compute_affine()).into())
+        };
+        match self.kind {
+            JointKind::Body => parts[0],
+            JointKind::ArmBase | JointKind::ForearmBase | JointKind::Hip(_) => Transform::IDENTITY,
+            JointKind::Shoulder(joint) => parts[3 + side(joint, RIGHT_ARM)],
+            JointKind::Elbow(joint, _) => {
+                let mut pose = Pose::default();
+                pose.rot[joint] = elbows[side(joint, RIGHT_FOREARM)];
+                let shoulder = JointKind::Shoulder(joint - 1).place(&pose);
+                let upper = JointKind::ArmBase.place(&pose) * shoulder;
+                within(upper, JointKind::ForearmBase.place(&pose) * shoulder * self.kind.place(&pose))
+            }
+            JointKind::Thigh(joint) => parts[5 + side(joint, RIGHT_THIGH)],
+            JointKind::Knee(joint) => {
+                let side = side(joint, RIGHT_SHIN);
+                within(parts[5 + side], parts[7 + side])
+            }
+        }
     }
 
     pub fn belongs_to(&self, owner: Entity) -> bool {
@@ -510,6 +560,41 @@ mod tests {
         assert_eq!(JointKind::Hip(0).place(&pose).translation.x, 0.0);
         let arms = JointKind::ArmBase.place(&pose).translation;
         assert!(arms.distance(Vec3::Y * (ARM_HEIGHT + STANDING_WAIST)) < 0.001);
+    }
+
+    #[test]
+    fn limbs_hung_where_they_are_stay_there() {
+        let chain = |pose: &Pose, kinds: &[JointKind], hang: bool| {
+            let bends = [pose.rot[RIGHT_FOREARM], pose.rot[LEFT_FOREARM]];
+            kinds.iter().fold(Transform::IDENTITY, |at, kind| {
+                let joint = Joint { owner: Entity::PLACEHOLDER, kind: *kind };
+                at * if hang { joint.hang(&pose.parts(), bends) } else { joint.place(pose) }
+            })
+        };
+        let elbow = Some(Vec2::new(0.3, 0.8));
+        let mut bent = Pose { rot: CROUCH, waist: 9.0, ..default() };
+        bent.rot[LEAN] = 0.0;
+        for pose in [Pose::default(), bent, Pose { rot: [30.0, -40.0, -20.0, -10.0, 25.0, 20.0, -25.0, 35.0, -60.0], ..default() }] {
+            for kinds in [
+                vec![JointKind::Body],
+                vec![JointKind::ArmBase, JointKind::Shoulder(RIGHT_ARM)],
+                vec![JointKind::ArmBase, JointKind::Shoulder(LEFT_ARM)],
+                vec![JointKind::ForearmBase, JointKind::Shoulder(RIGHT_ARM), JointKind::Elbow(RIGHT_FOREARM, elbow)],
+                vec![JointKind::ForearmBase, JointKind::Shoulder(LEFT_ARM), JointKind::Elbow(LEFT_FOREARM, None)],
+                vec![JointKind::Hip(1), JointKind::Thigh(RIGHT_THIGH)],
+                vec![JointKind::Hip(-1), JointKind::Thigh(LEFT_THIGH)],
+                vec![JointKind::Hip(0), JointKind::Thigh(RIGHT_THIGH), JointKind::Knee(RIGHT_SHIN)],
+                vec![JointKind::Hip(0), JointKind::Thigh(LEFT_THIGH), JointKind::Knee(LEFT_SHIN)],
+            ] {
+                let (stands, hangs) = (chain(&pose, &kinds, false), chain(&pose, &kinds, true));
+                for point in [Vec3::ZERO, Vec3::NEG_Y * 7.0, Vec3::X * 4.0] {
+                    let off = stands.transform_point(point).distance(hangs.transform_point(point));
+                    // Without an elbow of its own a forearm swings a little apart.
+                    let most = if matches!(kinds.last(), Some(JointKind::Elbow(..))) { 0.9 } else { 0.01 };
+                    assert!(off < most, "{kinds:?}: {off}");
+                }
+            }
+        }
     }
 
     #[test]

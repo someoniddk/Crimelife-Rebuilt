@@ -24,8 +24,9 @@ use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{fall_dead, Ped};
 use crate::pad::touch::Touch;
 use crate::pad::Pad;
-use crate::physics::{direction_vector, turn_between, vector_direction};
+use crate::physics::{direction_vector, turn_between, vector_direction, STEPS_PER_SECOND};
 use crate::progress::Progress;
+use crate::ragdoll::{Limp, Throw, GRAVITY as GRAVITY_LIMP};
 use crate::rig::{
     approach, figure_at, spawn_look, Pose, Sockets, CROUCH, CROUCH_WALK, LEAN, LEFT_ARM, LEFT_FOREARM, LEFT_SHIN,
     LEFT_THIGH, PLAYER_RUN, PLAYER_WALK, RIGHT_ARM, RIGHT_FOREARM, RIGHT_SHIN, RIGHT_THIGH,
@@ -190,6 +191,10 @@ pub struct PlayerState {
     lowered: f32,
     /// The car the player stands on.
     deck: Option<Deck>,
+    /// `ragdoll.rs` moves the body.
+    limp: bool,
+    /// Where one can stand to help, while limp.
+    beside: Vec2,
 }
 
 /// Where on a car somebody stands, however it moves.
@@ -337,6 +342,8 @@ struct Tumble {
     air: u32,
     /// Ends in the water.
     sea: bool,
+    /// Which way they faced before.
+    faced: f32,
     /// For how many steps now.
     steps: u32,
 }
@@ -378,7 +385,7 @@ impl Tumble {
             })
             .filter(|spot| !solid_at(world, spot.x, spot.y, 7.0) && !taken(*spot))
             .collect();
-        let fall = |to: Vec2, arc: f32| Self { from, to, height, arc, air, sea: world.in_sea(to), steps: 0 };
+        let fall = |to: Vec2, arc: f32| Self { from, to, height, arc, air, sea: world.in_sea(to), faced: back - 180.0, steps: 0 };
         [0.0, 40.0, 120.0]
             .into_iter()
             .flat_map(|arc| spots.iter().map(move |to| (*to, arc)))
@@ -440,6 +447,8 @@ impl Default for PlayerState {
             shifting: 0,
             lowered: 0.0,
             deck: None,
+            limp: false,
+            beside: Vec2::ZERO,
         }
     }
 }
@@ -516,6 +525,7 @@ impl PlayerState {
 
     /// Fly off a bike from `from` and come down at `to`.
     pub fn throw(&mut self, from: Vec2, to: Vec2, direction: f32) {
+        let faced = self.dir;
         self.place(from, direction);
         self.tumble = Some(Tumble {
             from,
@@ -524,6 +534,7 @@ impl PlayerState {
             arc: FLIGHT_HEIGHT,
             air: FLIGHT_STEPS,
             sea: false,
+            faced,
             steps: 0,
         });
     }
@@ -539,6 +550,13 @@ impl PlayerState {
             fall.air = ((speed * KNOCK_AIR) as u32 + 6).clamp(FLIGHT_STEPS, 24);
             fall.sea = sea;
         }
+    }
+
+    #[cfg(test)]
+    pub fn knocked_for_tests(&mut self, world: &CollisionWorld, from: Vec2, way: Vec2, speed: f32) -> Vec2 {
+        let to = thrown_to(world, from, way, speed * KNOCK_FAR, |_| false).unwrap_or(from);
+        self.knock_down(to, speed, false);
+        to - from
     }
 
     /// On their feet, and not run down just now.
@@ -582,9 +600,21 @@ impl PlayerState {
         self.swim.is_some()
     }
 
+    /// Where the feet of a limp body have to be, on the way out of the sky.
+    fn guide(&self) -> Option<Vec3> {
+        let fall = self.tumble.filter(|fall| self.limp && fall.height > 0.0)?;
+        let (at, z) = fall.at(fall.steps + 1);
+        (fall.sea || z > HANGS_ABOVE).then(|| gm_to_bevy([at.x, at.y, z]))
+    }
+
+    /// Where friends come to help: a body can lie on a rock.
+    pub fn beside(&self) -> Vec2 {
+        if self.limp { self.beside } else { self.position() }
+    }
+
     /// On the way down or lying after a fall; nothing can be done meanwhile.
     pub fn down(&self) -> bool {
-        self.tumble.is_some()
+        self.tumble.is_some() || self.limp
     }
 
     /// Sit in a moving vehicle.
@@ -692,6 +722,7 @@ pub fn setup_player(mut commands: Commands, mut library: Library) {
     let root = commands
         .spawn((
             Player,
+            Limp::default(),
             Pose {
                 waist_change: 0.5,
                 ..default()
@@ -914,6 +945,7 @@ pub fn walk(
     collision: Res<CollisionWorld>,
     vehicles: Query<(Entity, &Vehicle)>,
     (peds, actors): (Query<&Ped>, Query<&Actor>),
+    settings: Option<Res<Settings>>,
     mut state: ResMut<PlayerState>,
     mut body: Query<(&mut Stepped, &mut Pose), With<Player>>,
 ) {
@@ -930,6 +962,27 @@ pub fn walk(
     let Ok((mut stepped, mut pose)) = body.single_mut() else {
         return;
     };
+    if state.limp {
+        state.vel = Vec2::ZERO;
+        if let Some(fall) = state.tumble {
+            // Out of the sky; the body hangs on this way until near the ground.
+            let fall = Tumble { steps: fall.steps + 1, ..fall };
+            let (at, z) = fall.at(fall.steps);
+            (state.x, state.y, state.z, state.tumble) = (at.x, at.y, z, Some(fall));
+            if fall.steps >= fall.air {
+                state.landed = Some((fall.height, fall.sea));
+                state.tumble = None;
+                if fall.sea {
+                    let landed = state.landed;
+                    let direction = state.dir;
+                    state.dive(at, direction);
+                    state.landed = landed;
+                    pose.stand();
+                }
+            }
+        }
+        return;
+    }
     if let Some(fall) = state.tumble {
         tumble(&mut state, &mut pose, Tumble { steps: fall.steps + 1, ..fall }, crime.alive());
         stepped.set(state.root());
@@ -945,10 +998,13 @@ pub fn walk(
         return;
     }
     if !crime.alive() {
-        state.deck = None;
+        // A limp body falls from where it is, off a car's roof too.
+        let limp = settings.is_some_and(|settings| settings.ragdolls) && !collision.in_sea(state.position());
+        if !limp {
+            (state.deck, state.z) = (None, 0.0);
+        }
         // Whoever dies in the sea floats on it.
         state.swim = None;
-        state.z = 0.0;
         state.vel = Vec2::ZERO;
         fall_dead(&mut pose, state.dying_steps);
         state.dying_steps += 1;
@@ -1199,7 +1255,7 @@ pub fn roll_over(
         _ => state.flight.turned(),
     };
     // It stays on the ground below a flyer.
-    let below = if state.flying { state.z } else { 0.0 };
+    let below = if state.flying || state.limp { state.z } else { 0.0 };
     for mut shadow in &mut shadows {
         shadow.set(Transform::from_xyz(0.0, SHADOW_HEIGHT - below, 0.0));
     }
@@ -1415,6 +1471,102 @@ pub fn run_down(
             pilot.wait = 45;
             pilot.speed = 0.0;
         }
+    }
+}
+
+/// Lower than this the ground, walls and cars stop who falls out of the sky.
+const HANGS_ABOVE: f32 = 45.0;
+/// Without health the knees give way for so many steps first.
+const BUCKLES: u32 = 8;
+
+/// With ragdolls: whoever is knocked down, falls or has no health left goes
+/// limp. Small things and falls into the sea stay as they were.
+pub fn go_limp(
+    settings: Res<Settings>,
+    crime: Res<Crime>,
+    driving: Res<DrivingState>,
+    grapple: Res<Grapple>,
+    world: Res<CollisionWorld>,
+    mut state: ResMut<PlayerState>,
+    mut body: Query<(&mut Limp, &mut Stepped), With<Player>>,
+) {
+    let Ok((mut limp, mut stepped)) = body.single_mut() else { return };
+    if !state.limp && !limp.stands() {
+        // Something has put the player on their feet elsewhere.
+        limp.cancel();
+    }
+    limp.may_rise = crime.alive();
+    if state.limp {
+        limp.guide = state.guide();
+        return;
+    }
+    if !settings.ragdolls || driving.active.is_some() || grapple.towing() || state.held {
+        return;
+    }
+    let here = state.position();
+    let throw = if let Some(fall) = state.tumble {
+        let out_of_the_sky = fall.height > 0.0;
+        if fall.sea && !out_of_the_sky || fall.steps > 1 {
+            return;
+        }
+        state.dir = fall.faced;
+        let way = fall.to - fall.from;
+        if out_of_the_sky {
+            let rng = &mut rand::thread_rng();
+            let axis = direction_vector(rng.gen_range(0.0..360.0)) * rng.gen_range(2.5..4.5);
+            let velocity = gm_to_bevy([way.x, way.y, 0.0]) / fall.air as f32 * STEPS_PER_SECOND;
+            Throw { velocity, spin: Vec3::new(axis.x, 0.0, axis.y), ..default() }
+        } else {
+            // Up and down again until there, as `Arena` has it.
+            state.tumble = None;
+            let up = (2.0 * GRAVITY_LIMP * fall.arc).sqrt();
+            let far = way / (2.0 * up / GRAVITY_LIMP);
+            Throw { velocity: gm_to_bevy([far.x, far.y, up]), trips: true, ..default() }
+        }
+    } else if !crime.alive() && !state.waking && !world.in_sea(here) {
+        if state.dying_steps < BUCKLES && (state.z < 3.0 || state.on_deck()) {
+            return;
+        }
+        let along = state.vel * STEPS_PER_SECOND * 0.6;
+        state.deck = None;
+        Throw { velocity: gm_to_bevy([along.x, along.y, 0.0]), ..default() }
+    } else {
+        return;
+    };
+    (state.crouched, state.roll, state.lowered, state.flight) = (false, None, 0.0, Flight::default());
+    (state.vel, state.limp) = (Vec2::ZERO, true);
+    stepped.set(state.root());
+    limp.guide = state.guide();
+    let stood = if throw.trips || limp.guide.is_none() { here } else { state.tumble.map_or(here, |fall| fall.to) };
+    limp.fall(throw, stood, state.dir);
+}
+
+/// The player is where the body lies, until they stand again.
+pub fn follow_body(
+    world: Res<CollisionWorld>,
+    crime: Res<Crime>,
+    mut state: ResMut<PlayerState>,
+    body: Query<(&Limp, &Stepped), With<Player>>,
+) {
+    let Ok((limp, stepped)) = body.single() else { return };
+    if !state.limp {
+        return;
+    }
+    let [x, y, z] = {
+        let at = stepped.target().translation;
+        [at.x, at.z, at.y]
+    };
+    (state.x, state.y, state.dir) = (x, y, limp.direction);
+    state.beside = limp.beside;
+    if state.tumble.is_none() || limp.guide.is_none() {
+        state.z = z;
+    }
+    if limp.stands() {
+        (state.limp, state.tumble, state.z, state.on_ground) = (false, None, 0.0, true);
+        state.spared = state.spared.max(SPARED / 2);
+    } else if limp.falls() && limp.guide.is_none() && crime.alive() && z < 10.0 && world.in_sea(Vec2::new(x, y)) {
+        state.dive(Vec2::new(x, y), limp.direction);
+        state.landed = Some((0.0, true));
     }
 }
 

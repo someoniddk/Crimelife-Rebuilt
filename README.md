@@ -118,6 +118,14 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![People lie on the street of Torina City, some across each other](docs/new_ragdolls.jpg) | ![A Mustang has thrown people into the air](docs/new_ragdoll_car.jpg) |
 
+| You go limp too, and get up again | So do your friends, until somebody helps them |
+| --- | --- |
+| ![A yellow Mustang has thrown Eric into the air](docs/new_player_ragdoll.jpg) | ![Franky kneels beside Binnibon, who is down](docs/new_friend_down.jpg) |
+
+| The performance settings |
+| --- |
+| ![The page of performance settings](docs/new_performance.jpg) |
+
 <details>
 <summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
 
@@ -201,8 +209,15 @@ None of this was in the original games, or not like this.
   (as in the original) or `No blood`.
 - **Ragdolls**: the knees give way as before, then the body goes limp and falls by
   the laws of physics: against walls, over tables, onto cars and onto each other.
-  Cars push them along. Prefer the original's way of dying? Turn `Ragdolls` off
-  under Settings, Graphics.
+  Cars push them along. You go limp too when a car hits you, when you are thrown
+  off a bike, fall from the sky or lose all your health, and get up over hands and
+  knees; so do your friends when they go down. Prefer the original's way? Turn
+  `Ragdolls` off under Settings, Graphics.
+- **Performance settings**: a page of their own for slower computers. Take a preset
+  (`Low`, `Medium`, `High`), or choose the 3D resolution (menus and text stay
+  sharp), view distance, smooth edges, rain and snow, how many ragdolls move at
+  once, an FPS limit and vertical sync yourself. `3D resolution` and
+  `Smooth edges` help the most.
 - **Combat music**: at six stars the radio goes dead, and its third track plays
   until you have shaken them off.
 - **Helicopter crashes**: flown fast into a building, the helicopter blows up at
@@ -271,7 +286,7 @@ None of this was in the original games, or not like this.
   townspeople instead of copies of you
 - A darker "wasted" scene
 - Controller support: DualSense, Xbox and Joy-Con
-- Settings for controls, graphics and sound
+- Settings for controls, graphics, performance and sound
 - A car radio you can tune, with your own music if you like
 - Tanks crush cars, and the army's tanks shoot at you at five stars
 - **Six stars**: keep killing at five, and the whole town is at war with you. The
