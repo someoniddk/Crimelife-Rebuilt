@@ -56,6 +56,7 @@ mod pickups;
 mod player;
 mod progress;
 mod radio;
+mod ragdoll;
 mod rig;
 mod roads;
 mod scene;
@@ -206,6 +207,7 @@ pub fn run() {
         .init_resource::<wardrobe::Wardrobe>()
         .init_resource::<wasted::Film>()
         .init_resource::<triumph::Triumph>()
+        .init_resource::<ragdoll::Arena>()
         .add_systems(
             Startup,
             (
@@ -352,7 +354,11 @@ pub fn run() {
                     npcs::run_riot,
                     chatter::speak,
                     (backup::call_backup, npcs::live).chain(),
-                    (npcs::char_figures, gore::keep_wounds, gore::move_pieces, gore::tidy).chain(),
+                    (
+                        (npcs::char_figures, gore::keep_wounds, gore::move_pieces, gore::tidy).chain(),
+                        (ragdoll::go_limp, ragdoll::fall_limp).chain(),
+                    )
+                        .chain(),
                     actors::run_actors_over,
                     (blood::bleed, vehicles::burn_and_explode.run_if(interiors::in_town)).chain(),
                     effects::show_effects,

@@ -148,6 +148,8 @@ pub struct Slain {
     /// Where they were thrown, pixels per step.
     pub push: Vec2,
     pub woman: bool,
+    /// Drawn as the original's limp body, which turns about its middle.
+    pub flies: bool,
 }
 
 /// What was done to a figure. Survives when the figure changes its pose.
@@ -608,7 +610,8 @@ pub fn wound(
         // Those with a part to play go down with the first bullet.
         if actors.contains(harm.target) && !matches!(harm.cause, Cause::Blow { .. }) {
             let tears = harm.hit.is_some_and(|hit| hit.tears);
-            slain.write(Slain { figure, cause: harm.cause, tears, push: harm.push, woman: true });
+            let flies = matches!(harm.cause, Cause::Blast | Cause::Shotgun);
+            slain.write(Slain { figure, cause: harm.cause, tears, push: harm.push, woman: true, flies });
         }
     }
     table.give_back(&mut commands);
@@ -792,8 +795,7 @@ pub fn dismember(
         if !blast {
             audio.wet(Wet::Crack, distance);
         }
-        let flies = matches!(slain.cause, Cause::Blast | Cause::Shotgun);
-        let lift = Vec3::Y * if flies { MIDDLE } else { 0.0 };
+        let lift = Vec3::Y * if slain.flies { MIDDLE } else { 0.0 };
         let ends: Vec<_> = lost.iter().map(|limb| cut(*limb, &triangles)).collect();
         let around: Vec<Splat> = ends
             .iter()
@@ -1210,7 +1212,7 @@ mod tests {
     fn a_torn_off_head_flies_away_and_stays_off() {
         let (mut app, man, figure) = town();
         harm(&mut app, man, Cause::Bullet, 31.0, true);
-        let slain = Slain { figure, cause: Cause::Bullet, tears: true, push: Vec2::ZERO, woman: false };
+        let slain = Slain { figure, cause: Cause::Bullet, tears: true, push: Vec2::ZERO, woman: false, flies: false };
         app.world_mut().write_message(slain);
         app.update();
         let limbs = |app: &mut App| -> Vec<Limb> {
@@ -1244,7 +1246,7 @@ mod tests {
     fn without_gore_nobody_is_torn_apart_and_old_wounds_are_gone() {
         let (mut app, man, figure) = town();
         harm(&mut app, man, Cause::Bullet, 23.0, true);
-        let slain = Slain { figure, cause: Cause::Bullet, tears: true, push: Vec2::ZERO, woman: false };
+        let slain = Slain { figure, cause: Cause::Bullet, tears: true, push: Vec2::ZERO, woman: false, flies: false };
         app.world_mut().write_message(slain);
         app.update();
         assert!(app.world_mut().query::<&Piece>().iter(app.world()).count() == 1);
@@ -1274,14 +1276,14 @@ mod tests {
     }
 
     fn slain_of(figure: Entity) -> Slain {
-        Slain { figure, cause: Cause::Blast, tears: true, push: Vec2::X, woman: false }
+        Slain { figure, cause: Cause::Blast, tears: true, push: Vec2::X, woman: false, flies: true }
     }
 
     #[test]
     fn a_blast_takes_a_limb_away_for_good_and_burns_the_rest() {
         for _ in 0..12 {
             let (mut app, _, figure) = town();
-            let slain = Slain { figure, cause: Cause::Blast, tears: false, push: Vec2::X, woman: true };
+            let slain = Slain { figure, cause: Cause::Blast, tears: false, push: Vec2::X, woman: true, flies: true };
             app.world_mut().write_message(slain);
             app.update();
             let world = app.world_mut();

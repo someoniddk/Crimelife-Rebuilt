@@ -19,8 +19,10 @@ use crate::gore::{Flesh, Hit, Limb, Slain};
 use crate::hud::Notices;
 use crate::library::Library;
 use crate::paths::{Around, Waypoint, Ways, WIDTH};
-use crate::physics::{direction_vector, turn_between, vector_direction};
+use crate::modelfmt::gm_to_bevy;
+use crate::physics::{direction_vector, turn_between, vector_direction, STEPS_PER_SECOND};
 use crate::player::{blocked_at, CameraRig, PlayerState, BODIES};
+use crate::ragdoll::{Throw, MOST_FALLING};
 use crate::rig::{
     CROUCH, TUCKED, figure_at, spawn_figure, BodyPart, Outfit, Pose, LEAN, LEFT_SHIN, LEFT_THIGH,
     PED_RUN, PED_WALK, RIGHT_SHIN, RIGHT_THIGH,
@@ -113,6 +115,11 @@ const CHARRED: &str = "b_background1423";
 const SANTA_HAT: (&str, &str) = ("santhat", "b_background1944");
 /// `burningman` leaves three notes, not one.
 const BURNT_MONEY: usize = 3;
+/// With ragdolls: so long people fly with their arms up before they go limp,
+/// and so long the knees of those who are shot give way.
+const REEL_STEPS: u32 = 3;
+const REELING: [f32; 9] = [20.0, -30.0, -10.0, -30.0, 60.0, 0.0, 50.0, 0.0, 12.0];
+const BUCKLES: std::ops::Range<u32> = 5..13;
 const GANG_LOOKS: usize = 3;
 /// One passer-by in this many belongs to the West Gang.
 const GANG_SHARE: u32 = 6;
@@ -269,6 +276,10 @@ enum State {
     Flying { climb: f32, spin: f32 },
     /// Shot: first to the knees, then onto the face.
     Dying { steps: u32 },
+    /// With ragdolls: flinches in the air for an instant.
+    Reeling { steps: u32, climb: f32 },
+    /// Moved by `ragdoll.rs`, until they lie still.
+    Limp { aloft: bool },
     /// On fire: runs straight on, then falls and burns out.
     Burning { steps: u32 },
     Dead,
@@ -340,6 +351,8 @@ pub struct Ped {
     stay: Option<Stay>,
     /// How they fight.
     tactics: Tactics,
+    /// How they go down, if they do it as a ragdoll.
+    throw: Option<Throw>,
     /// Figure below the root, replaced when run over.
     figure: Entity,
 }
@@ -373,7 +386,31 @@ impl Ped {
 
     /// In the air, thrown by a car, a shotgun or a blast.
     pub fn thrown(&self) -> bool {
-        matches!(self.state, State::Flying { .. })
+        matches!(self.state, State::Flying { .. } | State::Reeling { .. } | State::Limp { aloft: true })
+    }
+
+    /// The moment they go limp, and how.
+    pub fn goes_limp(&self) -> Option<Throw> {
+        matches!(self.state, State::Limp { .. }).then(|| self.throw.unwrap_or_default())
+    }
+
+    /// Where the physics has taken them.
+    pub fn limp_at(&mut self, position: Vec2, z: f32, aloft: bool) {
+        (self.position, self.z) = (position, z);
+        if matches!(self.state, State::Limp { .. }) {
+            self.state = State::Limp { aloft };
+        }
+    }
+
+    /// Lies still for the first time, and leaves behind what the dead leave.
+    pub fn lies_dead(&mut self, effects: &mut MessageWriter<Effect>) {
+        self.state = State::Dead;
+        leave_remains(self, effects);
+        if self.throw.is_some_and(|throw| throw.burnt) {
+            for _ in 1..BURNT_MONEY {
+                effects.write(Effect::Money { at: self.position });
+            }
+        }
     }
 
     pub fn burning(&self) -> bool {
@@ -1141,6 +1178,7 @@ pub fn spawn_arrivals(
                 trained: new.trained,
                 stay: new.stay,
                 tactics: Tactics::default(),
+                throw: None,
                 figure,
             },
             Stepped::new(at),
@@ -1238,7 +1276,7 @@ pub fn swap_bodies(
             Visibility::Hidden
         }
     };
-    let flinches = |ped: &Ped| ped.alive() && ped.flinch > 0;
+    let flinches = |ped: &Ped| ped.alive() && ped.flinch > 0 || matches!(ped.state, State::Reeling { .. });
     let aims = |ped: &Ped| {
         (ped.aims(crime.wanted) || ped.covers_player()) && ped.tactics.rolling().is_none()
     };
@@ -1391,12 +1429,14 @@ pub fn suffer(
     mut effects: MessageWriter<Effect>,
     (mut provoked, mut slain): (MessageWriter<Provoked>, MessageWriter<Slain>),
     mut crime: ResMut<Crime>,
-    audio: Res<GameAudio>,
+    (audio, settings): (Res<GameAudio>, Option<Res<Settings>>),
     player: Res<PlayerState>,
     world: Res<CollisionWorld>,
     mut peds: Query<&mut Ped>,
     everybody: Query<Entity, With<Ped>>,
 ) {
+    let limp = settings.is_some_and(|settings| settings.ragdolls);
+    let mut falling = peds.iter().filter(|ped| ped.throw.is_some() && ped.state != State::Dead).count();
     let mut attacked = Vec::new();
     let mut run_over = Vec::new();
     let mut brawls = Vec::new();
@@ -1490,13 +1530,17 @@ pub fn suffer(
         }
 
         ped.health = 0.0;
+        let ragdolls = limp && falling < MOST_FALLING;
         slain.write(Slain {
             figure: ped.figure,
             cause: harm.cause,
             tears: harm.hit.is_some_and(|hit| hit.tears),
             push: harm.push,
             woman: ped.kind.is_woman(),
+            flies: !ragdolls && matches!(harm.cause, Cause::Blast | Cause::Shotgun),
         });
+        falling += usize::from(ragdolls);
+        ped.throw = ragdolls.then(|| throw_of(harm, ped.lying()));
         if harm.cause == Cause::Car && harm.by_player {
             run_over.push(ped.position);
         }
@@ -1527,9 +1571,9 @@ pub fn suffer(
                     Cause::Car => (harm.push.length() / 2.4).clamp(2.5, 8.0),
                     _ => 5.0,
                 };
-                ped.state = State::Flying { climb, spin: 0.0 };
+                ped.state = if ragdolls { State::Reeling { steps: 0, climb } } else { State::Flying { climb, spin: 0.0 } };
                 ped.velocity = harm.push;
-                if harm.push != Vec2::ZERO {
+                if harm.push != Vec2::ZERO && !ragdolls {
                     ped.direction = vector_direction(harm.push);
                 }
                 if harm.cause == Cause::Shotgun {
@@ -1546,7 +1590,11 @@ pub fn suffer(
                     ped.charred = true;
                     ped.aflame = BLAST_BURNS;
                 }
-                lie_down(&mut commands, &mut library, ped, "hitted", Transform::default());
+                if !ragdolls {
+                    lie_down(&mut commands, &mut library, ped, "hitted", Transform::default());
+                } else if ped.charred {
+                    commands.entity(ped.figure).insert(Charring);
+                }
             }
         }
     }
@@ -2046,6 +2094,32 @@ pub fn live(
                     leave_remains(ped, &mut effects);
                 }
             }
+            State::Reeling { steps, climb } => {
+                // Bit by bit, or they would leap over a thin wall.
+                let bits = ped.velocity.length().ceil().max(1.0);
+                for _ in 0..bits as u32 {
+                    let next = ped.position + ped.velocity / bits;
+                    if blocked_at(&collision, next.x, next.y, WIDTH) {
+                        break;
+                    }
+                    ped.position = next;
+                }
+                ped.z += climb;
+                ped.state = State::Reeling { steps: steps + 1, climb };
+                if let Ok((mut pose, _)) = poses.get_mut(ped.figure) {
+                    pose.goal = REELING;
+                    pose.max_change = 30.0;
+                    pose.step();
+                }
+                if steps + 1 >= REEL_STEPS {
+                    ped.state = State::Limp { aloft: true };
+                }
+            }
+            // `ragdoll.rs` has them.
+            State::Limp { .. } => continue,
+            State::Dying { steps } if ped.throw.is_some_and(|throw| steps >= throw.buckles) => {
+                ped.state = State::Limp { aloft: false };
+            }
             State::Dying { steps } => {
                 // Who lay in the sun just stays there.
                 if let Some((mut pose, _)) = poses.get_mut(ped.figure).ok().filter(|_| !ped.lying()) {
@@ -2059,6 +2133,13 @@ pub fn live(
             }
             State::Burning { steps } => {
                 let falling = steps >= BURN_STEPS;
+                if let Some(throw) = ped.throw.as_mut().filter(|_| falling) {
+                    // Collapses on the run, and burns on for a while.
+                    throw.velocity = gm_to_bevy([ped.velocity.x, ped.velocity.y, 0.0]) * STEPS_PER_SECOND;
+                    ped.aflame = FALL_STEPS;
+                    ped.state = State::Limp { aloft: false };
+                    continue;
+                }
                 ped.velocity = if falling {
                     let slower = (ped.velocity.length() - BURNING_SLOWS).max(0.0);
                     ped.velocity.normalize_or_zero() * slower
@@ -2150,6 +2231,29 @@ pub fn fall_dead(pose: &mut Pose, steps: u32) {
         _ => {}
     }
     pose.step();
+}
+
+/// How a death throws somebody who goes limp.
+fn throw_of(harm: &Harm, lies: bool) -> Throw {
+    let rng = &mut rand::thread_rng();
+    let level = |way: Vec2, height: f32| gm_to_bevy([way.x, way.y, height]);
+    let mut throw = Throw { burnt: harm.cause == Cause::Fire, ..default() };
+    match harm.cause {
+        Cause::Fire => {}
+        Cause::Bullet | Cause::Blow { .. } => {
+            let way = harm.hit.map_or(harm.push, |hit| hit.way.truncate()).normalize_or_zero();
+            let push = if harm.cause == Cause::Bullet { 130.0 } else { 95.0 };
+            let at = harm.hit.map(|hit| gm_to_bevy(hit.at.to_array()));
+            throw.hit = at.map(|at| (at, level(way * push, 15.0)));
+            throw.buckles = if lies { 0 } else { rng.gen_range(BUCKLES) };
+        }
+        Cause::Shotgun | Cause::Car | Cause::Blast => {
+            let climb = if harm.cause == Cause::Car { (harm.push.length() / 2.4).clamp(2.5, 8.0) } else { 4.5 };
+            throw.velocity = level(harm.push, climb) * STEPS_PER_SECOND;
+            throw.trips = harm.cause == Cause::Car;
+        }
+    }
+    throw
 }
 
 fn leave_remains(ped: &Ped, effects: &mut MessageWriter<Effect>) {
@@ -2636,6 +2740,7 @@ mod tests {
             trained: None,
             stay: None,
             tactics: Tactics::default(),
+            throw: None,
             figure: Entity::PLACEHOLDER,
         }
     }

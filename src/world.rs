@@ -118,7 +118,7 @@ impl PieceIndex {
 pub const INDOORS: f32 = 16_000.0;
 /// People see, and shoot, over everything lower than this.
 const FURNITURE: f32 = 23.0;
-const CEILING: f32 = 70.0;
+pub const CEILING: f32 = 70.0;
 const LEGS: f32 = 15.0;
 
 /// Where walls and furniture stand in a room, and how high they are.

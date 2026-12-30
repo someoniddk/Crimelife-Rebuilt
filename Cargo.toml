@@ -28,6 +28,8 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 ] }
 rhai = { version = "1.27", features = ["sync"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
+# Ragdolls, see `src/ragdoll.rs`. 0.7 is the one for Bevy 0.19.
+avian3d = { version = "0.7", default-features = false, features = ["3d", "f32", "parry-f32", "xpbd_joints"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 bevy = { version = "0.19.1", default-features = false, features = ["x11"] }

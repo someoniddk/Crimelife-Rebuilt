@@ -228,6 +228,11 @@ impl JointKind {
 }
 
 impl Joint {
+    /// Moves a shin and nothing else.
+    pub fn is_shin(&self) -> bool {
+        matches!(self.kind, JointKind::Knee(_))
+    }
+
     pub fn belongs_to(&self, owner: Entity) -> bool {
         self.owner == owner
     }

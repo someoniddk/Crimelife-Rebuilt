@@ -204,6 +204,7 @@ enum Choice {
     Smoothing,
     Gore,
     Crowd,
+    Ragdolls,
     Vsync,
     Fps,
     UpsideDown,
@@ -582,13 +583,16 @@ impl MainMenu {
                     Choice::Smoothing,
                     Choice::Gore,
                     Choice::Crowd,
+                    Choice::Ragdolls,
                     Choice::Vsync,
                     Choice::Fps,
                 ];
                 // A phone has no window, only its whole screen.
                 let first = if cfg!(target_os = "android") { 2 } else { 0 };
                 for (number, choice) in choices.into_iter().skip(first).enumerate() {
-                    items.push(item(row(number), What::Choice(choice)));
+                    // One more than the other pages have room for.
+                    let area = [60.0, 142.0 + number as f32 * 34.0, 520.0, 28.0];
+                    items.push(item(area, What::Choice(choice)));
                 }
                 items.push(leave("RETURN"));
             }
@@ -705,6 +709,7 @@ fn turn(choice: Choice, way: i32, settings: &mut Settings) {
         Choice::Smoothing => settings.smoothing = round(settings.smoothing, SMOOTHING.len()),
         Choice::Gore => settings.gore = round(settings.gore, GORE.len()),
         Choice::Crowd => settings.crowd = round(settings.crowd, CROWDS.len()),
+        Choice::Ragdolls => settings.ragdolls ^= true,
         Choice::Vsync => settings.vsync ^= true,
         Choice::Fps => settings.show_fps ^= true,
         Choice::UpsideDown => settings.upside_down ^= true,
@@ -731,6 +736,7 @@ impl Choice {
             Self::Smoothing => ("Smooth edges", SMOOTHING[settings.smoothing].0.into()),
             Self::Gore => ("Gore and blood", GORE[settings.gore].0.into()),
             Self::Crowd => ("People and cops on foot", CROWDS[settings.crowd].0.into()),
+            Self::Ragdolls => ("Ragdolls", on(settings.ragdolls)),
             Self::Vsync => ("Vertical sync", on(settings.vsync)),
             Self::Fps => ("Show FPS", on(settings.show_fps)),
             Self::Radio => ("Car radio plays", settings.radio.label().into()),

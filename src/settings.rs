@@ -87,6 +87,8 @@ pub struct Settings {
     pub gore: usize,
     /// Number in `CROWDS`.
     pub crowd: usize,
+    /// The dead fall by the laws of physics, not as in the original.
+    pub ragdolls: bool,
     /// Of the phone, a number in `phone::WALLPAPERS`.
     pub wallpaper: usize,
     pub vsync: bool,
@@ -118,6 +120,7 @@ impl Default for Settings {
             smoothing: if cfg!(target_os = "android") { 0 } else { SMOOTHING.len() - 1 },
             gore: 0,
             crowd: FIRST_CROWD,
+            ragdolls: true,
             wallpaper: 0,
             vsync: true,
             show_fps: false,
@@ -275,6 +278,7 @@ impl Settings {
         row("smoothing", self.smoothing.to_string());
         row("gore", self.gore.to_string());
         row("crowd", self.crowd.to_string());
+        row("ragdolls", (self.ragdolls as u8).to_string());
         row("wallpaper", self.wallpaper.to_string());
         row("vsync", (self.vsync as u8).to_string());
         row("show_fps", (self.show_fps as u8).to_string());
@@ -318,6 +322,7 @@ impl Settings {
             ("upside_down", &mut settings.upside_down),
             ("stick_upside_down", &mut settings.stick_upside_down),
             ("fullscreen", &mut settings.fullscreen),
+            ("ragdolls", &mut settings.ragdolls),
             ("vsync", &mut settings.vsync),
             ("show_fps", &mut settings.show_fps),
         ] {
@@ -494,6 +499,7 @@ mod tests {
             smoothing: 1,
             gore: 2,
             crowd: 4,
+            ragdolls: false,
             vsync: false,
             show_fps: true,
             master: 35,

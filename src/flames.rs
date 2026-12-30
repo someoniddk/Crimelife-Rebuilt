@@ -16,8 +16,12 @@ use crate::library::Library;
 use crate::modelfmt::gm_to_bevy;
 use crate::npcs::{Cause, Harm, Ped};
 use crate::player::FollowCamera;
+use crate::ragdoll::Ragdoll;
 use crate::steps::Stepped;
 use crate::world::CollisionWorld;
+
+/// The waist of somebody who lies on the ground is this high.
+const LIES: f32 = 4.0;
 
 /// `object2683`: fifteen pictures of `sprite2395`, 0.6 of one a step.
 const JET_FRAMES: usize = 15;
@@ -248,7 +252,8 @@ pub fn burn_on(
 #[allow(clippy::type_complexity)]
 pub fn face_flames(
     camera: Query<&Transform, (With<FollowCamera>, Without<Jet>, Without<Fire>)>,
-    owners: Query<&Transform, (With<Ped>, Without<Jet>, Without<Fire>)>,
+    owners: Query<(&Transform, Option<&Ragdoll>), (With<Ped>, Without<Jet>, Without<Fire>)>,
+    limbs: Query<&Transform, (Without<Ped>, Without<Jet>, Without<Fire>)>,
     mut jets: Query<&mut Transform, (With<Jet>, Without<Fire>)>,
     mut fires: Query<(&Fire, &mut Transform), Without<Jet>>,
 ) {
@@ -257,12 +262,16 @@ pub fn face_flames(
         transform.rotation = camera.rotation;
     }
     for (fire, mut transform) in &mut fires {
-        let Ok(owner) = owners.get(fire.owner) else { continue };
+        let Ok((owner, limp)) = owners.get(fire.owner) else { continue };
+        // Whoever is limp may be in the air, or on a roof.
+        let from = limp.and_then(|limp| limp.waist(owner, &limbs)).map_or(owner.translation, |waist| {
+            Vec3::new(waist.x, (waist.y - LIES).max(owner.translation.y), waist.z)
+        });
         let height = FIRE_HEIGHT + fire.size;
         let width = FIRE_WIDTH + fire.size * 2.0;
         // From the ground up, as `d3d_draw_wall(0, -12-size, 0, 0, 12+size,
         // 40+size)` stands.
-        *transform = Transform::from_translation(owner.translation + Vec3::Y * height / 2.0)
+        *transform = Transform::from_translation(from + Vec3::Y * height / 2.0)
             .with_rotation(camera.rotation)
             .with_scale(Vec3::new(width, height, 1.0));
     }

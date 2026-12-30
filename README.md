@@ -114,6 +114,10 @@ None of this was in the original games, or not like this.
 | --- | --- |
 | ![Binnibon and Gomez shoot at the police](docs/new_friends_fight.jpg) | ![A police car throws Franky into the air](docs/new_rammed.jpg) |
 
+| Whoever dies goes limp and falls by real physics | Cars send them flying |
+| --- | --- |
+| ![People lie on the street of Torina City, some across each other](docs/new_ragdolls.jpg) | ![A Mustang has thrown people into the air](docs/new_ragdoll_car.jpg) |
+
 <details>
 <summary>The new gore (bloody picture; you can turn it off in the settings)</summary>
 
@@ -195,6 +199,10 @@ None of this was in the original games, or not like this.
   and legs; an explosion makes one limb vanish and sets the rest on fire.
   Too much? Under Settings, Graphics, `Gore and blood` can be set to `Classic`
   (as in the original) or `No blood`.
+- **Ragdolls**: the knees give way as before, then the body goes limp and falls by
+  the laws of physics: against walls, over tables, onto cars and onto each other.
+  Cars push them along. Prefer the original's way of dying? Turn `Ragdolls` off
+  under Settings, Graphics.
 - **Combat music**: at six stars the radio goes dead, and its third track plays
   until you have shaken them off.
 - **Helicopter crashes**: flown fast into a building, the helicopter blows up at
@@ -594,7 +602,7 @@ systems, start each build once and put them on the releases page.
 - **Shop voices:** Aerisita, Pablo Marshal and Starchild Yeezo, made with ElevenLabs
 - **Voices on the street:** Bongpal, Commander Blake, Jacob L., Joker, Quibble, Silas,
   Wilf, Blue, Lola and Seraphina, made with ElevenLabs; some of the men's screams by FilmCow
-- **Built with:** Rust, Bevy, and OpenGMK for reading the original game's files
+- **Built with:** Rust, Bevy, Avian (physics), and OpenGMK for reading the original game's files
 - **Menu font:** Liberation Sans (SIL Open Font License)
 
 ## Legal
